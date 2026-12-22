@@ -73,7 +73,8 @@ impl Nes {
             547 => self.qta_wr(a, v),
             COPIER => {
                 if a < 0xE000 { self.wram[if a < 0x6000 { 0x8000 } else { (a as usize >> 13) * 0x2000 - 0x6000 } + (a & 0x1FFF) as usize] = v; }
-                if a == 0x4180 { self.prg(3, 1, b & 1); }
+                // Deduced from the menu: its characters show in both halves of the pattern table.
+                if a == 0x4180 { self.prg(3, 1, b & 1); self.chr(4, 4, if b & 0x40 != 0 { 0 } else { 4 }); }
             }
             _ => {}
         }
