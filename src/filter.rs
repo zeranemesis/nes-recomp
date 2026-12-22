@@ -184,6 +184,13 @@ impl Filter {
     }
 }
 
+/// The three parts of a colour far enough apart to be multiplied together.
+#[inline(always)]
+const fn apart(c: u32) -> u64 { (c & 0xFF00FF) as u64 | ((c & 0xFF00) as u64) << 24 }
+/// `blend`, on such colours.
+#[inline(always)]
+const fn mix(a: u64, b: u64, n: u32) -> u64 { (a * (256 - n) as u64 + b * n as u64) >> 8 & 0xFF_00FF_00FF }
+
 /// Stretches the `sw` middle columns (of 428) without steps, up to 1440 lines: Windows would drop or double some.
 /// Only the lines that changed are done again, unless something else than `last` is asked.
 fn fit<'a>(from: &[u32], (w, h): (usize, usize), sw: usize, (tw, th): (usize, usize), changed: &[bool; H], out: &'a mut Vec<u32>, last: &mut [usize; 4]) -> Shown<'a> {
@@ -194,13 +201,13 @@ fn fit<'a>(from: &[u32], (w, h): (usize, usize), sw: usize, (tw, th): (usize, us
     // Where dot `t` of `n` falls among `size`, and how far towards the next one (256ths).
     let place = |t: usize, n: usize, size: usize| { let p = ((2 * t + 1) * size * 128 / n).saturating_sub(128); (p >> 8, (p & 255) as u32) };
     let columns: Vec<_> = (0..tw).map(|x| { let (c, k) = place(x, tw, wide); (c, (c + 1).min(wide - 1), k) }).collect();
-    let mut line = vec![0; wide];
+    let mut line = vec![0u64; wide];
     for (y, to) in out.chunks_exact_mut(tw).enumerate() {
         let (r, k) = place(y, th, h);
         let next = (r + 1).min(h - 1);
         if !all && !changed[r * H / h] && !changed[next * H / h] { continue; }
-        for ((o, &a), &b) in line.iter_mut().zip(&from[r * w + left..][..wide]).zip(&from[next * w + left..][..wide]) { *o = blend(a, b, k); }
-        for (o, &(a, b, k)) in to.iter_mut().zip(&columns) { *o = blend(line[a], line[b], k); }
+        for ((o, &a), &b) in line.iter_mut().zip(&from[r * w + left..][..wide]).zip(&from[next * w + left..][..wide]) { *o = mix(apart(a), apart(b), k); }
+        for (o, &(a, b, k)) in to.iter_mut().zip(&columns) { let c = mix(line[a], line[b], k); *o = c as u32 & 0xFF00FF | (c >> 24) as u32 & 0xFF00; }
     }
     Shown { w: tw, h: th, left: 0, wide: tw, dots: out }
 }
@@ -219,6 +226,14 @@ fn tube(near: &[u8], colors: &[u32; 64], y: usize, high: usize, out: &mut [u32])
         let light = 256 - (off.min(256) * off.min(256) >> 8) * 150 / 256;
         for (o, &c) in out[row * W * 3..][..W * 3].iter_mut().zip(&soft) { *o = blend(0, c, light); }
     }
+}
+
+#[test]
+fn both_blends_agree() {
+    for (a, b) in [(0, 0xFFFFFF), (0x123456, 0xFEDCBA), (0xFF0001, 0x00FF80)] { for n in 0..256 {
+        let c = mix(apart(a), apart(b), n);
+        assert_eq!(c as u32 & 0xFF00FF | (c >> 24) as u32 & 0xFF00, blend(a, b, n));
+    } }
 }
 
 #[test]
