@@ -78,6 +78,9 @@ pub extern "C" fn pcm() -> *const i16 { unsafe { SIDES[0].n.pcm.as_ptr() } }
 pub extern "C" fn pcm_len() -> usize { unsafe { SIDES[0].n.pcm_len } }
 #[no_mangle]
 pub extern "C" fn pc() -> u32 { unsafe { SIDES[0].n.pc as u32 } }
+/// Address of the code met without a block, for each PRG offset.
+#[no_mangle]
+pub extern "C" fn missed() -> *const u16 { unsafe { SIDES[1].miss.as_ptr() } }
 /// Instructions run: in blocks, then see `Nes::steps`.
 #[no_mangle]
 pub extern "C" fn share(which: usize) -> f64 { unsafe { if which == 0 { NATIVE as f64 } else { SIDES[1].n.steps[which - 1] as f64 } } }

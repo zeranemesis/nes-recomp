@@ -34,8 +34,8 @@ if (isMainThread) {
   const tally = {}
   for (const r of results) (tally[r.state] ??= []).push(r)
   for (const [k, v] of Object.entries(tally)) console.log(`${k}: ${v.length}`)
-  const total = [0, 1, 2, 3].map(k => results.reduce((s, r) => s + (r.share?.[k] ?? 0), 0)), all = total.reduce((a, b) => a + b, 0)
-  console.log(`natif ${(total[0] / all * 100).toFixed(2)} %, interprete: pres d'un evenement ${(total[1] / all * 100).toFixed(2)} %, sans bloc ${(total[2] / all * 100).toFixed(2)} %, en RAM ${(total[3] / all * 100).toFixed(2)} %`)
+  const total = [0, 1, 2, 3, 4].map(k => results.reduce((s, r) => s + (r.share?.[k] ?? 0), 0)), all = total.reduce((a, b) => a + b, 0)
+  console.log(`natif ${(total[0] / all * 100).toFixed(2)} %, interprete: pres d'un evenement ${(total[1] / all * 100).toFixed(2)} %, sans bloc ${(total[2] / all * 100).toFixed(2)} %, en RAM ${(total[3] / all * 100).toFixed(2)} %, autre adresse ${(total[4] / all * 100).toFixed(2)} %`)
   console.log(`${results.length} jeux en ${((Date.now() - began) / 1000).toFixed(0)} s`)
 } else {
   const { module, dir, pictures, explore } = workerData
@@ -67,7 +67,7 @@ if (isMainThread) {
           if (new Int16Array(x.memory.buffer, x.pcm(), x.pcm_len()).some(s => Math.abs(s) > 300)) loud++
         }
       }
-      r.share = [0, 1, 2, 3].map(x.share)
+      r.share = [0, 1, 2, 3, 4].map(x.share)
       r.colors = most; r.scenes = seen.size; r.loud = loud; r.pc = x.pc().toString(16)
       r.state = r.differs !== undefined ? 'different' : most < 2 ? 'vide' : seen.size < 2 ? 'fige' : 'ok'
       if (r.state !== 'vide' && r.state !== 'fige') break

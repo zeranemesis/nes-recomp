@@ -73,7 +73,7 @@ fn plausible(prg: &[u8], mut off: usize) -> bool {
 /// Block starts: PRG offset -> CPU address.
 fn discover(r: &Rom, seeds: &[(usize, u16)]) -> BTreeMap<usize, u16> {
     let mut leaders = BTreeMap::new();
-    let mut todo = seeds.to_vec();
+    let mut todo = vec![];
     let add = |todo: &mut Vec<(usize, u16)>, from, t: u16| {
         let c = resolve(r, from, t);
         let sure = c.len() == 1;
@@ -89,6 +89,8 @@ fn discover(r: &Rom, seeds: &[(usize, u16)]) -> BTreeMap<usize, u16> {
             add(&mut todo, if banks > 1 { Some((end - 1, 0xFFFF)) } else { None }, t);
         }
     }
+    // Code seen running comes first (last in, first out): its addresses are certain, the others guessed.
+    todo.extend_from_slice(seeds);
     while let Some((start, pc0)) = todo.pop() {
         if start >= r.prg.len() || leaders.contains_key(&start) { continue; }
         leaders.insert(start, pc0);
