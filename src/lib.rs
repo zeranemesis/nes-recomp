@@ -6,6 +6,7 @@ mod cpu;
 mod boards;
 mod mapper;
 mod ppu;
+mod unlicensed;
 // Evaluated by `cargo check` and debug builds only: they would slow down every game build.
 #[cfg(debug_assertions)]
 mod selftest;
@@ -111,8 +112,9 @@ pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
     // Old dumping tools wrote their name over the end of the header.
     let high = if nes2 || rom[12..16] == [0; 4] { rom[7] & 0xF0 } else { 0 };
     let mapper = (rom[6] >> 4 | high) as u16 | if nes2 { (rom[8] as u16 & 15) << 8 } else { 0 };
-    if !matches!(mapper, 0..=5 | 7 | 9 | 10 | 11 | 13 | 16 | 18 | 19 | 21..=26 | 32 | 33 | 34 | 37 | 47 | 48 | 64..=73 | 75..=80 | 82 | 85..=89 | 92..=95 | 97
-        | 113 | 118 | 119 | 140 | 148 | 151..=155 | 157 | 159 | 180 | 184 | 185 | 206 | 207 | 210 | 232) || mapper == 74 { return Err(format!("mapper {mapper} non gere")); }
+    if !matches!(mapper, 0..=5 | 7 | 9 | 10 | 11 | 13 | 15 | 16 | 18 | 19 | 21..=26 | 32 | 33 | 34 | 36..=38 | 41 | 46 | 47 | 48 | 62 | 64..=73 | 75..=80 | 82 | 85..=89 | 92..=95 | 97
+        | 112 | 113 | 115 | 118 | 119 | 132 | 133 | 136..=141 | 143..=145 | 147..=159 | 172 | 173 | 177 | 178 | 180 | 184 | 185 | 189 | 190 | 193
+        | 206 | 207 | 210 | 216 | 225 | 228 | 232 | 240..=244 | 246 | 250) || mapper == 74 { return Err(format!("mapper {mapper} non gere")); }
     let p = 16 + if rom[6] & 4 != 0 { 512 } else { 0 };
     let more = if nes2 { rom[9] as usize } else { 0 };
     let c = p + (rom[4] as usize | (more & 15) << 8) * 0x4000;
@@ -172,7 +174,7 @@ impl Nes {
         let mut n = Nes {
             a: 0, x: 0, y: 0, sp: 0xFD, pc: 0, nr: 0, zr: 1, c: 0, v: 0, i: 1, d: 0,
             cyc: 7, next: 0, limit: 0, ev_at: 0, timer_at: u64::MAX, timer_every: 0,
-            low: matches!(mapper, 16 | 34 | 37 | 47 | 80 | 82 | 86 | 87 | 140 | 157 | 159 | 184 | 207), sub: (flags >> 8) as u8,
+            low: Nes::low_registers(mapper) || matches!(mapper, 16 | 34 | 37 | 47 | 80 | 82 | 86 | 87 | 140 | 157 | 159 | 184 | 207), sub: (flags >> 8) as u8,
             count: 0, count_from: 0, count_mask: 0xFFFF, counting: false, nt_from: [u16::MAX; 4], chr_off: false, ee: boards::Eeprom::NEW,
             wide_regs: [0; 8], m5: [0; 64], m5_line: 0, m5_status: 0, m5_mul: [0; 2], chr_b: [0; 8], nmi: false, irq: 0, late_at: 0,
             apu: apu::Apu::new(), pcm: [0; 1024], pcm_len: 0,
@@ -241,7 +243,7 @@ impl Nes {
     #[inline(never)]
     const fn io_rd(&mut self, a: u16) -> u8 {
         if a == 0x4015 { return self.apu_status(); }
-        if a >= 0x4800 && matches!(self.mapper, 5 | 19) { return self.board_rd(a); }
+        if a >= 0x4020 && self.expansion() { return self.board_rd(a); }
         if a != 0x4016 && a != 0x4017 { return 0; }
         if self.gun && a == 0x4017 { return 0x40 | (self.trigger as u8) << 4 | (!self.sees_light() as u8) << 3; }
         let p = (a & 1) as usize;
@@ -265,7 +267,7 @@ impl Nes {
             if self.strobe || v & 1 != 0 { self.shift = self.pad; }
             self.strobe = v & 1 != 0;
         } else if a < 0x4018 { self.apu_wr(a, v); }
-        else if matches!(self.mapper, 5 | 19 | 79 | 113) { self.mapper_wr(a, v); }
+        else if self.expansion() { self.mapper_wr(a, v); }
     }
 
     /// Interrupts must land on the exact instruction: just before one may occur, the interpreter takes over.

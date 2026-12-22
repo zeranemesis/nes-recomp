@@ -27,7 +27,7 @@ impl Nes {
                 // Famicom Jump II relies on RAM that is not blank when switched on.
                 else { let mut i = 0; while i < 0x2000 { self.wram[i] = 0xFF; i += 1; } }
             }
-            18 | 19 | 64 | 69 | 75 | 80 | 82 | 85 | 151 | 207 | 210 => {
+            18 | 19 | 64 | 69 | 158 | 75 | 80 | 82 | 85 | 151 | 207 | 210 => {
                 self.prg(3, 1, end - 1);
                 if matches!(self.mapper, 80 | 82 | 207) { self.ram_len = 0x2000; }
             }
@@ -40,7 +40,7 @@ impl Nes {
             }
             97 => { self.prg(0, 2, end - 2); self.prg(2, 2, end - 2); }
             232 => self.prg(2, 2, 6),
-            _ => {}
+            _ => self.unlicensed_reset(),
         }
     }
 
@@ -63,7 +63,7 @@ impl Nes {
                 0xB => self.chr((a & 7) as usize, 1, b),
                 _ => {}
             },
-            64 => self.tengen(a, v),
+            64 | 158 => self.tengen(a, v),
             65 => match a {
                 0x8000 => self.prg(0, 1, b),
                 0xA000 => self.prg(1, 1, b),
@@ -200,7 +200,7 @@ impl Nes {
             87 => if a < 0x8000 { self.chr(0, 8, ((b & 1) << 1 | b >> 1 & 1) * 8) },
             140 => if a < 0x8000 { self.prg(0, 4, (b >> 4 & 3) * 4); self.chr(0, 8, (b & 15) * 8); },
             180 => self.prg(2, 2, (b & 7) * 2),
-            _ => {}
+            _ => self.unlicensed_wr(a, v),
         }
     }
 
@@ -508,8 +508,10 @@ impl Nes {
                 let flip = if sel & 0x80 != 0 { 4 } else { 0 };
                 let mut i = 0;
                 while i < 8 { if i < 3 { self.prg(i, 1, p[i] as usize); } self.chr(i ^ flip, 1, c[i] as usize); i += 1; }
+                // The top CHR bit picks the nametable, as on TxSROM.
+                if self.mapper == 158 { let mut i = 0; while i < 4 { self.nt[i] = c[i ^ flip] >> 7; i += 1; } }
             }
-            0xA000 => self.nt = mirror(v & 1),
+            0xA000 => if self.mapper == 64 { self.nt = mirror(v & 1) },
             0xC000 => self.irq_latch = v,
             0xC001 => {
                 // Bit 4 of `msel`: counts every fourth CPU cycle instead of lines.
@@ -616,6 +618,7 @@ impl Nes {
     }
     pub(crate) const fn board_rd(&mut self, a: u16) -> u8 {
         self.sync();
+        if !matches!(self.mapper, 5 | 19) { return self.unlicensed_rd(a); }
         if self.mapper == 19 {
             return match a >> 11 { 9 => self.namco_sound_rd(), 10 => self.namco_count() as u8, 11 => (self.namco_count() >> 8) as u8, _ => 0 };
         }

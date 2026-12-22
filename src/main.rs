@@ -27,12 +27,12 @@ fn may_switch(r: &Rom, i: &Ins) -> bool {
         || i.op & 7 == 6 && i.op & 0xC0 != 0x80 && len(i.op) == 3;
     if matches!(i.op, 0x28 | 0x58) || store && len(i.op) == 3 && matches!(i.arg, 0x2000 | 0x4010 | 0x4014 | 0x4015 | 0x4017) { return true; }
     // Lowest register of the board, minus the reach of an index.
-    let first = match r.mapper { 5 | 19 | 79 | 113 => 0x4020, 16 | 34 | 37 | 47 | 80 | 82 | 86 | 140 | 207 => 0x5F01, _ => 0x7F01 };
+    let first = match r.mapper { 5 | 19 | 36 | 79 | 113 | 115 | 132 | 133 | 136..=139 | 141 | 143 | 145 | 147 | 150 | 172 | 173 | 178 | 189 | 216 | 240 | 243 => 0x4020, 16 | 34 | 37 | 38 | 41 | 46 | 47 | 80 | 82 | 86 | 140 | 193 | 207 | 246 => 0x5F01, _ => 0x7F01 };
     store && !matches!(r.mapper, 0 | 3 | 13 | 87 | 184 | 185) && (len(i.op) == 2 || i.arg >= first)
 }
 
 /// Several games in one cartridge: no bank is fixed.
-fn several(r: &Rom) -> bool { matches!(r.mapper, 37 | 47 | 153 | 232) }
+fn several(r: &Rom) -> bool { matches!(r.mapper, 15 | 37 | 47 | 62 | 115 | 153 | 178 | 189 | 190 | 225 | 228 | 232) }
 
 /// PRG offsets where `t` may live when reached from `from` (every bank if unknown).
 fn resolve(r: &Rom, from: Option<(usize, u16)>, t: u16) -> Vec<usize> {
@@ -40,8 +40,8 @@ fn resolve(r: &Rom, from: Option<(usize, u16)>, t: u16) -> Vec<usize> {
     let (t, size) = (t as usize, r.prg.len());
     if r.mapper == 0 || size <= 0x4000 { return vec![(t - 0x8000) % size]; }
     let win = match r.mapper {
-        1 | 2 | 10 | 16 | 67 | 68 | 70..=73 | 78 | 89 | 92 | 93 | 94 | 97 | 152 | 153 | 155 | 157 | 159 | 180 | 232 => 0x4000,
-        4 | 5 | 9 | 18 | 19 | 21..=26 | 32 | 33 | 37 | 47 | 48 | 64 | 65 | 69 | 75 | 76 | 80 | 82 | 85 | 88 | 95 | 118 | 119 | 151 | 154 | 206 | 207 | 210 => 0x2000,
+        1 | 2 | 10 | 16 | 67 | 68 | 70..=73 | 78 | 89 | 92 | 93 | 94 | 97 | 152 | 153 | 155..=157 | 159 | 178 | 180 | 190 | 225 | 228 | 62 | 232 => 0x4000,
+        4 | 5 | 9 | 15 | 18 | 19 | 21..=26 | 32 | 33 | 37 | 47 | 48 | 64 | 65 | 69 | 75 | 76 | 80 | 82 | 85 | 88 | 95 | 112 | 115 | 118 | 119 | 151 | 154 | 158 | 189 | 193 | 206 | 207 | 210 | 246 | 250 => 0x2000,
         _ => 0x8000 }.min(size);
     if let Some((off, pc)) = from {
         if pc as usize / win == t / win { return vec![off - pc as usize % win + t % win]; }
@@ -81,7 +81,7 @@ fn discover(r: &Rom, seeds: &[(usize, u16)]) -> BTreeMap<usize, u16> {
     };
     // Every bank as large as the whole window carries its own vectors.
     let step = if several(r) { 0x10000 } else { 0x8000 };
-    let banks = if several(r) || matches!(r.mapper, 7 | 11 | 34 | 66 | 77 | 79 | 86 | 113 | 140 | 148) { r.prg.len().div_ceil(step) } else { 1 };
+    let banks = if several(r) || matches!(r.mapper, 7 | 11 | 34 | 36 | 38 | 41 | 46 | 66 | 77 | 79 | 86 | 113 | 132 | 133 | 137..=141 | 144 | 147 | 148 | 150 | 177 | 216 | 240..=244) { r.prg.len().div_ceil(step) } else { 1 };
     for b in 0..banks {
         let end = r.prg.len() - b * step;
         for v in [6, 4, 2] {

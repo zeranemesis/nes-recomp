@@ -24,7 +24,7 @@ impl Nes {
             1 => { self.mr[0] = 0x0C; self.mmc1(); }
             2 | 71 | 94 => self.prg(2, 2, self.prg.len() / 0x2000 - 2),
             155 => { self.mr[0] = 0x0C; self.mmc1(); }
-            4 | 37 | 47 | 76 | 88 | 95 | 118 | 119 | 154 | 206 => { self.mr[7] = 1; self.mmc3(); }
+            4 | 37 | 47 | 76 | 88 | 95 | 115 | 118 | 119 | 154 | 189 | 206 | 250 => { self.mr[7] = 1; self.mmc3(); }
             _ => self.board_reset(),
         }
     }
@@ -34,7 +34,9 @@ impl Nes {
         self.sync();
         self.dmc_before_switch();
         // These boards leave the ROM active during writes: both values meet on the bus.
-        let v = if self.sub == 2 && matches!(self.mapper, 2 | 3 | 7) { v & self.rd(a) } else { v };
+        let v = if self.sub == 2 && matches!(self.mapper, 2 | 3 | 7) { v & self.rd(a) } else if self.mapper == 144 { v | self.rd(a) & 1 } else { v };
+        // This one wires the MMC3 to the address lines only.
+        let (a, v) = if self.mapper == 250 { (a & 0xE000 | a >> 10 & 1, a as u8) } else { (a, v) };
         let b = v as usize;
         match self.mapper {
             1 | 155 => {
@@ -56,7 +58,9 @@ impl Nes {
             2 => self.prg(0, 2, b * 2),
             3 => self.chr(0, 8, b * 8),
             37 | 47 if a < 0x8000 => { self.m5[0] = v & 7; self.mmc3(); }
-            4 | 37 | 47 | 118 | 119 => match a & 0xE001 {
+            115 if a < 0x8000 => { self.m5[if a == 0x5080 { 2 } else { a as usize & 1 }] = v; self.mmc3(); }
+            189 if a < 0x8000 => { self.m5[0] = v; self.mmc3(); }
+            4 | 37 | 47 | 115 | 118 | 119 | 189 | 250 => match a & 0xE001 {
                 0x8000 => { self.msel = v; self.mmc3(); }
                 0x8001 => { self.mr[(self.msel & 7) as usize] = v; self.mmc3(); }
                 0xA000 => if !self.four && self.mapper != 118 { self.nt = if v & 1 != 0 { HORIZONTAL } else { VERTICAL } },
@@ -85,7 +89,7 @@ impl Nes {
             71 => if a >= 0xC000 { self.prg(0, 2, b * 2) } else if a & 0xF000 == 0x9000 && self.sub == 1 { self.nt = [v >> 4 & 1; 4] },
             94 => self.prg(0, 2, (b >> 2 & 7) * 2),
             7 => { self.prg(0, 4, (b & 7) * 4); self.nt = [v >> 4 & 1; 4]; }
-            11 => { self.prg(0, 4, (b & 3) * 4); self.chr(0, 8, (b >> 4) * 8); }
+            11 | 144 => { self.prg(0, 4, (b & 3) * 4); self.chr(0, 8, (b >> 4) * 8); }
             66 => { self.prg(0, 4, (b >> 4 & 3) * 4); self.chr(0, 8, (b & 3) * 8); }
             _ => self.board_wr(a, v),
         }
@@ -118,12 +122,18 @@ impl Nes {
         let (keep, base, chr_keep, chr_base) = match (self.mapper, self.m5[0]) {
             (37, 0..=2) => (7, 0, 0x7F, 0), (37, 3) => (7, 8, 0x7F, 0), (37, 7) => (7, 0x20, 0x7F, 0x80), (37, _) => (15, 0x10, 0x7F, 0x80),
             (47, b) => (15, (b as usize & 1) << 4, 0x7F, (b as usize & 1) << 7),
+            (115, _) => (0xFFFF, 0, 0xFF, (self.m5[1] as usize & 1) << 8),
             _ => (0xFFFF, 0, 0xFF, 0),
         };
         let end = if keep == 0xFFFF { self.prg.len() / 0x2000 } else { 0x40 };
         let banks = [(swap, (r[6] & 0x3F) as usize), (1, (r[7] & 0x3F) as usize), (2 - swap, end - 2), (3, end - 1)];
         let mut i = 0;
         while i < 4 { self.prg(banks[i].0, 1, banks[i].1 & keep | base); i += 1; }
+        let outer = self.m5[0] as usize;
+        if self.mapper == 189 { self.prg(0, 4, ((outer | outer >> 4) & 7) * 4); }
+        if self.mapper == 115 && outer & 0x80 != 0 {
+            if outer & 0x20 != 0 { self.prg(0, 4, (outer & 14) * 2); } else { self.prg(0, 2, (outer & 15) * 2); self.prg(2, 2, (outer & 15) * 2); }
+        }
         if self.mapper == 76 {
             i = 0;
             while i < 4 { self.chr(i * 2, 2, r[2 + i] as usize * 2); i += 1; }
@@ -165,9 +175,10 @@ impl Nes {
     }
     /// `dots`: delay of the interrupt after the current PPU event, 0 for now.
     const fn mmc3_clock(&mut self, dots: u64) {
-        if !matches!(self.mapper, 4 | 37 | 47 | 48 | 64 | 118 | 119) { return; }
-        if self.mapper == 64 && (self.msel & 0x10 != 0 || dots == 0) { return; }
-        if self.mapper == 64 && (self.irq_reload || self.irq_cnt == 0) {
+        if !matches!(self.mapper, 4 | 37 | 47 | 48 | 64 | 115 | 118 | 119 | 158 | 189 | 250) { return; }
+        let tengen = matches!(self.mapper, 64 | 158);
+        if tengen && (self.msel & 0x10 != 0 || dots == 0) { return; }
+        if tengen && (self.irq_reload || self.irq_cnt == 0) {
             // Tengen's counter lasts one line more, two after a reload.
             self.irq_cnt = self.irq_latch.saturating_add(if self.irq_reload && self.irq_latch > 1 { 2 } else { 1 });
             self.irq_reload = false;

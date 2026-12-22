@@ -44,7 +44,7 @@ impl Nes {
         while self.cyc >= self.next {
             if self.apu_irq_at() <= self.cyc { self.apu_run(); }
             if self.timer_at <= self.next {
-                if self.mapper != 64 || self.irq_en { self.irq |= 8; }
+                if !matches!(self.mapper, 64 | 158) || self.irq_en { self.irq |= 8; }
                 self.timer_at = if self.timer_every > 0 { self.timer_at + self.timer_every } else { u64::MAX };
                 if self.cyc < self.ev_at || self.ev_at > self.next { self.set_next(); continue; }
             }
