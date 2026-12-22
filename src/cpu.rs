@@ -104,7 +104,10 @@ impl Nes {
         let crossed = (a ^ base) & 0xFF00 != 0;
         if read && crossed { self.cyc += 1; }
         // The processor first reads the address without its carry: that acknowledges some interrupts.
-        if base > 0x1F00 && base < 0x4018 && (!read || crossed) { self.rd_far(base & 0xFF00 | a & 0xFF); }
+        if base >= 0x2000 && base < 0x4100 && (!read || crossed) {
+            let first = base & 0xFF00 | a & 0xFF;
+            if first < 0x4018 { self.rd_far(first); }
+        }
         a
     }
     const fn zp16(&mut self, p: u8, idx: u8) -> u16 {
