@@ -103,12 +103,22 @@ impl Apu {
         h.period as i32 + if h.sweep & 8 != 0 { -d - (c == 0) as i32 } else { d }
     }
 
+    /// A silent channel keeps its timer running: ticks skipped up to `end`.
+    const fn skip(&mut self, c: usize, end: u64, every: u64) -> u64 {
+        let h = &mut self.ch[c];
+        if h.at >= end { return 0; }
+        let n = (end - h.at).div_ceil(every);
+        h.at += n * every;
+        n
+    }
+
     const fn pulse(&mut self, c: usize, end: u64) {
         let h = self.ch[c];
         // The pulses of the MMC5 have no sweep unit to mute them.
         if h.len == 0 || c < 2 && (h.period < 8 || self.sweep_target(c) > 0x7FF) || self.volume(c) == 0 {
             self.level(c, 0, self.now);
-            if h.at < end { self.ch[c].at = end; }
+            let n = self.skip(c, end, 2 * (h.period as u64 + 1));
+            self.ch[c].step = (h.step as u64 + n) as u8 & 7;
             return;
         }
         let (vol, duty) = (self.volume(c), DUTY[(h.vol >> 6) as usize]);
@@ -126,7 +136,7 @@ impl Apu {
     const fn triangle(&mut self, end: u64) {
         let h = self.ch[2];
         // Ultrasonic periods are used as a mute.
-        if h.len == 0 || self.linear == 0 || h.period < 2 { if h.at < end { self.ch[2].at = end; } return; }
+        if h.len == 0 || self.linear == 0 || h.period < 2 { self.skip(2, end, h.period as u64 + 1); return; }
         let (mut at, mut step) = (h.at, h.step);
         while at < end {
             step = (step + 1) & 31;
@@ -140,7 +150,7 @@ impl Apu {
     const fn noise(&mut self, end: u64) {
         let h = self.ch[3];
         let vol = if h.len == 0 { 0 } else { self.volume(3) };
-        if vol == 0 { self.level(3, 0, self.now); if h.at < end { self.ch[3].at = end; } return; }
+        if vol == 0 { self.level(3, 0, self.now); self.skip(3, end, NOISE[self.pal & 1][(h.period & 15) as usize] as u64); return; }
         let mut at = h.at;
         self.level(3, if self.lfsr & 1 == 0 { vol } else { 0 }, self.now);
         while at < end {
@@ -155,8 +165,8 @@ impl Apu {
     /// Konami VRC6: two pulses with 16-step duties, and a sawtooth.
     const fn vrc6(&mut self, c: usize, end: u64) {
         let h = self.ch[c];
-        if !h.on || h.halt { if !h.on { self.level_gain(c, 0, self.now, VRC6_GAIN); } if h.at < end { self.ch[c].at = end; } return; }
         let period = (h.period >> h.sweep) as u64 + 1;
+        if !h.on || h.halt { if !h.on { self.level_gain(c, 0, self.now, VRC6_GAIN); } self.skip(c, end, period); return; }
         let (mut at, mut step, mut acc) = (h.at, h.step, h.decay);
         while at < end {
             let v = if c < 6 {
@@ -182,7 +192,7 @@ impl Apu {
         let h = self.ch[c];
         let period = self.ym[i * 2] as u64 | (self.ym[i * 2 + 1] as u64 & 15) << 8;
         let vol = if self.ym[7] >> i & 1 != 0 { 0 } else { STEPS_5B[(self.ym[8 + i] & 15) as usize] };
-        if vol == 0 || period < 2 { self.level_gain(c, 0, self.now, SUNSOFT_GAIN); if h.at < end { self.ch[c].at = end; } return; }
+        if vol == 0 || period < 2 { self.level_gain(c, 0, self.now, SUNSOFT_GAIN); let n = self.skip(c, end, (period + (period == 0) as u64) * 16); self.ch[c].step = h.step ^ (n & 1) as u8; return; }
         let (mut at, mut step) = (h.at, h.step);
         while at < end {
             step ^= 1;

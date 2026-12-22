@@ -192,8 +192,8 @@ pub fn load(rom: &'static [u8], blocks: &[Entry]) -> Result<(Box<Nes>, Table), S
     if n.ram_len == 0x2000 { n.ram_len = r.ram; }
     n.device = r.device;
     n.region(r.region);
-    // Minna no Taabou reads a list in RAM before writing it, and hangs unless it finds an end mark, as on a cold console.
-    if r.prg.get(0x24E0..0x24E8) == Some(&[0xAC, 0x02, 0x20, 0xA5, 0x10, 0xD0, 0x05, 0xA9]) { n.ram[0x14] = 0xFF; }
+    // Minna no Taabou reads a list in RAM before writing it, and hangs unless it finds an end mark: a cold console holds zeros and ones.
+    if r.prg.get(0x24E0..0x24E8) == Some(&[0xAC, 0x02, 0x20, 0xA5, 0x10, 0xD0, 0x05, 0xA9]) { for (i, b) in n.ram.iter_mut().enumerate() { if i & 4 != 0 { *b = 0xFF; } } }
     Ok((n, table))
 }
 
