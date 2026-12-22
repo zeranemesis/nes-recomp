@@ -571,7 +571,6 @@ impl Nes {
         }
     }
 
-    // shortcut: no FM sound, a full synthesizer for a single game (Lagrange Point).
     const fn vrc7(&mut self, a: u16, v: u8) {
         let b = v as usize;
         let hi = a & 0x18 != 0;
