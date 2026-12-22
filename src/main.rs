@@ -1,5 +1,5 @@
 //! nes-recomp <dossier_sortie> <jeu.nes>... : one Rust crate per game, in one workspace so that they share the runtime build.
-use nes_recomp::{cycles, len, missed, mode, official, load, parse, Rom, MAX_CYCLES, REL};
+use nes_recomp::{cycles, len, missed, mode, official, load, parse, repair, Rom, MAX_CYCLES, REL};
 use std::{collections::{BTreeSet}, fmt::Write, fs, path::Path, process::ExitCode};
 
 const MAX_BLOCK: usize = 32;
@@ -223,6 +223,7 @@ fn build(out: &Path, path: &Path) -> Result<String, String> {
     // Few headers tell European games apart, but file names do.
     if ["(E)", "(Europe", "(PAL", "(Germany", "(France", "(Spain", "(Italy", "(Sweden", "(Australia"].iter().any(|k| title.contains(k))
         && rom.len() > 16 && rom[7] & 0x0C != 8 { rom[9] |= 1; }
+    repair(&mut rom);
     let r = parse(&rom)?;
     let name = crate_name(path);
     let dir = out.join(&name);
@@ -280,14 +281,14 @@ mod tests {
         prg[..11].copy_from_slice(&[0xA2, 3, 0xCA, 0xD0, 0xFD, 0x20, 0x10, 0x80, 0x4C, 0x08, 0x80]);
         prg[0x10] = 0x60;
         for v in [0x3FFA, 0x3FFC, 0x3FFE] { prg[v + 1] = 0x80; }
-        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, pal: false, ram: 0x2000, device: 1 };
+        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, region: 0, ram: 0x2000, device: 1 };
         let got: Vec<_> = discover(&r, &[]).into_iter().collect();
         assert_eq!(got, [(0, 0x8000), (2, 0x8002), (8, 0x8008), (0x10, 0x8010)]);
         let (code, n) = generate(&r, "t", &[]);
         assert_eq!(n, 4);
         assert!(!code.contains("idle"));
-        assert!(code.contains("fn b0(n:&mut N){loop{n.x::<0xa2>(0x8002,0x3);n.pc=0x8002;return}}"));
-        assert!(code.contains("fn b2(n:&mut N){loop{n.x::<0xca>(0x8003,0x0);n.x::<0xd0>(0x8005,0xfd);if n.pc!=0x8005{if n.pc==0x8002&&n.go(){continue}return}"));
+        assert!(code.contains("fn b0_8000(n:&mut N){loop{n.x::<0xa2>(0x8002,0x3);n.pc=0x8002;return}}"));
+        assert!(code.contains("fn b2_8002(n:&mut N){loop{n.x::<0xca>(0x8003,0x0);n.x::<0xd0>(0x8005,0xfd);if n.pc!=0x8005{if n.pc==0x8002&&n.go(){continue}return}"));
     }
 
     #[test]
@@ -295,7 +296,7 @@ mod tests {
         let mut prg = vec![0u8; 0x4000];
         prg[..5].copy_from_slice(&[0xA5, 0x10, 0xF0, 0xFC, 0x60]); // LDA $10; BEQ $8000; RTS
         for v in [0x3FFA, 0x3FFC, 0x3FFE] { prg[v + 1] = 0x80; }
-        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, pal: false, ram: 0x2000, device: 1 };
+        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, region: 0, ram: 0x2000, device: 1 };
         assert!(generate(&r, "t", &[]).0.contains("if n.pc!=0x8004{n.idle(6);if n.pc==0x8000"));
     }
 }

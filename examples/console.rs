@@ -4,7 +4,7 @@
 #[path = "../src/main.rs"]
 mod recompiler;
 
-use nes_recomp::{load, mode, parse, Block, Nes, Table, REL};
+use nes_recomp::{load, mode, parse, repair, Block, Nes, Table, REL};
 use recompiler::{explore, pieces, Piece};
 
 struct Side { n: Box<Nes>, table: Table, miss: Vec<u8> }
@@ -44,7 +44,9 @@ pub extern "C" fn start(pictures: u32) -> i32 {
         SIDES.clear();
         NATIVE = 0;
         // The runtime wants ROMs that live forever; each worker handles a bounded number of them.
-        let rom: &'static [u8] = std::mem::take(&mut ROM).leak();
+        let rom = std::mem::take(&mut ROM).leak();
+        repair(rom);
+        let rom: &'static [u8] = rom;
         let r = match parse(rom) { Ok(r) => r, Err(e) => { ERROR = e; return -1; } };
         CODE = (0..r.prg.len()).map(|_| [const { None }; 4]).collect();
         let seeds: Vec<_> = if pictures == 0 { vec![] } else { (0..4).flat_map(|way| explore(rom, way, pictures)).collect() };

@@ -103,7 +103,7 @@ pub struct Nes {
     pub device: u8, pub aim: (i32, i32), pub trigger: bool, pub keys: u128,
     serial: [u32; 2], device_row: u8, device_half: u8, device_out: u8,
     /// European console: slower CPU, 50 pictures per second.
-    pub pal50: bool,
+    pub pal50: bool, dendy: bool, awake: u64,
     /// Scenery already shown, by world position: `seen_at` tells which place a slot holds.
     seen_at: [u32; SEEN], seen: [u16; SEEN],
     /// The row of tiles being drawn, what it was fetched for, and whether video memory changed since.
@@ -119,7 +119,25 @@ pub struct Nes {
 }
 
 /// `flags`: byte 6 of the header, then the submapper.
-pub struct Rom<'a> { pub prg: &'a [u8], pub chr: &'a [u8], pub mapper: u16, pub flags: u16, pub pal: bool, pub ram: usize, pub device: u8 }
+pub struct Rom<'a> { pub prg: &'a [u8], pub chr: &'a [u8], pub mapper: u16, pub flags: u16, pub region: u8, pub ram: usize, pub device: u8 }
+
+/// Virtual Console releases hold opcodes that call Nintendo's emulator: puts the original ones back.
+pub fn repair(rom: &mut [u8]) {
+    // Place, what is there now, first byte of the original.
+    const TRAPS: [&[(usize, [u8; 3], u8)]; 6] = [
+        &[(0x3C7E2, [0xCF, 0x01, 0x09], 0x29)], // Final Fantasy (Japan)
+        &[(0x3C7E0, [0xCF, 0x01, 0x09], 0x29)], // Final Fantasy (USA)
+        &[(0x3C8C9, [0xCF, 0x01, 0x09], 0x29)], // Final Fantasy II
+        &[(0x15D8F, [0xCF, 0x01, 0xBD], 0xA2), (0x15DB5, [0xDF, 0xBC, 0xC7], 0x60)], // Mad City
+        &[(0x104B, [0xDF, 0xF4, 0x9D], 0xA9), (0x1057, [0x9F, 0xF4, 0xF4], 0x60), (0x3E650, [0xCF, 0x00, 0xA0], 0xA2), (0x3E69C, [0x9F, 0xC8, 0xB1], 0x60)], // Goemon Gaiden
+        &[(0x1098B, [0xCF, 0x32, 0xF7], 0x20), (0x1C203, [0xBF, 0x02, 0x20], 0xAD), (0x1C208, [0xBF, 0x02, 0x20], 0xAD), (0x1D7BE, [0xEF, 0xE8, 0x07], 0xAD),
+            (0x1D7E7, [0xFF, 0x05, 0x20], 0x8D), (0x1D96C, [0xCF, 0x05, 0xC5], 0x20), (0x1D972, [0xDF, 0x00, 0xA6], 0xA9), (0x1F77D, [0x9F, 0xE0, 0x30], 0x60),
+            (0x1F782, [0x9F, 0x85, 0x0A], 0x60)], // Ganbare Goemon 2
+    ];
+    for game in TRAPS {
+        if game.iter().all(|(at, now, _)| rom.get(at + 16..at + 19) == Some(now)) { for (at, _, was) in game { rom[at + 16] = *was; } }
+    }
+}
 
 pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
     if rom.len() < 16 || &rom[..4] != b"NES\x1a" { return Err("pas un fichier iNES".into()); }
@@ -142,7 +160,7 @@ pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
     // Without a submapper, only Fire Hawk's board is guessed.
     let sub = if nes2 { rom[8] >> 4 } else { (mapper == 71) as u8 };
     Ok(Rom { prg: &rom[p..c], chr: &rom[c..e], mapper, flags: rom[6] as u16 | (sub as u16) << 8,
-        pal: if nes2 { rom[12] & 3 == 1 } else { rom[9] & 1 != 0 }, device: if nes2 { rom[15] & 0x3F } else { devices::PADS }, ram: ram.next_power_of_two().clamp(0x2000, WRAM) })
+        region: if nes2 { rom[12] & 3 } else { rom[9] & 1 }, device: if nes2 { rom[15] & 0x3F } else { devices::PADS }, ram: ram.next_power_of_two().clamp(0x2000, WRAM) })
 }
 
 /// Blocks by PRG offset. A bank may run at several addresses: the block's number in `others`, plus one, leads to the next.
@@ -172,7 +190,9 @@ pub fn load(rom: &'static [u8], blocks: &[Entry]) -> Result<(Box<Nes>, Table), S
     let mut n = Box::new(Nes::new(r.prg, r.chr, r.mapper, r.flags));
     if n.ram_len == 0x2000 { n.ram_len = r.ram; }
     n.device = r.device;
-    if r.pal { n.europe(); }
+    n.region(r.region);
+    // A cold PPU ignores its main registers for about a frame, and some games count on it.
+    n.awake = 29_658;
     Ok((n, table))
 }
 
@@ -227,7 +247,7 @@ impl Nes {
             hit_x: ppu::NO_HIT,
             pad: [0; 4], shift: [0; 2], strobe: false, device: devices::PADS, aim: (-99, -99), trigger: false, keys: 0,
             serial: [0; 2], device_row: 0, device_half: 0, device_out: 0,
-            pal50: false, seen_at: [u32::MAX; SEEN], seen: [0; SEEN],
+            pal50: false, dendy: false, awake: 0, seen_at: [u32::MAX; SEEN], seen: [0; SEEN],
             open: [false; 2], uneven: [0; 2], on_line: [0; 240], oam_new: true, tall: false, tiles: [0; 56],
             cells: [0; 56], cells_for: [0; 3], cells_stale: true, fb: [0x0F; W * H],
         };

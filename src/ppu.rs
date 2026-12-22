@@ -29,11 +29,11 @@ impl Nes {
     const fn lines(&self) -> u64 { if self.pal50 { 312 } else { 262 } }
     pub(crate) const fn ev_dot(&self, ev: u16) -> u64 {
         let last = (self.lines() - 1) * 341;
-        match ev { 240 => 241 * 341 + 1, 241 => last + 1, 242 => last + 257, l => l as u64 * 341 + 257 }
+        match ev { 240 => if self.dendy { 291 * 341 + 1 } else { 241 * 341 + 1 }, 241 => last + 1, 242 => last + 257, l => l as u64 * 341 + 257 }
     }
     /// First CPU clock at or after a dot: 3 dots per cycle, 3.2 on European consoles.
-    pub(crate) const fn clock_at(&self, dot: u64) -> u64 { if self.pal50 { (dot * 5).div_ceil(16) } else { dot.div_ceil(3) } }
-    const fn dot(&self) -> u64 { if self.pal50 { self.cyc * 16 / 5 } else { self.cyc * 3 } }
+    pub(crate) const fn clock_at(&self, dot: u64) -> u64 { if self.pal50 && !self.dendy { (dot * 5).div_ceil(16) } else { dot.div_ceil(3) } }
+    const fn dot(&self) -> u64 { if self.pal50 && !self.dendy { self.cyc * 16 / 5 } else { self.cyc * 3 } }
 }
 
 /// Shortest signed distance between two scroll positions on the 512-pixel ring.
@@ -204,6 +204,7 @@ impl Nes {
         self.sync();
         let w = v as u16;
         match r {
+            0 | 1 | 5 | 6 if self.cyc < self.awake => {}
             0 => {
                 if v & !self.ctrl & self.status & 0x80 != 0 { self.nmi = true; self.late_at = self.cyc; }
                 self.ctrl = v;

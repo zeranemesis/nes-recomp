@@ -301,7 +301,7 @@ const _: () = {
 // European timing: 312 lines at 3.2 dots per cycle.
 const _: () = {
     let mut n = scene(1);
-    n.europe();
+    n.region(1);
     frame(&mut n);
     let c = n.cyc;
     frame(&mut n);

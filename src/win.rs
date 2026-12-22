@@ -1,6 +1,6 @@
 //! Minimal Win32 front end: no dependency, and GDI does the scaling.
 use crate::ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen, DEFAULT_KEYS};
-use crate::{devices, load, missed, Entry, Nes, Table, COLORS, H, SAMPLE_RATE, W};
+use crate::{devices, load, missed, repair, Entry, Nes, Table, COLORS, H, SAMPLE_RATE, W};
 use std::{ffi::c_void, mem::size_of, path::{Path, PathBuf}, ptr::null, sync::mpsc, time::{Duration, Instant}};
 
 type Ptr = *const c_void;
@@ -297,7 +297,8 @@ impl Loaded {
         Ok(l)
     }
     fn open(path: &Path) -> Result<Loaded, String> {
-        let rom = std::fs::read(path).map_err(|e| format!("LECTURE IMPOSSIBLE\n{e}"))?;
+        let mut rom = std::fs::read(path).map_err(|e| format!("LECTURE IMPOSSIBLE\n{e}"))?;
+        repair(&mut rom);
         if let Some(why) = ui::refusal(&rom) { return Err(why); }
         Loaded::new(Box::leak(rom.into_boxed_slice()), &[], true)
     }

@@ -7,7 +7,8 @@ const STEPS_5B: [i32; 16] = [0, 1, 1, 2, 3, 5, 7, 11, 15, 22, 31, 44, 63, 89, 12
 
 pub const SAMPLE_RATE: u32 = 48000;
 /// Samples per CPU cycle, 24-bit fixed point: American then European console.
-const STEP: [u64; 2] = [((SAMPLE_RATE as u64) << 24) / 1_789_773, ((SAMPLE_RATE as u64) << 24) / 1_662_607];
+/// American, European, and the Dendy: an American sound chip on a slower clock.
+const STEP: [u64; 3] = [((SAMPLE_RATE as u64) << 24) / 1_789_773, ((SAMPLE_RATE as u64) << 24) / 1_662_607, ((SAMPLE_RATE as u64) << 24) / 1_773_448];
 const LEN: [u8; 32] = [10,254,20,2,40,4,80,6,160,8,60,10,14,12,26,14,12,16,24,18,48,20,96,22,192,24,72,26,16,28,32,30];
 const NOISE: [[u16; 16]; 2] = [
     [4,8,16,32,64,96,128,160,202,254,380,508,762,1016,2034,4068],
@@ -67,7 +68,7 @@ impl Apu {
     }
 
     const fn seq_time(&self) -> u64 {
-        let t = &SEQ[self.pal];
+        let t = &SEQ[self.pal & 1];
         self.seq_base + match self.seq { 3 if self.five => t[4], 3 => t[3] - 1, 4 => t[3], 5 => t[3] + 1, s => t[s] }
     }
 
@@ -145,7 +146,7 @@ impl Apu {
             let tap = if self.noise_short { 6 } else { 1 };
             self.lfsr = self.lfsr >> 1 | ((self.lfsr ^ self.lfsr >> tap) & 1) << 14;
             self.level(3, if self.lfsr & 1 == 0 { vol } else { 0 }, at);
-            at += NOISE[self.pal][(h.period & 15) as usize] as u64;
+            at += NOISE[self.pal & 1][(h.period & 15) as usize] as u64;
         }
         self.ch[3].at = at;
     }
@@ -231,8 +232,8 @@ impl Apu {
             _ => {}
         }
         self.seq += 1;
-        if self.five && self.seq == 4 { self.seq = 0; self.seq_base += SEQ[self.pal][4] + 1; }
-        else if self.seq == 6 { self.seq = 0; self.seq_base += SEQ[self.pal][3] + 1; }
+        if self.five && self.seq == 4 { self.seq = 0; self.seq_base += SEQ[self.pal & 1][4] + 1; }
+        else if self.seq == 6 { self.seq = 0; self.seq_base += SEQ[self.pal & 1][3] + 1; }
     }
 
     /// Envelopes and linear counter; with `half`, lengths and sweeps too.
@@ -288,9 +289,9 @@ impl Nes {
     /// Earliest clock at which an audio interrupt may fire.
     pub(crate) const fn apu_irq_at(&self) -> u64 {
         let a = &self.apu;
-        let frame = if a.five || a.inhibit { u64::MAX } else { a.seq_base + SEQ[a.pal][3] - 1 };
+        let frame = if a.five || a.inhibit { u64::MAX } else { a.seq_base + SEQ[a.pal & 1][3] - 1 };
         let dmc = if a.dmc_ctrl & 0x80 == 0 || a.dmc_left == 0 { u64::MAX }
-            else { a.dmc_at + (a.dmc_left as u64 - 1) * 8 * DMC[a.pal][(a.dmc_ctrl & 15) as usize] as u64 };
+            else { a.dmc_at + (a.dmc_left as u64 - 1) * 8 * DMC[a.pal & 1][(a.dmc_ctrl & 15) as usize] as u64 };
         if frame < dmc { frame } else { dmc }
     }
 
@@ -344,7 +345,7 @@ impl Nes {
         self.apu.emit(DMC_GAIN, v as i32 - old, t);
     }
     const fn dmc(&mut self, end: u64) {
-        let rate = DMC[self.apu.pal][(self.apu.dmc_ctrl & 15) as usize] as u64;
+        let rate = DMC[self.apu.pal & 1][(self.apu.dmc_ctrl & 15) as usize] as u64;
         while self.apu.dmc_at < end {
             if self.apu.dmc_quiet && self.apu.dmc_buf.is_none() && self.apu.dmc_left == 0 {
                 // Idle: skip whole bits at once, keeping the phase.
@@ -490,10 +491,11 @@ impl Nes {
         self.set_limit();
     }
 
-    /// Switches to the timings of a European console; to be called before the first instruction.
-    pub(crate) const fn europe(&mut self) {
-        self.pal50 = true;
-        self.apu.pal = 1;
+    /// Timings of the console sold there: 1 = Europe, 3 = Dendy; to be called before the first instruction.
+    pub(crate) const fn region(&mut self, r: u8) {
+        self.pal50 = r & 1 != 0;
+        self.dendy = r == 3;
+        self.apu.pal = match r { 1 => 1, 3 => 2, _ => 0 };
         self.set_next();
     }
 

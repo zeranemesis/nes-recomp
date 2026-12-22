@@ -120,6 +120,12 @@ impl Nes {
             _ => {
                 let (ctrl, c0, c1, p) = (self.m5[ONE], self.m5[ONE + 1] as usize, self.m5[ONE + 2] as usize, self.m5[ONE + 3] as usize & 15);
                 match ctrl >> 2 & 3 {
+                    // Huang 2: the lowest bank bit is not connected.
+                    m if self.sub == 2 => {
+                        let (a, b) = match m { 2 => (0, p), 3 => (p, 15), _ => (p & !1, p | 1) };
+                        self.prg(0, 2, a & !1);
+                        self.prg(2, 2, b & !1);
+                    }
                     2 => { self.prg(0, 2, 0); self.prg(2, 2, p * 2); }
                     3 => { self.prg(0, 2, p * 2); self.prg(2, 2, 30); }
                     _ => self.prg(0, 4, (p & !1) * 2),

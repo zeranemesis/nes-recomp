@@ -41,6 +41,9 @@ impl Nes {
     /// Contact of a mat: its other side has the rows reversed.
     const fn mat(&self, i: u32, to: u32) -> u32 { self.key(if matches!(self.device, 0x0C | 0x0E) { i ^ 3 } else { i }, to) }
 
+    /// Buttons of a pad. The championship cartridge starts from the second one, held by the staff.
+    const fn held(&self, port: usize) -> u8 { if port == 1 && self.mapper == 105 { self.pad[1] | self.pad[0] & 8 } else { self.pad[port] } }
+
     /// The console tells the devices to note what is pressed.
     const fn device_load(&mut self) {
         let p = self.pad;
@@ -93,12 +96,12 @@ impl Nes {
         }
         self.device_half = second;
         self.device_out = v;
-        if self.strobe || v & 1 != 0 { self.shift = [self.pad[0], self.pad[1]]; self.device_load(); }
+        if self.strobe || v & 1 != 0 { self.shift = [self.held(0), self.held(1)]; self.device_load(); }
         self.strobe = v & 1 != 0;
     }
 
     pub(crate) const fn pads_rd(&mut self, port: usize) -> u8 {
-        if self.strobe { self.shift[port] = self.pad[port]; }
+        if self.strobe { self.shift[port] = self.held(port); }
         let b = self.shift[port] & 1;
         self.shift[port] = self.shift[port] >> 1 | 0x80;
         if self.device <= PADS { return b | 0x40; }
