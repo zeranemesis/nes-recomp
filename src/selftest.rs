@@ -46,12 +46,10 @@ const _: () = {
     run(&mut n, 1);
     assert!(n.pc == 0x8013 && n.cyc < n.next && n.next - n.cyc <= 3); // idle loop skipped up to the next event
     let at = n.cyc;
-    n.cyc -= 1000;
+    n.next += 1000;
     n.nmi = true;
     n.idle(3);
-    assert!(n.cyc == at - 1000); // but not past an interrupt that waits
-    n.nmi = false;
-    n.cyc = at;
+    assert!(n.cyc == at); // but not past an interrupt that waits
 };
 
 // A recompiled instruction and the interpreter leave the same state.
