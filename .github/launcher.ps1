@@ -26,7 +26,12 @@ Key 118; Shot '5a-aucun-etat'; Key 116; Start-Sleep 1; Shot '5b-etat-sauve'
 Key 120; Start-Sleep 1; Shot '5b2-capture'; Check 'capture (F9)' (Test-Path "$env:USERPROFILE\Pictures\nes-recomp\zeta *.png")
 Check 'etat sauve (F5)' (Test-Path "$cfg\sauvegardes\zeta.etat")
 Key 117; Key 116; Start-Sleep 1; Check 'deuxieme etat (F6)' (Test-Path "$cfg\sauvegardes\zeta.etat2")
-Key 27; Key 40; Shot '5b3-etats'
+# The states: in the middle of a slide, playing on, then saved in the third one.
+Key 27; Key 40; Key 13; Key 37; Key 39; Start-Sleep 1; Shot '5b3-etats'; Key 39; Shot '5b3-etats-glisse'; Start-Sleep 1; Key 13; Shot '5b3-etats-sauve'; Start-Sleep 2
+Check 'troisieme etat (menu)' (Test-Path "$cfg\sauvegardes\zeta.etat3")
+Key 27; Key 40; Key 40; Key 13; Start-Sleep 1; Key 13; Shot '5b3-etats-charge'; Start-Sleep 2
+Key 116; Shot '5b3-photo'; Start-Sleep 2; Key 118; Shot '5b3-iris'; Start-Sleep 1
+Key 27; Key 40
 # Settings of this game only: the last line, then the colours.
 Key 40; Key 40; Key 40; Key 13; Key 38; Key 13; foreach ($i in 1..5) { Key 40 }; Key 39; Shot '5b4-reglages-a-part'; Key 27; Key 27; Start-Sleep 1
 $t = [IO.File]::ReadAllText("$cfg\reglages.txt"); $own = "$cfg\jeux\zeta.txt"

@@ -444,11 +444,15 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
     let (mut past, mut count) = (Rewind::default(), 0u32);
     let mut slot = latest(title).unwrap_or(0);
     let save = |w: &mut Window, n: &Nes, k: usize| w.say(&format!("ETAT {} {}", k + 1, match write_whole(&state_path(title, k), &n.state()) { Ok(()) => "SAUVE", Err(_) => "NON SAUVE" }));
-    let load = |w: &mut Window, n: &mut Nes, k: usize| w.say(&match std::fs::read(state_path(title, k)) {
-        Ok(d) => n.restore(&d).err().map_or(format!("ETAT {} CHARGE", k + 1), String::from),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => format!("AUCUN ETAT {}", k + 1),
-        Err(_) => "ETAT ILLISIBLE".into(),
-    });
+    let load = |w: &mut Window, n: &mut Nes, k: usize| {
+        let done = match std::fs::read(state_path(title, k)) {
+            Ok(d) => n.restore(&d).map_err(String::from),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!("AUCUN ETAT {}", k + 1)),
+            Err(_) => Err("ETAT ILLISIBLE".into()),
+        };
+        w.say(done.as_ref().err().unwrap_or(&format!("ETAT {} CHARGE", k + 1)));
+        done.is_ok()
+    };
     // The settings of this game replace the shared ones, which come back at the end.
     let mut shared = cfg.clone();
     let own = config_path().with_file_name("jeux").join(format!("{title}.txt"));
@@ -486,8 +490,11 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
     let start = Box::new(g.n().clone());
     if resume { load(w, g.n(), slot); }
     let mut pause: Option<Pause> = None;
-    // Picture of a state, for the menu; console that plays a little ahead.
-    let mut seen: Option<(usize, Option<Box<Screen>>)> = None;
+    // The chosen state playing on in the menu: which one, how it began, and for how long.
+    let mut demo: Option<(usize, Vec<u8>, Box<Nes>, u32)> = None;
+    // Effect of a state saved or loaded while playing, and the picture saved.
+    let mut effect: Option<(u32, Option<Box<Screen>>)> = None;
+    // Console that plays a little ahead.
     let mut ahead: Option<Box<Nes>> = None;
     let mut was_front = false;
     let mut screen: Box<Screen> = Box::new([0; W * H]);
@@ -510,20 +517,42 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
             // Without settings of its own any more, the game takes the shared ones again.
             if cfg.own == Some(false) { if had { cfg.apply(&shared.look()); } else { shared = cfg.clone(); } }
             had = cfg.own == Some(true);
-            if seen.as_ref().is_none_or(|s| s.0 != slot) {
-                let mut n = start.clone();
-                let ok = std::fs::read(state_path(title, slot)).is_ok_and(|d| n.restore(&d).is_ok());
-                if ok { n.run_frame(&g.table, &mut g.miss); }
-                seen = Some((slot, ok.then(|| Box::new(n.fb))));
+            if let Some((go, saving)) = p.states() {
+                let begin = |k: usize| { let d = std::fs::read(state_path(title, k)).ok()?; let mut n = start.clone(); n.restore(&d).ok()?; n.pad = [0; 4]; Some((d, n)) };
+                if p.cards.is_empty() {
+                    p.cards = (0..ui::SLOTS).map(|k| {
+                        let time = std::fs::metadata(state_path(title, k)).and_then(|m| m.modified());
+                        let when = time.map_or(String::new(), |t| ui::ago(t.elapsed().map_or(0, |d| d.as_secs())));
+                        ui::Card { pic: begin(k).map(|(_, mut n)| { n.run_frame(&g.table, &mut g.miss); Box::new(n.fb) }), when }
+                    }).collect();
+                }
+                if go.is_none() {
+                    if demo.as_ref().is_none_or(|d| d.0 != slot) { p.live = None; demo = begin(slot).map(|(d, n)| (slot, d, n, 0)); }
+                    if let Some((_, from, n, age)) = &mut demo {
+                        // Five seconds, then again.
+                        if *age == 300 { let _ = n.restore(from); n.pad = [0; 4]; *age = 0; }
+                        *age += 1;
+                        codes.hold(n);
+                        n.run_frame(&g.table, &mut g.miss);
+                        p.live = Some(Box::new(n.fb));
+                    }
+                } else if let Some(t @ 0..16) = go {
+                    let mut pcm = [0; SAMPLE_RATE as usize / 60];
+                    ui::chime(&mut pcm, saving, t);
+                    w.sound.play(&pcm, cfg.volume);
+                }
             }
             screen.copy_from_slice(&g.n().fb);
-            p.draw(&mut screen, cfg, title, tick, seen.as_ref().and_then(|s| s.1.as_deref()));
+            p.draw(&mut screen, cfg, title, tick);
             w.show(&screen, &g.n().tint, shape, None);
             w.wait(TICK);
             match choice {
                 Choice::Stay => {}
                 Choice::Resume => pause = None,
-                Choice::Save => { save(w, g.n(), slot); pause = None; }
+                Choice::Save => {
+                    save(w, g.n(), slot);
+                    if let Some(c) = p.cards.get_mut(slot) { *c = ui::Card { pic: Some(Box::new(g.n().fb)), when: ui::ago(0) }; }
+                }
                 Choice::Load => { load(w, g.n(), slot); pause = None; }
                 Choice::Reset => {
                     // What the battery keeps survives the reset button.
@@ -534,7 +563,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
                 }
                 Choice::Quit => break true,
             }
-            if pause.is_none() { keep(cfg, &shared); seen = None; }
+            if pause.is_none() { keep(cfg, &shared); demo = None; }
             continue;
         }
         // Keys the game uses are left to it, on the consoles with a keyboard first of all.
@@ -543,7 +572,8 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         let front = GetForegroundWindow() == w.hwnd;
         if was_front && !front && cfg.rest { pause = Some(Pause::new(from_launcher, slot)); }
         was_front = front;
-        match w.input.key { Some(0x74) if free(0x74) => save(w, g.n(), slot), Some(0x76) if free(0x76) => load(w, g.n(), slot),
+        match w.input.key { Some(0x74) if free(0x74) => { save(w, g.n(), slot); effect = Some((0, Some(Box::new(g.n().fb)))); }
+            Some(0x76) if free(0x76) => if load(w, g.n(), slot) { g.frame(); effect = Some((0, None)); },
             Some(0x75) if free(0x75) => {
                 slot = (slot + 1) % ui::SLOTS;
                 w.say(&format!("EMPLACEMENT {}: {}", slot + 1, if state_path(title, slot).is_file() { "OCCUPE" } else { "VIDE" }));
@@ -587,7 +617,9 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         g.n().note_lines(w.filter.pack.as_mut().filter(|_| cfg.textures).map(|p| &mut *p.lines));
         // Three times faster than it was played.
         if back && tick % 2 == 0 { past.back(g.n()); }
-        for _ in 0..if fast && !back { 4 } else { 1 } {
+        // The game waits while a loaded state opens.
+        let opening = matches!(effect, Some((_, None)));
+        for _ in 0..if opening { 0 } else if fast && !back { 4 } else { 1 } {
             codes.hold(g.n());
             g.frame();
             count += 1;
@@ -595,11 +627,16 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         }
         let n = g.n.as_mut().expect("console");
         n.note_lines(None);
-        if !fast && !back { w.sound.play(&n.pcm[..n.pcm_len], cfg.volume); }
+        if !fast && !back {
+            let mut pcm = n.pcm;
+            if opening { pcm = [0; 1024]; }
+            if let Some((t, photo)) = &effect { ui::chime(&mut pcm[..n.pcm_len], photo.is_some(), *t); }
+            w.sound.play(&pcm[..n.pcm_len], cfg.volume);
+        }
         let pal50 = n.pal50;
         // What these buttons will show in a moment is shown now; the game itself goes on at its own pace.
         let mut shown = &*n;
-        if cfg.ahead > 0 && !fast && !back {
+        if cfg.ahead > 0 && !fast && !back && !opening {
             let a = ahead.get_or_insert_with(|| start.clone());
             a.as_mut().clone_from(n);
             a.note_lines(w.filter.pack.as_mut().filter(|_| cfg.textures).map(|p| &mut *p.lines));
@@ -607,7 +644,17 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
             a.note_lines(None);
             shown = a;
         }
-        w.show(&shown.fb, &shown.tint, shape, cfg.textures.then_some(shown));
+        let textured = cfg.textures && w.filter.pack.is_some();
+        match &mut effect {
+            // Not over a texture pack, which draws the picture in its own way.
+            Some((t, photo)) if !textured => {
+                screen.copy_from_slice(&shown.fb);
+                match photo { Some(p) => ui::photo(&mut screen, p, *t), None => ui::iris(&mut screen, *t) }
+                w.show(&screen, &shown.tint, shape, None);
+            }
+            _ => w.show(&shown.fb, &shown.tint, shape, cfg.textures.then_some(shown)),
+        }
+        if let Some((t, photo)) = &mut effect { *t += 1; if *t >= if photo.is_some() { ui::PHOTO } else { ui::IRIS } { effect = None; } }
         let period = if pal50 { Duration::from_nanos(19_997_194) } else { TICK }; // 50.007 Hz in Europe
         w.wait(period);
     };

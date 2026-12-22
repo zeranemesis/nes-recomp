@@ -232,7 +232,7 @@ pub extern "C" fn interface(which: u32) -> *const u8 {
         out.copy_from_slice(game);
         let mut p = Pause::new(true, 0);
         p.update(&Input { down: true, ..Default::default() }, &mut cfg);
-        p.draw(out, &cfg, names.lines().next().unwrap_or(""), 5, None);
+        p.draw(out, &cfg, names.lines().next().unwrap_or(""), 5);
         return out.as_ptr();
     }
     let mut l = Launcher::new(cfg, games);

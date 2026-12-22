@@ -274,6 +274,48 @@ pub fn stamp(dots: &mut [u32], w: usize, left: usize, t: &str) {
     }
 }
 
+/// The `wide` middle columns of a picture, stretched to a place given by its corner and size.
+fn scaled(s: &mut Screen, p: &Screen, (x, y, w, h): (f32, f32, f32, f32), wide: f32) {
+    let span = |from: f32, size: f32, end: usize| from.max(0.0) as usize..((from + size).max(0.0) as usize).min(end);
+    for v in span(y, h, H) { for u in span(x, w, W) {
+        let (a, b) = ((u as f32 + 0.5 - x).max(0.0) / w * wide + (W as f32 - wide) / 2.0, (v as f32 + 0.5 - y).max(0.0) / h * H as f32);
+        s[v * W + u] = p[(b as usize).min(H - 1) * W + (a as usize).min(W - 1)];
+    } }
+}
+/// A picture on its way from the whole screen (0) to `to` (1), slower at both ends.
+fn shrinking(s: &mut Screen, p: &Screen, to: (f32, f32, f32, f32), t: f32) {
+    let t = t * t * (3.0 - 2.0 * t);
+    let at = |from: f32, to: f32| from + (to - from) * t;
+    let (x, y, w, h) = (at(0.0, to.0), at(0.0, to.1), at(W as f32, to.2), at(H as f32, to.3));
+    rect(s, x as i32 - 2, y as i32 - 2, w as i32 + 4, h as i32 + 4, WHITE);
+    scaled(s, p, (x, y, w, h), at(W as f32, 256.0));
+}
+/// Pictures that the effects of F5 and F7 last.
+pub const PHOTO: u32 = 64;
+pub const IRIS: u32 = 18;
+/// Saved while playing: the picture goes to the corner, stays a little, and leaves.
+pub fn photo(s: &mut Screen, p: &Screen, t: u32) {
+    let away = t.saturating_sub(PHOTO - 12) as f32 * 14.0;
+    shrinking(s, p, (M as f32 + 184.0 + away, 172.0, 64.0, 60.0), (t as f32 / 14.0).min(1.0));
+}
+/// Loaded while playing: the picture opens from its middle.
+pub fn iris(s: &mut Screen, t: u32) {
+    let r = (t * 250 / IRIS) as i32;
+    for (i, o) in s.iter_mut().enumerate() { let (x, y) = ((i % W) as i32 - W as i32 / 2, (i / W) as i32 - H as i32 / 2); if x * x + y * y > r * r { *o = BLACK; } }
+}
+/// Four short notes of a square wave, up when saving and down when loading, over what is already heard.
+pub fn chime(out: &mut [i16], up: bool, t: u32) {
+    const NOTES: [u32; 4] = [523, 659, 784, 1047];
+    let Some(k) = NOTES.get(t as usize / 4) else { return };
+    let (note, rate) = (if up { *k } else { NOTES[3 - t as usize / 4] }, crate::SAMPLE_RATE);
+    let from = t % 4 * out.len() as u32;
+    for (i, o) in out.iter_mut().enumerate() { *o = o.saturating_add(if (from + i as u32) * note * 2 / rate % 2 == 0 { 2200 } else { -2200 }); }
+}
+/// How long ago, in words.
+pub fn ago(seconds: u64) -> String {
+    match seconds { 0..60 => "A L'INSTANT".into(), 60..3600 => format!("IL Y A {} MIN", seconds / 60), 3600..86400 => format!("IL Y A {} H", seconds / 3600), _ => format!("IL Y A {} J", seconds / 86400) }
+}
+
 /// Centred window of at most 240 pixels: it also fits 4:3 pictures.
 fn menu(s: &mut Screen, title: &str, lines: &[(String, String)], at: usize, tick: u32) {
     let high = if lines.len() > 11 { 12 } else { 14 };
@@ -293,31 +335,91 @@ fn menu(s: &mut Screen, title: &str, lines: &[(String, String)], at: usize, tick
 
 #[derive(PartialEq, Debug)]
 pub enum Choice { Stay, Resume, Save, Load, Reset, Quit }
+/// A saved state: its picture, and when it was made.
+#[derive(Default)]
+pub struct Card { pub pic: Option<Box<Screen>>, pub when: String }
+/// Screen of the saved states. `pos` slides towards the chosen one; `go` counts the pictures since the choice was made.
+struct States { saving: bool, pos: f32, go: Option<u32> }
+/// Pictures that a state takes to shrink or grow, and until the game goes on after saving.
+const GROW: u32 = 22;
+const SAVED: u32 = 50;
 /// Menu shown over a paused game.
-pub struct Pause { at: usize, pub slot: usize, settings: Option<Settings>, from_launcher: bool }
+pub struct Pause { at: usize, pub slot: usize, states: Option<States>,
+    /// Saved states, once asked for, and the chosen one playing on.
+    pub cards: Vec<Card>, pub live: Option<Box<Screen>>, settings: Option<Settings>, from_launcher: bool }
 impl Pause {
-    pub fn new(from_launcher: bool, slot: usize) -> Pause { Pause { at: 0, slot, settings: None, from_launcher } }
+    pub fn new(from_launcher: bool, slot: usize) -> Pause { Pause { at: 0, slot, states: None, cards: vec![], live: None, settings: None, from_launcher } }
     pub fn update(&mut self, i: &Input, c: &mut Config) -> Choice {
         if let Some(p) = &mut self.settings { if p.update(i, c) { self.settings = None; } return Choice::Stay; }
+        if let Some(p) = &mut self.states {
+            // The short way round, a quarter of what is left each time.
+            let d = (self.slot as f32 - p.pos + 2.0).rem_euclid(SLOTS as f32) - 2.0;
+            p.pos = (p.pos + d / 4.0).rem_euclid(SLOTS as f32);
+            if let Some(t) = &mut p.go {
+                *t += 1;
+                return match (p.saving, *t) { (true, SAVED..) => Choice::Resume, (false, GROW..) => Choice::Load, _ => Choice::Stay };
+            }
+            if i.back { self.states = None; return Choice::Stay; }
+            if i.left != i.right { self.slot = turn(self.slot as u8, SLOTS, i.left) as usize; }
+            else if i.ok && (p.saving || self.cards.get(self.slot).is_some_and(|c| c.pic.is_some())) {
+                (p.pos, p.go) = (self.slot as f32, Some(0));
+                if p.saving { return Choice::Save; }
+            }
+            return Choice::Stay;
+        }
         if i.back { return Choice::Resume; }
-        if i.ok { match self.at { 0 => return Choice::Resume, 1 => return Choice::Save, 2 => return Choice::Load, 3 => return Choice::Reset, 4 => self.settings = Some(Settings::new()), _ => return Choice::Quit } }
-        if matches!(self.at, 1 | 2) && i.left != i.right { self.slot = turn(self.slot as u8, SLOTS, i.left) as usize; }
+        if i.ok { match self.at { 0 => return Choice::Resume, 1 | 2 => self.states = Some(States { saving: self.at == 1, pos: self.slot as f32, go: None }), 3 => return Choice::Reset, 4 => self.settings = Some(Settings::new()), _ => return Choice::Quit } }
         self.at = step(self.at, 6, i);
         Choice::Stay
     }
-    /// `state`: picture of the chosen state.
-    pub fn draw(&self, s: &mut Screen, c: &Config, title: &str, tick: u32, state: Option<&Screen>) {
+    /// The states are on screen; pictures since one was chosen, and whether it is being saved.
+    pub fn states(&self) -> Option<(Option<u32>, bool)> { self.states.as_ref().map(|p| (p.go, p.saving)) }
+    fn draw_states(&self, s: &mut Screen, p: &States, game: &Screen, tick: u32) {
+        let middle = W as f32 / 2.0;
+        // The neighbours first, the chosen one over them.
+        let mut order: Vec<(f32, usize)> = (0..SLOTS).map(|k| ((k as f32 - p.pos + 2.0).rem_euclid(SLOTS as f32) - 2.0, k)).filter(|c| c.0.abs() < 1.6).collect();
+        order.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
+        for (d, k) in order {
+            let (big, chosen) = (1.0 - d.abs().min(1.0), k == self.slot);
+            let (w, h) = (64.0 + 64.0 * big, 60.0 + 60.0 * big);
+            let (x, y) = (middle + d * 100.0 - w / 2.0, 118.0 - h / 2.0);
+            let edge = if !chosen { GREY } else if p.go.is_some_and(|t| t > GROW && t / 4 % 2 == 0) { WHITE } else { GOLD };
+            rect(s, x as i32 - 3, y as i32 - 3, w as i32 + 6, h as i32 + 6, edge);
+            rect(s, x as i32 - 1, y as i32 - 1, w as i32 + 2, h as i32 + 2, BLACK);
+            let card = self.cards.get(k);
+            // Nothing of the new one before the game has shrunk into it.
+            let coming = p.saving && p.go.is_some_and(|t| t < GROW);
+            let pic = card.and_then(|c| c.pic.as_deref());
+            match if chosen && p.go.is_none() { self.live.as_deref().or(pic) } else { pic } {
+                Some(pic) if !(chosen && coming) => scaled(s, pic, (x, y, w, h), 256.0),
+                _ => if chosen && !coming { text(s, middle as i32 - 16, 114, "VIDE", GREY); },
+            }
+        }
+        let centre = |s: &mut Screen, y: i32, t: &str, c: u8| text(s, W as i32 / 2 - t.chars().count() as i32 * 4, y, t, c);
+        centre(s, 24, if p.saving { "SAUVER L'ETAT" } else { "CHARGER L'ETAT" }, GOLD);
+        centre(s, 40, &format!("{} SUR {SLOTS}", self.slot + 1), WHITE);
+        centre(s, 188, self.cards.get(self.slot).map_or("", |c| &c.when), CREAM);
+        if p.go.is_none() {
+            if tick / 16 % 4 != 3 { text(s, M as i32 + 8, 114, "<", RED); text(s, M as i32 + 240, 114, ">", RED); }
+            centre(s, 206, "GAUCHE / DROITE: CHOISIR", GREY);
+            centre(s, 218, "ENTREE: VALIDER   ECHAP: RETOUR", GREY);
+        }
+        // The game goes into the card, or comes out of it.
+        if let Some(t) = p.go.filter(|&t| t < GROW) {
+            let t = t as f32 / GROW as f32;
+            let t = if p.saving { t } else { 1.0 - t };
+            if let Some(pic) = if p.saving { Some(game) } else { self.cards.get(self.slot).and_then(|c| c.pic.as_deref()) } { shrinking(s, pic, (middle - 64.0, 58.0, 128.0, 120.0), t); }
+        }
+    }
+    pub fn draw(&self, s: &mut Screen, c: &Config, title: &str, tick: u32) {
+        let game = self.states.as_ref().map(|p| (p, Box::new(*s)));
         // Darkens the picture: one palette row down.
         for p in s.iter_mut() { *p = if *p >= 0x10 { *p - 0x10 } else { BLACK }; }
         if let Some(p) = &self.settings { return p.draw(s, c, tick); }
+        if let Some((p, game)) = game { return self.draw_states(s, p, &game, tick); }
         let quit = if self.from_launcher { "RETOUR AU LANCEUR" } else { "QUITTER" };
-        let lines: Vec<_> = ["REPRENDRE", &format!("SAUVER L'ETAT <{}>", self.slot + 1), &format!("CHARGER L'ETAT <{}>", self.slot + 1), "RECOMMENCER", "REGLAGES", quit].iter().map(|l| (l.to_string(), String::new())).collect();
+        let lines: Vec<_> = [("REPRENDRE", ""), ("SAUVER L'ETAT", "F5"), ("CHARGER L'ETAT", "F7"), ("RECOMMENCER", ""), ("REGLAGES", ""), (quit, "")].iter().map(|l| (l.0.to_string(), l.1.to_string())).collect();
         menu(s, title, &lines, self.at, tick);
-        // The middle of the picture, one pixel in four each way.
-        let (x, y) = (M + 170, 84);
-        rect(s, x as i32 - 1, y as i32 - 1, 66, 62, GOLD);
-        for v in 0..60 { for u in 0..64 { s[(y + v) * W + x + u] = state.map_or(BLACK, |p| p[(v * 4 + 1) * W + M + u * 4 + 1]); } }
-        if state.is_none() { text(s, x as i32 + 16, y as i32 + 26, "VIDE", GREY); }
         for (k, t) in ["EN JEU, TENIR LA TOUCHE:", "TAB: AVANCE RAPIDE", "RETOUR: REVENIR EN ARRIERE"].iter().enumerate() { text(s, M as i32 + 20, 190 + k as i32 * 12, t, CREAM); }
     }
 }
@@ -669,12 +771,28 @@ mod tests {
         let mut game = Config { volume: 3, ..Config::default() };
         game.apply(&c.look());
         assert!(game.palette == 2 && game.ahead == 1 && game.volume == 3 && game.rest);
-        // Left goes round the four states.
+    }
+
+    #[test]
+    fn states_are_saved_then_loaded() {
+        let (mut c, mut s) = (Config::default(), Box::new([0; W * H]));
         let mut p = Pause::new(false, 0);
-        p.update(&Input { down: true, ..Default::default() }, &mut c);
-        p.update(&Input { left: true, ..Default::default() }, &mut c);
-        assert_eq!((p.slot, p.update(&Input { ok: true, ..Default::default() }, &mut c)), (3, Choice::Save));
-        p.draw(&mut [0; W * H], &c, "JEU", 0, None);
+        let mut press = |p: &mut Pause, f: fn(&mut Input)| { let mut i = Input::default(); f(&mut i); let r = p.update(&i, &mut c); p.draw(&mut s, &Config::default(), "JEU", 0); r };
+        press(&mut p, |i| i.down = true); press(&mut p, |i| i.ok = true);
+        press(&mut p, |i| i.left = true); // round to the last one
+        assert_eq!((press(&mut p, |i| i.ok = true), p.slot), (Choice::Save, 3));
+        let wait = (1..).find(|_| press(&mut p, |i| i.ok = true) == Choice::Resume);
+        assert_eq!(wait, Some(SAVED));
+        // An empty one cannot be loaded.
+        let mut p = Pause::new(false, 3);
+        p.cards = (0..SLOTS).map(|k| Card { pic: (k == 3).then(|| Box::new([0x30; W * H])), when: ago(4000) }).collect();
+        for _ in 0..2 { press(&mut p, |i| i.down = true); }
+        press(&mut p, |i| i.ok = true); press(&mut p, |i| i.right = true); press(&mut p, |i| i.ok = true);
+        assert_eq!((p.slot, p.states()), (0, Some((None, false))));
+        press(&mut p, |i| i.left = true); press(&mut p, |i| i.ok = true);
+        assert_eq!((1..).find(|_| press(&mut p, |_| ()) == Choice::Load), Some(GROW));
+        for t in 0..PHOTO { photo(&mut s, &[0x30; W * H], t); iris(&mut s, t); chime(&mut [i16::MAX; 800], t % 2 == 0, t); }
+        assert_eq!(ago(4000), "IL Y A 1 H");
     }
 
     #[test]
