@@ -402,7 +402,7 @@ impl Nes {
     #[inline(never)]
     pub(crate) const fn low_rd(&mut self, a: u16) -> u8 {
         match self.mapper {
-            16 | 157 | 159 => return (self.ee.out as u8) << 4,
+            16 | 157 | 159 => return (self.ee.out as u8) << 4 | self.scanned() << 3,
             // Karaoke: the two buttons of the microphone, pressed when low.
             188 => return 0x60 | 3 & !self.pad[0],
             515 => return 0,

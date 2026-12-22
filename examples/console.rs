@@ -86,6 +86,9 @@ pub extern "C" fn start(pictures: u32) -> i32 {
 pub extern "C" fn touch(key: u32, x: i32, y: i32, press: bool) -> u32 {
     unsafe { for s in SIDES.iter_mut() { (s.n.keys, s.n.aim, s.n.trigger) = (if key < 128 { 1 << key } else { 0 }, (x, y), press); } SIDES[0].n.device as u32 }
 }
+/// A bar code of `digits` figures goes through the reader.
+#[no_mangle]
+pub extern "C" fn swipe(code: f64, digits: usize) -> bool { unsafe { let t = format!("{code:0digits$}"); SIDES.iter_mut().all(|s| s.n.swipe(&t)) } }
 /// Runs one picture; 1 = pictures differ, 2 = sounds differ, 3 = both.
 #[no_mangle]
 pub extern "C" fn frame(pad: u8, both: bool) -> i32 {

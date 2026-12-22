@@ -328,6 +328,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
     let mut pause: Option<Pause> = None;
     let mut screen: Box<Screen> = Box::new([0; W * H]);
     let (mut tick, mut combo) = (0u32, false);
+    let (mut typed, mut still) = (String::new(), 0);
     w.due = Instant::now();
     let open = loop {
         if !w.poll(cfg) { break false; }
@@ -367,6 +368,15 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
             (g.n().aim, g.n().trigger) = w.mouse(shape);
             let here = GetForegroundWindow() == w.hwnd;
             g.n().keys = devices::keys(g.n().device).iter().enumerate().filter(|k| here && *k.1 != 0 && GetAsyncKeyState(*k.1 as i32) < 0).fold(0, |s, k| s | 1 << k.0);
+        }
+        if g.n().reads_codes() {
+            // Digits typed, or sent by a USB reader; French keyboards give the others without Shift.
+            for c in w.input.text.chars() {
+                if let Some(d) = c.to_digit(10).or_else(|| "à&é\"'(-è_ç".chars().position(|k| k == c).map(|d| d as u32)) { typed.push((b'0' + d as u8) as char); still = 0; }
+            }
+            still += 1;
+            // One second without another digit: the code is complete.
+            if still > 60 && !typed.is_empty() { g.n().swipe(&typed); typed.clear(); }
         }
         g.frame();
         let n = g.n();
