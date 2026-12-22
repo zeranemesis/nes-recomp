@@ -44,7 +44,7 @@ const _: () = {
     run(&mut n, 1);
     assert!(n.pc == 0x8013);
     run(&mut n, 1);
-    assert!(n.pc == 0x8013 && n.cyc == n.next); // idle loop skipped to the next event
+    assert!(n.pc == 0x8013 && n.cyc < n.next && n.next - n.cyc <= 3); // idle loop skipped up to the next event
 };
 
 // A recompiled instruction and the interpreter leave the same state.

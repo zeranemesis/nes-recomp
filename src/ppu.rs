@@ -52,6 +52,7 @@ impl Nes {
             self.ev += 1;
             if self.ev == 243 { self.ev = 0; self.frame_start += FRAME_DOTS; }
             self.next = (self.frame_start + ev_dot(self.ev)).div_ceil(3);
+            self.set_limit();
         }
     }
 
@@ -132,6 +133,7 @@ impl Nes {
 
     const fn bump(&mut self) { self.va = self.va.wrapping_add(if self.ctrl & 4 != 0 { 32 } else { 1 }) & 0x7FFF; self.mapper_a12(); }
 
+    #[inline(never)]
     pub(crate) const fn ppu_rd(&mut self, r: u16) -> u8 {
         self.sync();
         match r {
@@ -148,6 +150,7 @@ impl Nes {
         }
     }
 
+    #[inline(never)]
     pub(crate) const fn ppu_wr(&mut self, r: u16, v: u8) {
         self.sync();
         let w = v as u16;

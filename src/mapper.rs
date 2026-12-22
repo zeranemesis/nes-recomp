@@ -29,6 +29,7 @@ impl Nes {
     }
 
     // shortcut: bus conflicts are not emulated, add them if a mapper 2/3 game misbehaves.
+    #[inline(never)]
     pub(crate) const fn mapper_wr(&mut self, a: u16, v: u8) {
         self.sync();
         if self.apu_watch() { self.apu_run(); }
@@ -57,9 +58,9 @@ impl Nes {
                 0x8001 => { self.mr[(self.msel & 7) as usize] = v; self.mmc3(); }
                 0xA000 => if !self.four { self.nt = if v & 1 != 0 { HORIZONTAL } else { VERTICAL } },
                 0xC000 => self.irq_latch = v,
-                0xC001 => self.irq_reload = true,
+                0xC001 => { self.irq_reload = true; self.set_limit(); }
                 0xE000 => { self.irq_en = false; self.irq &= !1; }
-                0xE001 => self.irq_en = true,
+                0xE001 => { self.irq_en = true; self.set_limit(); }
                 _ => {}
             },
             206 => match a & 0xE001 {

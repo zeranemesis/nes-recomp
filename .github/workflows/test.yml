@@ -44,6 +44,10 @@ jobs:
         if: always()
         shell: powershell
         run: foreach ($g in 'nova', 'roborun') { .github/window.ps1 (Resolve-Path "games/target/release/nes-$g.exe") "$PWD/shots/fenetre-$g" }
+      - name: Planche
+        if: always()
+        shell: powershell
+        run: .github/sheet.ps1
       - name: 32 bits
         if: always()
         run: |

@@ -12,13 +12,16 @@ mod selftest;
 mod win;
 
 pub use apu::SAMPLE_RATE;
-pub use cpu::{len, mode, official, REL};
+pub use cpu::{cycles, len, mode, official, REL};
 
 /// Framebuffer width: 16:9 at 240 lines is 426.7, rounded up to a 4-byte stride.
 pub const W: usize = 428;
 pub const H: usize = 240;
 /// Extra pixels on each side of the original 256.
 pub const M: usize = (W - 256) / 2;
+
+/// Longest block, in cycles: shorter than a scanline, so that a block never runs past two events.
+pub const MAX_CYCLES: u64 = 108;
 
 pub type Block = fn(&mut Nes);
 /// (PRG offset, CPU address, code)
@@ -37,8 +40,8 @@ const BANDS: usize = 16;
 pub struct Nes {
     pub a: u8, pub x: u8, pub y: u8, pub sp: u8, pub pc: u16,
     nr: u8, zr: u8, c: u8, v: u8, i: u8, d: u8,
-    /// CPU clock, and the clock of the next PPU event.
-    pub cyc: u64, next: u64,
+    /// CPU clock, the clock of the next PPU event, and the one from which blocks may not start.
+    pub cyc: u64, next: u64, limit: u64,
     /// Interrupt lines: 1 = MMC3, 2 = APU frame, 4 = DMC.
     nmi: bool, irq: u8,
     apu: apu::Apu,
@@ -115,7 +118,7 @@ impl Nes {
     pub const fn new(prg: &'static [u8], chr: &'static [u8], mapper: u8, flags: u8) -> Nes {
         let mut n = Nes {
             a: 0, x: 0, y: 0, sp: 0xFD, pc: 0, nr: 0, zr: 1, c: 0, v: 0, i: 1, d: 0,
-            cyc: 7, next: 0, nmi: false, irq: 0,
+            cyc: 7, next: 0, limit: 0, nmi: false, irq: 0,
             apu: apu::Apu::new(), pcm: [0; 1024], pcm_len: 0,
             ram: [0; 0x800], wram: [0; 0x2000], prg, chr, chr_ram: [0; 0x2000],
             prg_map: [0; 4], chr_map: [0; 8], nt: [0; 4],
@@ -132,6 +135,7 @@ impl Nes {
             pad: [0; 2], shift: [0; 2], strobe: false, fb: [0x0F; W * H],
         };
         n.next = ppu::ev_dot(0).div_ceil(3);
+        n.limit = n.next;
         n.mapper_reset(flags & 1 != 0);
         n.pc = n.rd16(0xFFFC);
         n
@@ -171,6 +175,7 @@ impl Nes {
 
     const fn rd16(&mut self, a: u16) -> u16 { self.rd(a) as u16 | (self.rd(a.wrapping_add(1)) as u16) << 8 }
 
+    #[inline(never)]
     const fn io_rd(&mut self, a: u16) -> u8 {
         if a == 0x4015 { return self.apu_status(); }
         if a != 0x4016 && a != 0x4017 { return 0; }
@@ -181,6 +186,7 @@ impl Nes {
         b | 0x40
     }
 
+    #[inline(never)]
     const fn io_wr(&mut self, a: u16, v: u8) {
         if a == 0x4014 {
             self.sync();
@@ -196,13 +202,23 @@ impl Nes {
         } else if a < 0x4018 { self.apu_wr(a, v); }
     }
 
+    /// Interrupts must land on the exact instruction: just before one may occur, the interpreter takes over.
+    pub(crate) const fn set_limit(&mut self) {
+        let mmc3 = self.irq_en && (self.irq_cnt <= 1 || self.irq_reload);
+        let soon = self.ev == 240 || self.i == 0 && (mmc3 || self.apu_watch());
+        self.limit = if soon { self.next.saturating_sub(MAX_CYCLES) } else { self.next };
+    }
+
     /// False when a block must hand control back (PPU event or interrupt due).
     #[inline]
-    pub const fn go(&self) -> bool { self.cyc < self.next && !self.nmi && !(self.irq != 0 && self.i == 0) }
+    pub const fn go(&self) -> bool { self.cyc < self.limit && !self.nmi && !(self.irq != 0 && self.i == 0) }
 
-    /// Skips a loop that only an event can end.
-    #[inline]
-    pub const fn idle(&mut self) { if self.cyc < self.next { self.cyc = self.next; } }
+    /// Skips the whole turns, `len` cycles each, of a loop that only an event can end.
+    /// The last turn runs normally: the event may fall in the middle of it.
+    #[inline(never)]
+    pub const fn idle(&mut self, len: u64) {
+        if self.cyc < self.next { self.cyc += (self.next - 1 - self.cyc) / len * len; }
+    }
 
     const fn service(&mut self) {
         self.sync();
@@ -220,9 +236,8 @@ impl Nes {
             if pc >= 0x8000 {
                 let off = self.prg_map[(pc >> 13 & 3) as usize] + (pc & 0x1FFF) as usize;
                 if let Some((p, b)) = table[off] {
-                    if p == pc { b(self); continue; }
-                }
-                if pc != fallthrough { miss[off] = pc; }
+                    if p == pc && self.cyc < self.limit { b(self); continue; }
+                } else if pc != fallthrough { miss[off] = pc; }
             }
             fallthrough = self.step();
         }

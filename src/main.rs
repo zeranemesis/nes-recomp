@@ -1,8 +1,11 @@
 //! nes-recomp <dossier_sortie> <jeu.nes>... : one Rust crate per game, in one workspace so that they share the runtime build.
-use nes_recomp::{len, mode, official, parse, Rom, REL};
+use nes_recomp::{cycles, len, mode, official, parse, Rom, MAX_CYCLES, REL};
 use std::{collections::BTreeMap, fmt::Write, fs, path::Path, process::ExitCode};
 
 const MAX_BLOCK: usize = 32;
+
+/// Worst case: page-crossing reads and taken branches cost up to two more cycles.
+fn cost(op: u8) -> u64 { cycles(op) + if mode(op) == REL || cycles(op) <= 5 && len(op) > 1 { 2 } else { 0 } }
 
 struct Ins { op: u8, pc: u16, nx: u16, arg: u16 }
 
@@ -18,10 +21,11 @@ fn decode(prg: &[u8], off: usize, pc: u16) -> Option<Ins> {
 /// Never falls through.
 fn ends(op: u8) -> bool { matches!(op, 0x00 | 0x20 | 0x40 | 0x4C | 0x60 | 0x6C) }
 
-/// A store that may switch the bank being executed.
+/// Instructions after which the bank being executed or the pending interrupts may have changed.
 fn may_switch(r: &Rom, i: &Ins) -> bool {
     let store = matches!(i.op, 0x81 | 0x8C | 0x8D | 0x8E | 0x91 | 0x99 | 0x9D)
         || i.op & 7 == 6 && i.op & 0xC0 != 0x80 && len(i.op) == 3;
+    if matches!(i.op, 0x28 | 0x58) || store && len(i.op) == 3 && matches!(i.arg, 0x2000 | 0x4010 | 0x4014 | 0x4015 | 0x4017) { return true; }
     store && !matches!(r.mapper, 0 | 3) && (len(i.op) == 2 || i.arg >= 0x7F01)
 }
 
@@ -78,10 +82,12 @@ fn discover(r: &Rom, seeds: &[(usize, u16)]) -> BTreeMap<usize, u16> {
         if start >= r.prg.len() || leaders.contains_key(&start) { continue; }
         leaders.insert(start, pc0);
         let (mut off, mut pc) = (start, pc0);
-        for k in 0.. {
+        let mut spent = 0;
+        loop {
             if off != start && leaders.contains_key(&off) { break; }
-            if k == MAX_BLOCK { todo.push((off, pc)); break; }
             let Some(i) = decode(r.prg, off, pc) else { break };
+            spent += cost(i.op);
+            if spent > MAX_CYCLES { todo.push((off, pc)); break; }
             let here = Some((off, pc));
             if mode(i.op) == REL { add(&mut todo, here, i.nx.wrapping_add(i.arg as u8 as i8 as u16)); }
             if matches!(i.op, 0x20 | 0x4C) { add(&mut todo, here, i.arg); }
@@ -101,15 +107,18 @@ fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)]) -> (String, usize) {
     let mut count = 0;
     for (&start, &pc0) in &leaders {
         let (mut off, mut pc, mut body, mut idle, mut falls) = (start, pc0, String::new(), true, false);
-        for _ in 0..MAX_BLOCK {
+        let mut turn = 0;
+        loop {
             if off != start && leaders.contains_key(&off) { break; }
             let Some(i) = decode(r.prg, off, pc) else { break };
+            turn += cycles(i.op);
             write!(body, "n.x::<{:#x}>({:#x},{:#x});", i.op, i.nx, i.arg).unwrap();
             // Loops back to the block start stay inside the function.
             if mode(i.op) == REL {
                 // Waiting on RAM that only an interrupt can change: jump to the next event.
                 let target = i.nx.wrapping_add(i.arg as u8 as i8 as u16);
-                let wait = if idle && target == pc0 { "n.idle();" } else { "" };
+                let len = turn + 1 + ((target ^ i.nx) & 0xFF00 != 0) as u64;
+                let wait = if idle && target == pc0 { format!("n.idle({len});") } else { String::new() };
                 write!(body, "if n.pc!={:#x}{{{wait}if n.pc=={pc0:#x}&&n.go(){{continue}}return}}", i.nx).unwrap();
             }
             idle &= passive(&i);
@@ -199,6 +208,6 @@ mod tests {
         prg[..5].copy_from_slice(&[0xA5, 0x10, 0xF0, 0xFC, 0x60]); // LDA $10; BEQ $8000; RTS
         for v in [0x3FFA, 0x3FFC, 0x3FFE] { prg[v + 1] = 0x80; }
         let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0 };
-        assert!(generate(&r, "t", &[]).0.contains("if n.pc!=0x8004{n.idle();if n.pc==0x8000"));
+        assert!(generate(&r, "t", &[]).0.contains("if n.pc!=0x8004{n.idle(6);if n.pc==0x8000"));
     }
 }

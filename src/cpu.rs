@@ -44,6 +44,8 @@ const CYC: [u8; 256] = [
     2,6,2,8,3,3,5,5,2,2,2,2,4,4,6,6, 2,5,2,8,4,4,6,6,2,4,2,7,4,4,7,7,
 ];
 
+pub const fn cycles(op: u8) -> u64 { CYC[op as usize] as u64 }
+
 impl Nes {
     /// One recompiled instruction: with OP constant, only its own arm of `exec` survives.
     /// Only jumps and branches update `pc`; the generated block sets it when it falls through.
@@ -166,20 +168,21 @@ impl Nes {
                 self.pc = self.rd16(0xFFFE);
             }
             0x20 => { self.push16(nx.wrapping_sub(1)); self.pc = arg; }
-            0x40 => { let p = self.pop(); self.set_flags(p); self.pc = self.pop16(); }
+            0x40 => { let p = self.pop(); self.set_flags(p); self.pc = self.pop16(); self.set_limit(); }
             0x60 => self.pc = self.pop16().wrapping_add(1),
             0x4C => {
                 self.pc = arg;
                 // Jump to itself = waiting for an interrupt: skip straight to the next event.
-                if arg == nx.wrapping_sub(3) { self.idle(); }
+                if arg == nx.wrapping_sub(3) { self.idle(3); }
             }
             0x6C => self.pc = self.rd(arg) as u16 | (self.rd(arg & 0xFF00 | arg.wrapping_add(1) & 0xFF) as u16) << 8,
             0x08 => self.push(self.flags() | 0x10),
-            0x28 => { let p = self.pop(); self.set_flags(p); }
+            0x28 => { let p = self.pop(); self.set_flags(p); self.set_limit(); }
             0x48 => self.push(self.a),
             0x68 => { self.a = self.pop(); self.nz(self.a); }
             0x18 => self.c = 0, 0x38 => self.c = 1,
-            0x58 => self.i = 0, 0x78 => self.i = 1,
+            0x58 => { self.i = 0; self.set_limit(); }
+            0x78 => self.i = 1,
             0xB8 => self.v = 0,
             0xD8 => self.d = 0, 0xF8 => self.d = 1,
             0x88 => { self.y = self.y.wrapping_sub(1); self.nz(self.y); }

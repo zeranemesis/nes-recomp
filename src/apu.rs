@@ -302,11 +302,12 @@ impl Nes {
                 self.apu.inhibit = v & 0x40 != 0;
                 if self.apu.inhibit { self.irq &= !FRAME_IRQ; }
                 self.apu.seq = 0;
-                self.apu.seq_base = self.cyc + 3 + (self.cyc & 1);
+                self.apu.seq_base = self.cyc + 2 + (self.cyc & 1);
                 if self.apu.five { self.apu.clock_units(true); }
             }
             _ => {}
         }
+        self.set_limit();
     }
 
     pub(crate) const fn mix(&mut self) {
