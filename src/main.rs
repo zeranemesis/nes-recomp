@@ -200,7 +200,7 @@ pub fn pieces(r: &Rom, seeds: &[(usize, u16)], seen: &Loose) -> Vec<Piece> {
     out
 }
 
-fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)], seen: &Loose) -> (String, usize) {
+pub fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)], seen: &Loose) -> (String, usize) {
     let mut s = String::from("// Genere par nes-recomp, ne pas modifier.\n#![windows_subsystem = \"windows\"]\nuse nes_recomp::{Entry, Nes as N};\n");
     let mut table = String::new();
     let pieces = pieces(r, seeds, seen);

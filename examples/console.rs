@@ -5,7 +5,7 @@
 mod recompiler;
 
 use nes_recomp::{len, load, missed as places, mode, parse, place, repair, Block, Loose, Misses, Nes, Table, REL};
-use recompiler::{explore, pieces, Piece};
+use recompiler::{explore, generate, pieces, Piece};
 
 struct Side { n: Box<Nes>, table: Table, miss: Misses }
 static mut ROM: Vec<u8> = Vec::new();
@@ -15,6 +15,7 @@ static mut SIDES: Vec<Side> = Vec::new();
 static mut CODE: Vec<[Option<Piece>; 4]> = Vec::new();
 /// Blocks in RAM, by `place`.
 static mut LOOSE: Vec<Vec<Piece>> = Vec::new();
+static mut SOURCE: String = String::new();
 static mut NATIVE: u64 = 0;
 
 /// Same steps as the generated source: see `generate`.
@@ -63,6 +64,7 @@ pub extern "C" fn start(pictures: u32) -> i32 {
             seeds.extend(places(&met.rom));
             seen.extend(met.ram);
         }
+        SOURCE = generate(&r, "jeu", &seeds, &seen).0;
         let list = pieces(&r, &seeds, &seen);
         let count = list.len() as i32;
         let entries: Vec<_> = list.iter().map(|p| (p.start as u32, p.pc, block as Block)).collect();
@@ -139,6 +141,11 @@ pub extern "C" fn clock() -> f64 { unsafe { SIDES[0].n.cyc as f64 } }
 /// Runs one instruction.
 #[no_mangle]
 pub extern "C" fn step() -> u32 { unsafe { let n = &mut SIDES[0].n; if !n.go() { n.service(); } n.step(); n.pc as u32 } }
+/// Rust source of the game.
+#[no_mangle]
+pub extern "C" fn source() -> *const u8 { unsafe { SOURCE.as_ptr() } }
+#[no_mangle]
+pub extern "C" fn source_len() -> usize { unsafe { SOURCE.len() } }
 #[no_mangle]
 pub extern "C" fn error() -> *const u8 { unsafe { ERROR.as_ptr() } }
 #[no_mangle]
