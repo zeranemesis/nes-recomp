@@ -101,6 +101,18 @@ pub extern "C" fn registers() -> u32 { unsafe { let n = &SIDES[0].n; u32::from_l
 /// The functions above look at the interpreted console: exchanges it with the native one.
 #[no_mangle]
 pub extern "C" fn swap() { unsafe { SIDES.swap(0, 1) } }
+/// Runs the native console for one block, then the other one up to the same clock. True while they agree.
+#[no_mangle]
+pub extern "C" fn together() -> bool {
+    unsafe {
+        let [a, b] = &mut SIDES[..] else { return false };
+        let (a, b) = (&mut a.n, &mut b.n);
+        if !b.go() { b.service(); }
+        if b.pc >= 0x8000 && b.go() && CODE.get(b.code_offset()).is_some_and(|c| c[(b.pc >> 13 & 3) as usize].as_ref().is_some_and(|p| p.pc == b.pc)) { block(b); } else { b.step(); }
+        while a.cyc < b.cyc { if !a.go() { a.service(); } a.step(); }
+        a.cyc == b.cyc && a.pc == b.pc
+    }
+}
 /// CPU clock.
 #[no_mangle]
 pub extern "C" fn clock() -> f64 { unsafe { SIDES[0].n.cyc as f64 } }
