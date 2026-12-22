@@ -62,7 +62,7 @@ const WRAM: usize = 0x10000;
 /// Largest cartridge RAM for patterns.
 const CHR_RAM: usize = 0x10000;
 
-crate::state::fields!(Nes: a x y sp pc nr zr c v i d cyc next limit ev_at timer_at timer_every low sub wide_regs m5 m5_line m5_status m5_mul chr_b count count_from count_mask counting nt_from chr_off ee steps nmi irq late_at sei_at apu ram wram wmap ram_len chr_ram prg_map chr_map nt mapper four battery mr msel mshift mlast irq_latch irq_cnt irq_reload irq_en a12 vram pal oam ctrl mask status oam_addr buf va ta fx line_fx latch ev frame_start frame tags rows cur cur_n old old_n epoch hit_x pad shift strobe device tint aim trigger keys code serial device_row device_half device_out pal50 dendy boost extra hold unheard seen_at seen open uneven on_line oam_new tall tiles cells cells_for cells_stale; prg chr lines fb pcm pcm_len);
+crate::state::fields!(Nes: a x y sp pc nr zr c v i d cyc next limit ev_at timer_at timer_every low sub wide_regs m5 m5_line m5_status m5_mul chr_b count count_from count_mask counting nt_from chr_off ee steps nmi irq late_at sei_at apu ram wram wmap ram_len chr_ram prg_map chr_map nt mapper four battery mr msel mshift mlast irq_latch irq_cnt irq_reload irq_en a12 vram pal oam ctrl mask status oam_addr buf bus bus_at va ta fx line_fx latch ev frame_start frame tags rows cur cur_n old old_n epoch hit_x pad shift strobe device tint aim trigger keys code serial device_row device_half device_out pal50 dendy boost extra hold unheard seen_at seen open uneven on_line oam_new tall tiles cells cells_for cells_stale; prg chr lines fb pcm pcm_len);
 #[derive(Clone)]
 pub struct Nes {
     pub a: u8, pub x: u8, pub y: u8, pub sp: u8, pub pc: u16,
@@ -98,6 +98,8 @@ pub struct Nes {
     irq_latch: u8, irq_cnt: u8, irq_reload: bool, irq_en: bool, a12: bool,
     vram: [u8; 0x2000], pal: [u8; 32], oam: [u8; 256],
     ctrl: u8, mask: u8, status: u8, oam_addr: u8, buf: u8,
+    /// Last byte on the lines of the PPU, and when bits 0-4, 5 and 6-7 were last driven.
+    bus: u8, bus_at: [u64; 3],
     /// `line_fx` is the fine scroll in use: it follows `fx` whenever `va` reloads from `ta`.
     va: u16, ta: u16, fx: u8, line_fx: u8, latch: bool,
     ev: u16, frame_start: u64, pub frame: u64,
@@ -301,7 +303,7 @@ impl Nes {
             mr: [0; 8], msel: 0, mshift: 0x10, mlast: 0,
             irq_latch: 0, irq_cnt: 0, irq_reload: false, irq_en: false, a12: false,
             vram: [0; 0x2000], pal: [0; 32], oam: [0; 256],
-            ctrl: 0, mask: 0, status: 0, oam_addr: 0, buf: 0, va: 0, ta: 0, fx: 0, line_fx: 0, latch: false,
+            ctrl: 0, mask: 0, status: 0, oam_addr: 0, buf: 0, bus: 0, bus_at: [0; 3], va: 0, ta: 0, fx: 0, line_fx: 0, latch: false,
             ev: 0, frame_start: 0, frame: 0,
             tags: [i16::MIN; 0x2000], rows: [(0, false); 32],
             cur: [Band { start: 0, sx: 0, sy: 0, wy: 0, world: 0, scrolled: false, left: false }; BANDS], cur_n: 0,

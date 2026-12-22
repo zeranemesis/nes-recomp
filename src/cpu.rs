@@ -104,8 +104,7 @@ impl Nes {
         let crossed = (a ^ base) & 0xFF00 != 0;
         if read && crossed { self.cyc += 1; }
         // The processor first reads the address without its carry: that acknowledges some interrupts.
-        // shortcut: only for fixed addresses near the registers, no game is known to need the indirect ones.
-        if mode(op) != IZY && arg > 0x1F00 && arg < 0x4018 && (!read || crossed) { self.rd_far(base & 0xFF00 | a & 0xFF); }
+        if base > 0x1F00 && base < 0x4018 && (!read || crossed) { self.rd_far(base & 0xFF00 | a & 0xFF); }
         a
     }
     const fn zp16(&mut self, p: u8, idx: u8) -> u16 {
@@ -184,7 +183,7 @@ impl Nes {
             }
             0x6C => self.pc = self.rd(arg) as u16 | (self.rd(arg & 0xFF00 | arg.wrapping_add(1) & 0xFF) as u16) << 8,
             0x08 => self.push(self.flags() | 0x10),
-            0x28 => { let p = self.pop(); if self.i > p >> 2 & 1 { self.late_at = self.cyc; } else if self.i < p >> 2 & 1 { self.forbid(); } self.set_flags(p); self.set_limit(); }
+            0x28 => { let p = self.pop(); let was = self.i; self.set_flags(p); self.set_limit(); if was > self.i { self.late_at = self.cyc; } else if was < self.i { self.forbid(); } }
             0x48 => self.push(self.a),
             0x68 => { self.a = self.pop(); self.nz(self.a); }
             0x18 => self.c = 0, 0x38 => self.c = 1,

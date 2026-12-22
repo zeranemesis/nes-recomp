@@ -27,9 +27,10 @@ const LIVE: u16 = 0x1000;
 
 impl Nes {
     const fn lines(&self) -> u64 { if self.pal50 { 312 } else { 262 } }
+    /// 240, the vblank, comes one dot before its flag can be read: the interrupt is that early.
     pub(crate) const fn ev_dot(&self, ev: u16) -> u64 {
         let last = (self.lines() - 1 + self.extra) * 341;
-        match ev { 240 => (self.extra + if self.dendy { 291 } else { 241 }) * 341 + 1, 241 => last + 1, 242 => last + 257, l => l as u64 * 341 + 257 }
+        match ev { 240 => (self.extra + if self.dendy { 291 } else { 241 }) * 341, 241 => last + 1, 242 => last + 257, l => l as u64 * 341 + 257 }
     }
     /// First CPU clock at or after a dot: 3 dots per cycle, 3.2 on European consoles.
     pub(crate) const fn clock_at(&self, dot: u64) -> u64 { if self.pal50 && !self.dendy { (dot * 5).div_ceil(16) } else { dot.div_ceil(3) } }
@@ -190,20 +191,52 @@ impl Nes {
 
     const fn bump(&mut self) { self.va = self.va.wrapping_add(if self.ctrl & 4 != 0 { 32 } else { 1 }) & 0x7FFF; self.mapper_a12(); }
 
+    /// Dots since event 240, during the vblank.
+    const fn since_vblank(&self) -> u64 { if self.ev == 241 { self.dot() - self.frame_start - self.ev_dot(240) } else { u64::MAX } }
+
+    /// The lines of the PPU keep the last byte for about half a second.
+    const fn floating(&self) -> u8 {
+        const KEPT: u64 = 1_000_000;
+        let (now, at) = (self.cyc, &self.bus_at);
+        self.bus & (if now - at[0] < KEPT { 0x1F } else { 0 } | if now - at[1] < KEPT { 0x20 } else { 0 } | if now - at[2] < KEPT { 0xC0 } else { 0 })
+    }
+    #[inline(always)]
+    const fn drive(&mut self, v: u8, low: bool) { self.bus = v; self.bus_at = [if low { self.cyc } else { self.bus_at[0] }, self.cyc, self.cyc]; }
+
     #[inline(never)]
     pub(crate) const fn ppu_rd(&mut self, r: u16) -> u8 {
         self.sync();
         match r {
-            2 => { self.poll_hit(); let s = self.status; self.status &= 0x7F; self.latch = false; s }
-            4 => self.oam[self.oam_addr as usize],
+            2 => {
+                self.poll_hit();
+                let (mut s, since) = (self.status, self.since_vblank());
+                self.status &= 0x7F;
+                self.latch = false;
+                // Read as it rises, the flag is lost, or its interrupt.
+                if since < 3 { self.nmi = false; }
+                if since == 0 { s &= 0x7F; }
+                let v = s & 0xE0 | self.floating() & 0x1F;
+                self.drive(v, false);
+                v
+            }
+            4 => {
+                let v = self.oam[self.oam_addr as usize] & if self.oam_addr & 3 == 2 { 0xE3 } else { 0xFF };
+                self.drive(v, true);
+                v
+            }
             7 => {
                 let a = self.va & 0x3FFF;
                 let old = self.buf;
                 self.buf = if a < 0x2000 { if self.chr_off { a as u8 | 1 } else { self.chr_rd(a) } } else { self.vram[self.nt_index(a)] };
                 self.bump();
-                if a >= 0x3F00 { self.pal[Self::pal_index(a)] } else { old }
+                let v = if a >= 0x3F00 { self.pal[Self::pal_index(a)] | self.floating() & 0xC0 } else { old };
+                // The palette leaves the two upper lines alone.
+                let high = self.bus_at[2];
+                self.drive(v, true);
+                if a >= 0x3F00 { self.bus_at[2] = high; }
+                v
             }
-            _ => 0,
+            _ => self.floating(),
         }
     }
 
@@ -211,10 +244,14 @@ impl Nes {
     pub(crate) const fn ppu_wr(&mut self, r: u16, v: u8) {
         self.sync();
         if self.mapper == crate::COPIER { self.copier_spy(r, v); }
+        self.drive(v, true);
         let w = v as u16;
         match r {
             0 => {
-                if v & !self.ctrl & self.status & 0x80 != 0 { self.nmi = true; self.late_at = self.cyc; }
+                // The flag falls one dot sooner for the interrupt too.
+                let over = self.ev == 241 && self.dot() + 1 >= self.frame_start + self.ev_dot(241);
+                if v & !self.ctrl & self.status & 0x80 != 0 && !over { self.nmi = true; self.late_at = self.cyc; }
+                if v & 0x80 == 0 && self.since_vblank() < 3 { self.nmi = false; }
                 self.ctrl = v;
                 self.ta = self.ta & !0xC00 | (w & 3) << 10;
             }
