@@ -41,7 +41,10 @@ pub const MAX_CYCLES: u64 = 100;
 
 pub type Block = fn(&mut Nes);
 /// (PRG offset, CPU address, longest time in cycles, code)
-pub type Entry = (u32, u16, u8, Block);
+/// The last two: length in bytes, and its instructions one by one, for those next to an event.
+pub type Entry = (u32, u16, u8, Block, u8, One);
+/// Runs the instruction at `pc`; same result as `Nes::step`.
+pub type One = fn(&mut Nes) -> u16;
 
 crate::state::fields!(Band: start sx sy wy world scrolled left; );
 /// Consecutive lines sharing one horizontal scroll: playfield, status bar, parallax layer...
@@ -195,11 +198,12 @@ pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
 /// Blocks by PRG offset. A bank may run at several addresses: the block's number in `others`, plus one, leads to the next.
 /// The code in RAM comes after the ROM: see `place`.
 #[derive(Default)]
-pub struct Table { first: Vec<Option<(u16, u8, u32, Block)>>, others: Vec<(u16, u8, u32, Block)> }
+pub struct Table { first: Vec<Option<(u16, u8, u32, Block)>>, others: Vec<(u16, u8, u32, Block)>, inside: Vec<Option<One>> }
 impl Table {
     pub fn new(size: usize, blocks: &[Entry]) -> Table {
-        let mut t = Table { first: vec![None; size + 0x2800], others: vec![] };
-        for &(off, pc, time, f) in blocks {
+        let mut t = Table { first: vec![None; size + 0x2800], others: vec![], inside: vec![None; size] };
+        for &(off, pc, time, f, len, one) in blocks {
+            for k in 0..len as usize { t.inside[off as usize + k] = Some(one); }
             let next = t.first[off as usize].map_or(0, |b| { t.others.push(b); t.others.len() as u32 });
             t.first[off as usize] = Some((pc, time, next, f));
         }
@@ -489,8 +493,10 @@ impl Nes {
                     }
                 }
             }
-            self.steps[why] += 1;
-            fallthrough = self.step();
+            fallthrough = match table.inside.get(off) {
+                Some(Some(one)) => one(self),
+                _ => { self.steps[why] += 1; self.step() }
+            };
             // Not after a jump, nor the return of an interrupt.
             let len = fallthrough.wrapping_sub(pc) as usize;
             place_after = if len <= 3 { Some(off + len) } else { None };

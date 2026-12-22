@@ -52,6 +52,17 @@ impl Nes {
     #[inline]
     pub const fn x<const OP: u8>(&mut self, nx: u16, arg: u16) { self.exec(OP, nx, arg) }
 
+    /// The same alone, shared by all the blocks to stay light: see `One`.
+    #[inline(never)]
+    pub const fn z<const OP: u8>(&mut self, nx: u16, arg: u16) -> u16 {
+        self.pc = nx;
+        self.exec(OP, nx, arg);
+        self.after(OP, nx)
+    }
+
+    /// `One` met an address in the middle of its instructions.
+    pub const fn other(&mut self) -> u16 { self.steps[0] += 1; self.step() }
+
     /// Interprets one instruction; returns the address that follows it.
     pub const fn step(&mut self) -> u16 {
         let pc = self.pc;
@@ -64,7 +75,11 @@ impl Nes {
         let nx = pc.wrapping_add(len(op));
         self.pc = nx;
         self.exec(op, nx, arg);
-        // An interrupt gives back control anywhere: that place is no block start. A jump always leads to one, even the next address.
+        self.after(op, nx)
+    }
+
+    /// An interrupt gives back control anywhere: that place is no block start. A jump always leads to one, even the next address.
+    pub const fn after(&self, op: u8, nx: u16) -> u16 {
         match op { 0x40 => self.pc, _ if crate::ends(op) => !self.pc, _ => nx }
     }
 

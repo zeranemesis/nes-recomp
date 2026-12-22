@@ -42,6 +42,16 @@ fn block(n: &mut Nes) {
     }
 }
 
+/// By PRG offset, then by 8K window: the instructions of the blocks.
+static mut INSIDE: Vec<[Option<(u8, u16, u16)>; 4]> = Vec::new();
+fn one(n: &mut Nes) -> u16 {
+    let Some((op, nx, arg)) = (unsafe { INSIDE[n.code_offset()][(n.pc >> 13 & 3) as usize] }) else { return n.other() };
+    unsafe { NATIVE += 1; }
+    n.pc = nx;
+    n.exec(op, nx, arg);
+    n.after(op, nx)
+}
+
 #[no_mangle]
 pub extern "C" fn rom(len: usize) -> *mut u8 { unsafe { ROM = vec![0; len]; ROM.as_mut_ptr() } }
 
@@ -67,7 +77,9 @@ pub extern "C" fn start(pictures: u32) -> i32 {
         SOURCE = generate(&r, "jeu", &seeds, &seen).0;
         let list = pieces(&r, &seeds, &seen);
         let count = list.len() as i32;
-        let entries: Vec<_> = list.iter().map(|p| (p.start as u32, p.pc, if p.pc >= 0x8000 { p.time } else { list.iter().filter(|q| q.pc == p.pc).map(|q| q.time).fold(p.time, u8::max) }, block as Block)).collect();
+        let entries: Vec<_> = list.iter().map(|p| (p.start as u32, p.pc, if p.pc >= 0x8000 { p.time } else { list.iter().filter(|q| q.pc == p.pc).map(|q| q.time).fold(p.time, u8::max) }, block as Block, if p.pc < 0x8000 { 0 } else { p.code.iter().map(|(i, _)| nes_recomp::len(i.op) as u8).sum() }, one as nes_recomp::One)).collect();
+        INSIDE = vec![[None; 4]; r.prg.len()];
+        for p in list.iter().filter(|p| p.pc >= 0x8000) { for (i, _) in &p.code { INSIDE[p.start + (i.pc - p.pc) as usize][(i.pc >> 13 & 3) as usize] = Some((i.op, i.nx, i.arg)); } }
         for p in list {
             if p.pc < 0x8000 { LOOSE[place(p.pc)].push(p); continue; }
             let at = p.start; let w = (p.pc >> 13 & 3) as usize; CODE[at][w] = Some(p);

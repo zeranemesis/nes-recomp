@@ -237,12 +237,19 @@ pub fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)], seen: &Loose) -> (
             write!(s, "fn b{start:x}_{pc:x}(n:&mut N){{").unwrap();
             // Several versions in RAM: the time of the longest.
             let time = pieces[k..].iter().take_while(|q| same(Some(q))).map(|q| q.time).max().unwrap();
-            write!(table, "({start:#x},{pc:#x},{time},b{start:x}_{pc:x}),").unwrap();
+            let one = if bytes.is_empty() { format!("o{start:x}_{pc:x}") } else { "N::step".into() };
+            let long = if bytes.is_empty() { code.iter().map(|(i, _)| len(i.op)).sum() } else { 0 };
+            write!(table, "({start:#x},{pc:#x},{time},b{start:x}_{pc:x},{long},{one}),").unwrap();
         }
         // In RAM, a function that finds none of its versions does nothing.
         if !bytes.is_empty() { write!(s, "if n.same({pc:#x},&{bytes:?},&{fixed:?})").unwrap(); }
         write!(s, "{}loop{{{body}return}}{}", if bytes.is_empty() { "" } else { "{" }, if bytes.is_empty() { "" } else { "}" }).unwrap();
         if !same(pieces.get(k + 1)) { s.push_str("}\n"); }
+        if bytes.is_empty() {
+            write!(s, "fn o{start:x}_{pc:x}(n:&mut N)->u16{{match n.pc{{").unwrap();
+            for (i, _) in code { write!(s, "{:#x}=>n.z::<{:#x}>({:#x},{:#x}),", i.pc, i.op, i.nx, i.arg).unwrap(); }
+            s.push_str("_=>n.other()}}\n");
+        }
     }
     writeln!(s, "static BLOCKS:&[Entry]=&[{table}];\nfn main(){{nes_recomp::run(include_bytes!(\"../rom.nes\"),BLOCKS,{title:?})}}").unwrap();
     (s, pieces.len())
@@ -383,6 +390,7 @@ mod tests {
         assert!(discover(&Rom { prg: &wide, ..r }, &[(0x1FFE, 0x9FFE)]).contains(&(0x2001, 0xA001)));
         let (code, n) = generate(&r, "t", &[], &Loose::new());
         assert_eq!(n, 4);
+        assert!(code.contains("fn o2_8002(n:&mut N)->u16{match n.pc{0x8002=>n.z::<0xca>(0x8003,0x0),0x8003=>n.z::<0xd0>(0x8005,0xfd),_=>n.other()}}"));
         assert!(!code.contains("idle"));
         // A write through a pointer does not cut a block of the ROM.
         let mut prg = prg.clone();
