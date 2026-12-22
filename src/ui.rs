@@ -97,7 +97,7 @@ pub struct Config {
     pub favorites: Vec<String>, pub recents: Vec<String>,
 }
 impl Default for Config {
-    fn default() -> Config { Config { dir: PathBuf::new(), full: false, wide: true, filter: 0, volume: 10, keys: DEFAULT_KEYS, favorites: vec![], recents: vec![] } }
+    fn default() -> Config { Config { dir: PathBuf::new(), full: false, wide: true, filter: 1, volume: 10, keys: DEFAULT_KEYS, favorites: vec![], recents: vec![] } }
 }
 impl Config {
     pub fn read(t: &str) -> Config {
@@ -107,7 +107,7 @@ impl Config {
                 "dossier" => c.dir = v.into(),
                 "plein_ecran" => c.full = v == "1",
                 "large" => c.wide = v == "1",
-                "filtre" => c.filter = v.parse().ok().filter(|&f| (f as usize) < NAMES.len()).unwrap_or(0),
+                "filtre" => c.filter = v.parse().ok().filter(|&f| (f as usize) < NAMES.len()).unwrap_or(1),
                 "volume" => c.volume = v.parse().unwrap_or(10).min(10),
                 "touches" => {
                     let k: Vec<u16> = v.split(' ').filter_map(|k| k.parse().ok()).collect();
