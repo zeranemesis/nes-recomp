@@ -241,7 +241,9 @@ impl Nes {
         let mark = near && (fy == 0 || y == 0);
         let extended = SPECIAL && self.mapper == 5 && self.m5[4] & 3 == 1;
         let latches = SPECIAL && self.mapper != 5;
-        let mut wc = (cam + x0) >> 3;
+        let first = (cam + x0) >> 3;
+        if wide && (y == 0 || self.recalled_for.0 != first || self.recalled_for.1 != place) { self.recall_row(first, place); }
+        let mut wc = first;
         loop {
             let x = wc * 8 - cam;
             if x >= x1 { break; }
@@ -251,7 +253,7 @@ impl Nes {
             let visible = x > from && x < 256;
             // What the console holds, else what was last seen at this place of the level.
             let live = visible || self.tags[ti] == wc as i16 && !(hidden && x > -8 && x <= 0);
-            let old = if live || !wide { NOTHING } else { self.recall(wc, place) };
+            let old = if live || !wide { NOTHING } else { self.recalled[(wc - first) as usize] };
             if live || old != NOTHING {
                 let (tile, p) = if live {
                     let at = self.vram[(page | 0x3C0 | ty >> 2 << 3 | col >> 2) & 0xFFF];
@@ -300,9 +302,15 @@ impl Nes {
         self.seen[slot] = what;
     }
     #[inline(never)]
-    const fn recall(&self, wc: i32, place: i32) -> u16 {
-        let slot = (wc & 511) as usize | (place & 63) as usize * 512;
-        if self.seen_at[slot] == (wc as u32 & 0xFFFF) << 16 | place as u32 & 0xFFFF { self.seen[slot] } else { NOTHING }
+    const fn recall_row(&mut self, first: i32, place: i32) {
+        self.recalled_for = (first, place);
+        let mut i = 0;
+        while i < 56 {
+            let wc = first + i as i32;
+            let slot = (wc & 511) as usize | (place & 63) as usize * 512;
+            self.recalled[i] = if self.seen_at[slot] == (wc as u32 & 0xFFFF) << 16 | place as u32 & 0xFFFF { self.seen[slot] } else { NOTHING };
+            i += 1;
+        }
     }
 
     const fn sprites(&mut self, row: &mut Row, opaque: &Row, y: i32, wide: bool) {
