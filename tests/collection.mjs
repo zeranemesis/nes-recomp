@@ -7,7 +7,7 @@ import { join } from 'node:path'
 
 const W = 428, H = 240
 const START = 8, A = 1, RIGHT = 128
-const pad = (f, n) => f < n * 0.6 ? (f % 64 < 4 ? START : f % 64 > 31 && f % 64 < 36 ? A : 0) : RIGHT | (f % 50 < 20 ? A : 0) | (f % 300 < 4 ? START : 0)
+const pad = (f, n) => f < n * 0.6 ? (f % 64 < 10 ? START : f % 64 > 31 && f % 64 < 36 ? A : 0) : RIGHT | (f % 50 < 20 ? A : 0) | (f % 300 < 10 ? START : 0)
 
 if (isMainThread) {
   const [wasm, dir, pictures, out, filter = ''] = process.argv.slice(2)

@@ -54,7 +54,11 @@ impl Nes {
                     if self.cur_n > 0 { self.old = self.cur; self.old_n = self.cur_n; self.cur_n = 0; }
                     self.frame += 1;
                     self.status |= 0x80;
-                    if self.ctrl & 0x80 != 0 { self.nmi = true; }
+                    if self.ctrl & 0x80 != 0 {
+                        self.nmi = true;
+                        // Too late for the instruction that ends right now.
+                        if self.cyc == self.ev_at { self.late_at = self.cyc; }
+                    }
                 }
                 241 => { self.status = 0; self.m5_status = 0; if on { self.mapper_start(); } }
                 242 => if on { self.va = self.ta; self.line_fx = self.fx; self.mapper_line(); },

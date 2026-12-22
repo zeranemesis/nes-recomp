@@ -55,7 +55,9 @@ fn blargg_all_instructions() { assert_eq!(verdict("instr_test-v5/all_instrs.nes"
 #[ignore = "needs NES_TEST_ROMS"]
 fn accuracy_report() {
     for p in ["instr_misc/instr_misc.nes",
-        "ppu_vbl_nmi/rom_singles/01-vbl_basics.nes", "ppu_vbl_nmi/rom_singles/04-nmi_control.nes",
+        "ppu_vbl_nmi/rom_singles/01-vbl_basics.nes", "ppu_vbl_nmi/rom_singles/02-vbl_set_time.nes", "ppu_vbl_nmi/rom_singles/03-vbl_clear_time.nes",
+        "ppu_vbl_nmi/rom_singles/04-nmi_control.nes", "ppu_vbl_nmi/rom_singles/05-nmi_timing.nes", "ppu_vbl_nmi/rom_singles/06-suppression.nes",
+        "ppu_vbl_nmi/rom_singles/07-nmi_on_timing.nes", "ppu_vbl_nmi/rom_singles/08-nmi_off_timing.nes", "cpu_interrupts_v2/rom_singles/1-cli_latency.nes",
         "mmc3_test_2/rom_singles/1-clocking.nes", "mmc3_test_2/rom_singles/2-details.nes", "mmc3_test_2/rom_singles/3-A12_clocking.nes",
         "mmc3_test_2/rom_singles/4-scanline_timing.nes", "apu_test/rom_singles/1-len_ctr.nes", "apu_test/rom_singles/2-len_table.nes", "apu_test/rom_singles/3-irq_flag.nes",
         "apu_test/rom_singles/4-jitter.nes", "apu_test/rom_singles/5-len_timing.nes", "apu_test/rom_singles/6-irq_flag_timing.nes",

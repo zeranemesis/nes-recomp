@@ -100,7 +100,11 @@ impl Nes {
         let a = base.wrapping_add(idx as u16);
         // Only reads have these base costs; stores and read-modify-writes already include the extra cycle.
         let read = CYC[op as usize] == if mode(op) == IZY { 5 } else { 4 };
-        if read && (a ^ base) & 0xFF00 != 0 { self.cyc += 1; }
+        let crossed = (a ^ base) & 0xFF00 != 0;
+        if read && crossed { self.cyc += 1; }
+        // The processor first reads the address without its carry: that acknowledges some interrupts.
+        // shortcut: only for fixed addresses near the registers, no game is known to need the indirect ones.
+        if mode(op) != IZY && arg > 0x1F00 && arg < 0x4018 && (!read || crossed) { self.rd_far(base & 0xFF00 | a & 0xFF); }
         a
     }
     const fn zp16(&mut self, p: u8, idx: u8) -> u16 {
