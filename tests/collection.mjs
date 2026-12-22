@@ -1,4 +1,4 @@
-// node tests/collection.mjs <console.wasm> <folder of ROMs> <pictures> <report folder> [filter]
+// node tests/collection.mjs <console.wasm> <folder of ROMs> <pictures> <report folder> [regular expression]
 // Plays every ROM in a WebAssembly sandbox: crashes, blank screens, and any difference with the recompiled blocks.
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -13,7 +13,7 @@ if (isMainThread) {
   const [wasm, dir, pictures, out, filter = ''] = process.argv.slice(2)
   mkdirSync(out, { recursive: true })
   const module = new WebAssembly.Module(readFileSync(wasm))
-  const roms = readdirSync(dir).filter(f => /\.nes$/i.test(f) && f.toLowerCase().includes(filter.toLowerCase()))
+  const roms = readdirSync(dir).filter(f => /\.nes$/i.test(f) && new RegExp(filter, 'i').test(f))
   const results = []
   let next = 0
   const began = Date.now()

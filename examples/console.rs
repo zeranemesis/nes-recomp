@@ -77,6 +77,9 @@ pub extern "C" fn pc() -> u32 { unsafe { SIDES[0].n.pc as u32 } }
 /// Reads the memory as the processor would, for investigations.
 #[no_mangle]
 pub extern "C" fn peek(a: u32) -> u8 { unsafe { SIDES[0].n.rd(a as u16) } }
+/// A, X, Y and the flags.
+#[no_mangle]
+pub extern "C" fn registers() -> u32 { unsafe { let n = &SIDES[0].n; u32::from_le_bytes([n.a, n.x, n.y, n.flags()]) } }
 /// Runs one instruction.
 #[no_mangle]
 pub extern "C" fn step() -> u32 { unsafe { let n = &mut SIDES[0].n; if !n.go() { n.service(); } n.step(); n.pc as u32 } }

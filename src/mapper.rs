@@ -151,22 +151,22 @@ impl Nes {
 
     /// A drawn line raises PPU address line 12 once, unless every tile comes from the same table.
     pub(crate) const fn mapper_line(&mut self) {
-        // Cycles from dot 257 to the first sprite fetch (dot 260) or to that of the next line's background (dot 324).
-        if self.ctrl & 0x20 != 0 || (self.ctrl >> 4 ^ self.ctrl >> 3) & 1 != 0 { self.mmc3_clock(self.ev_at + if self.ctrl & 0x30 == 0x10 { 22 } else { 2 }); }
+        // From dot 257 to the first sprite fetch (dot 260) or to that of the next line's background (dot 324), 3 dots late.
+        if self.ctrl & 0x20 != 0 || (self.ctrl >> 4 ^ self.ctrl >> 3) & 1 != 0 { self.mmc3_clock(if self.ctrl & 0x30 == 0x10 { 70 } else { 6 }); }
         self.a12 = false;
     }
     /// The address line rests low during vblank: tiles in the upper table raise it once more as the picture starts.
-    pub(crate) const fn mapper_start(&mut self) { if self.ctrl & 0x30 == 0x10 { self.mmc3_clock(self.ev_at + 1); } }
+    pub(crate) const fn mapper_start(&mut self) { if self.ctrl & 0x30 == 0x10 { self.mmc3_clock(6); } }
     /// Games may also toggle that line by hand through $2006 and $2007.
     pub(crate) const fn mapper_a12(&mut self) {
         let high = self.va & 0x1000 != 0;
         if high && !self.a12 { self.mmc3_clock(0); }
         self.a12 = high;
     }
-    /// `at`: clock of the interrupt, 0 for now.
-    const fn mmc3_clock(&mut self, at: u64) {
+    /// `dots`: delay of the interrupt after the current PPU event, 0 for now.
+    const fn mmc3_clock(&mut self, dots: u64) {
         if !matches!(self.mapper, 4 | 37 | 47 | 48 | 64 | 118 | 119) { return; }
-        if self.mapper == 64 && (self.msel & 0x10 != 0 || at == 0) { return; }
+        if self.mapper == 64 && (self.msel & 0x10 != 0 || dots == 0) { return; }
         if self.mapper == 64 && (self.irq_reload || self.irq_cnt == 0) {
             // Tengen's counter lasts one line more, two after a reload.
             self.irq_cnt = self.irq_latch.saturating_add(if self.irq_reload && self.irq_latch > 1 { 2 } else { 1 });
@@ -175,7 +175,8 @@ impl Nes {
         else { self.irq_cnt -= 1; }
         if self.irq_cnt == 0 && self.irq_en {
             // Taito's board answers late.
-            if at == 0 { self.irq |= 1; } else { self.timer_at = if self.mapper == 48 { self.ev_at + if self.sub == 1 { 6 } else { 22 } } else { at }; self.timer_every = 0; }
+            let dots = if self.mapper == 48 { if self.sub == 1 { 18 } else { 66 } } else { dots };
+            if dots == 0 { self.irq |= 1; } else { self.timer_at = self.clock_at(self.frame_start + self.ev_dot(self.ev) + dots); self.timer_every = 0; }
         }
     }
 }
