@@ -72,6 +72,7 @@ impl Apu {
     }
 
     /// Adds an output change at clock `t`, spread over two samples.
+    #[inline(always)]
     const fn emit(&mut self, gain: i32, change: i32, t: u64) {
         let p = t * STEP[self.pal];
         let i = ((p >> 24) - self.first) as usize;
@@ -81,7 +82,9 @@ impl Apu {
             self.delta[i + 1] += change * gain * f;
         }
     }
+    #[inline(always)]
     const fn level(&mut self, c: usize, v: i32, t: u64) { self.level_gain(c, v, t, GAIN[c]); }
+    #[inline(always)]
     const fn level_gain(&mut self, c: usize, v: i32, t: u64, gain: i32) {
         let old = self.ch[c].out;
         if v != old { self.ch[c].out = v; self.emit(gain, v - old, t); }

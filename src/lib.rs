@@ -206,7 +206,7 @@ impl Nes {
             s => {
                 // No panic path here: this is inlined thousands of times.
                 let o = self.prg_map[(s & 3) as usize] + (a & 0x1FFF) as usize;
-                if o < self.prg.len() { self.prg[o] } else { self.high_rd(o) }
+                if o < self.prg.len() { self.prg[o] } else { self.wram[(o - self.prg.len()) & (WRAM - 1)] }
             }
         }
     }

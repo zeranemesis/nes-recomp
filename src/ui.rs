@@ -380,10 +380,11 @@ impl Launcher {
         rect(s, 0, 216, w, 24, BLACK);
         rect(s, 0, 216, w, 1, GOLD);
         let help = "ENTREE:JOUER  TAB:REGLAGES  LETTRES:CHERCHER";
+        let help = if let View::Settings(Settings { page: Page::Settings, .. }) = self.view { "TAB:CHANGER DE DOSSIER  ECHAP:RETOUR" } else { help };
         text(s, 8, 224, &if self.status.is_empty() { help.into() } else { fitted(&self.status, 51, Some(self.tick)) }, if self.status.is_empty() { CREAM } else { GOLD });
         match &self.view {
             View::List => {}
-            View::Settings(p) => { p.draw(s, &self.cfg, self.tick); if p.page == Page::Settings { text(s, w / 2 - 100, 172, "TAB:CHANGER DE DOSSIER", GOLD); } }
+            View::Settings(p) => { p.draw(s, &self.cfg, self.tick); }
             View::Actions(k) => {
                 let Some(g) = self.selected() else { return };
                 let star = if self.cfg.favorites.contains(&g.name) { "RETIRER DES FAVORIS" } else { "AJOUTER AUX FAVORIS" };

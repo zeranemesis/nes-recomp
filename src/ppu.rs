@@ -181,7 +181,7 @@ impl Nes {
                 self.ctrl = v;
                 self.ta = self.ta & !0xC00 | (w & 3) << 10;
             }
-            1 => self.mask = v,
+            1 => { let on = self.mask & 0x18 == 0 && v & 0x18 != 0; self.mask = v; if on { self.mapper_on(); } }
             3 => self.oam_addr = v,
             4 => { self.oam[self.oam_addr as usize] = v; self.oam_addr = self.oam_addr.wrapping_add(1); }
             5 => {

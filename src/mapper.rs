@@ -152,8 +152,15 @@ impl Nes {
     /// A drawn line raises PPU address line 12 once, unless every tile comes from the same table.
     pub(crate) const fn mapper_line(&mut self) {
         // Cycles from dot 257 to the first sprite fetch (dot 260) or to that of the next line's background (dot 324).
-        if self.ctrl & 0x20 != 0 || (self.ctrl >> 4 ^ self.ctrl >> 3) & 1 != 0 { self.mmc3_clock(if self.ctrl & 0x30 == 0x10 { 22 } else { 1 }); }
+        if self.ctrl & 0x20 != 0 || (self.ctrl >> 4 ^ self.ctrl >> 3) & 1 != 0 { self.mmc3_clock(self.ev_at + if self.ctrl & 0x30 == 0x10 { 22 } else { 2 }); }
         self.a12 = false;
+    }
+    /// Picture switched on in the middle of a line: tiles in the upper table raise the address line at the next fetch.
+    pub(crate) const fn mapper_on(&mut self) {
+        if self.ctrl & 0x30 != 0x10 || self.ev >= 240 { return; }
+        let at = self.clock_at(self.frame_start + self.ev as u64 * 341 + 4);
+        self.mmc3_clock(if at > self.cyc { at } else { self.cyc + 1 });
+        self.set_next();
     }
     /// Games may also toggle that line by hand through $2006 and $2007.
     pub(crate) const fn mapper_a12(&mut self) {
@@ -161,9 +168,10 @@ impl Nes {
         if high && !self.a12 { self.mmc3_clock(0); }
         self.a12 = high;
     }
-    const fn mmc3_clock(&mut self, delay: u64) {
+    /// `at`: clock of the interrupt, 0 for now.
+    const fn mmc3_clock(&mut self, at: u64) {
         if !matches!(self.mapper, 4 | 37 | 47 | 48 | 64 | 118 | 119) { return; }
-        if self.mapper == 64 && (self.msel & 0x10 != 0 || delay == 0) { return; }
+        if self.mapper == 64 && (self.msel & 0x10 != 0 || at == 0) { return; }
         if self.mapper == 64 && (self.irq_reload || self.irq_cnt == 0) {
             // Tengen's counter lasts one line more, two after a reload.
             self.irq_cnt = self.irq_latch.saturating_add(if self.irq_reload && self.irq_latch > 1 { 2 } else { 1 });
@@ -172,8 +180,7 @@ impl Nes {
         else { self.irq_cnt -= 1; }
         if self.irq_cnt == 0 && self.irq_en {
             // Taito's board answers late.
-            let delay = if self.mapper == 48 { if self.sub == 1 { 6 } else { 22 } } else { delay };
-            if delay == 0 { self.irq |= 1; } else { self.timer_at = self.ev_at + delay; self.timer_every = 0; }
+            if at == 0 { self.irq |= 1; } else { self.timer_at = if self.mapper == 48 { self.ev_at + if self.sub == 1 { 6 } else { 22 } } else { at }; self.timer_every = 0; }
         }
     }
 }

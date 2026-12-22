@@ -394,9 +394,6 @@ impl Nes {
         if matches!(self.mapper, 16 | 157 | 159) { return (self.ee.out as u8) << 4; }
         self.prg[(self.wmap - WRAM + (a & 0x1FFF) as usize) % self.prg.len()]
     }
-    /// $8000-$FFFF when it shows RAM (MMC5).
-    #[inline(never)]
-    pub(crate) const fn high_rd(&self, o: usize) -> u8 { self.wram[(o - self.prg.len()) & (WRAM - 1)] }
 
     /// Jaleco SS88006: everything is written four bits at a time.
     const fn jaleco(&mut self, a: u16, v: u8) {

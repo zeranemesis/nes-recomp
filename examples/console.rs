@@ -74,6 +74,12 @@ pub extern "C" fn pcm() -> *const i16 { unsafe { SIDES[0].n.pcm.as_ptr() } }
 pub extern "C" fn pcm_len() -> usize { unsafe { SIDES[0].n.pcm_len } }
 #[no_mangle]
 pub extern "C" fn pc() -> u32 { unsafe { SIDES[0].n.pc as u32 } }
+/// Reads the memory as the processor would, for investigations.
+#[no_mangle]
+pub extern "C" fn peek(a: u32) -> u8 { unsafe { SIDES[0].n.rd(a as u16) } }
+/// Runs one instruction.
+#[no_mangle]
+pub extern "C" fn step() -> u32 { unsafe { SIDES[0].n.step(); SIDES[0].n.pc as u32 } }
 #[no_mangle]
 pub extern "C" fn error() -> *const u8 { unsafe { ERROR.as_ptr() } }
 #[no_mangle]
