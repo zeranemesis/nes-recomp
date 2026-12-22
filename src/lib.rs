@@ -6,6 +6,7 @@ mod cpu;
 mod boards;
 mod mapper;
 mod ppu;
+mod rare;
 mod unlicensed;
 // Evaluated by `cargo check` and debug builds only: they would slow down every game build.
 #[cfg(debug_assertions)]
@@ -47,6 +48,8 @@ const BANDS: usize = 16;
 const SEEN: usize = 512 * 64;
 /// Largest cartridge RAM.
 const WRAM: usize = 0x10000;
+/// Largest cartridge RAM for patterns.
+const CHR_RAM: usize = 0x10000;
 
 #[derive(Clone)]
 pub struct Nes {
@@ -75,10 +78,10 @@ pub struct Nes {
     pub pcm: [i16; 1024], pub pcm_len: usize,
     /// `wmap` is the place of $6000 in `wram`, or that of a ROM bank counted from WRAM.
     ram: [u8; 0x800], pub wram: [u8; WRAM], wmap: usize, pub ram_len: usize,
-    prg: &'static [u8], chr: &'static [u8], chr_ram: [u8; 0x4000],
+    prg: &'static [u8], chr: &'static [u8], chr_ram: [u8; CHR_RAM],
     /// Offsets beyond the ROM designate `wram` and `chr_ram`.
     prg_map: [usize; 4], chr_map: [usize; 8], nt: [u8; 4],
-    mapper: u8, four: bool, pub battery: bool,
+    mapper: u16, four: bool, pub battery: bool,
     mr: [u8; 8], msel: u8, mshift: u8, mlast: u64,
     irq_latch: u8, irq_cnt: u8, irq_reload: bool, irq_en: bool, a12: bool,
     vram: [u8; 0x2000], pal: [u8; 32], oam: [u8; 256],
@@ -114,7 +117,7 @@ pub struct Nes {
 }
 
 /// `flags`: byte 6 of the header, then the submapper.
-pub struct Rom<'a> { pub prg: &'a [u8], pub chr: &'a [u8], pub mapper: u8, pub flags: u16, pub pal: bool, pub ram: usize, pub gun: bool }
+pub struct Rom<'a> { pub prg: &'a [u8], pub chr: &'a [u8], pub mapper: u16, pub flags: u16, pub pal: bool, pub ram: usize, pub gun: bool }
 
 pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
     if rom.len() < 16 || &rom[..4] != b"NES\x1a" { return Err("pas un fichier iNES".into()); }
@@ -122,19 +125,21 @@ pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
     // Old dumping tools wrote their name over the end of the header.
     let high = if nes2 || rom[12..16] == [0; 4] { rom[7] & 0xF0 } else { 0 };
     let mapper = (rom[6] >> 4 | high) as u16 | if nes2 { (rom[8] as u16 & 15) << 8 } else { 0 };
-    if !matches!(mapper, 0..=5 | 7 | 9 | 10 | 11 | 13 | 15 | 16 | 18 | 19 | 21..=26 | 32 | 33 | 34 | 36..=38 | 41 | 46 | 47 | 48 | 62 | 64..=73 | 75..=80 | 82 | 85..=89 | 92..=95 | 97
-        | 112 | 113 | 115 | 118 | 119 | 132 | 133 | 136..=141 | 143..=145 | 147..=159 | 172 | 173 | 177 | 178 | 180 | 184 | 185 | 189 | 190 | 193
-        | 206 | 207 | 210 | 216 | 225 | 228 | 232 | 240..=244 | 246 | 250) || mapper == 74 { return Err(format!("mapper {mapper} non gere")); }
+    if !matches!(mapper, 0..=5 | 7 | 9 | 10 | 11 | 13 | 15 | 16 | 18 | 19 | 21..=26 | 32 | 33 | 34 | 36..=38 | 41 | 46 | 47 | 48 | 62 | 64..=73 | 75..=80 | 82 | 85..=89 | 92..=97 | 105
+        | 112 | 113 | 115 | 116 | 118 | 119 | 132 | 133 | 136..=141 | 143..=145 | 147..=159 | 168 | 172 | 173 | 176 | 177 | 178 | 180 | 184 | 185 | 188 | 189 | 190 | 192 | 193
+        | 206 | 207 | 210 | 216 | 225 | 228 | 232 | 234 | 240..=244 | 246 | 250 | 262 | 268 | 355 | 389 | 512 | 515..=517 | 521 | 547 | 553) || mapper == 74 { return Err(format!("mapper {mapper} non gere")); }
     let p = 16 + if rom[6] & 4 != 0 { 512 } else { 0 };
     let more = if nes2 { rom[9] as usize } else { 0 };
-    let c = p + (rom[4] as usize | (more & 15) << 8) * 0x4000;
-    let e = c + (rom[5] as usize | (more >> 4) << 8) * 0x2000;
-    if rom[4] == 0 || rom.len() < e { return Err("ROM tronquee".into()); }
+    // Odd sizes are written as a power of two and a multiplier.
+    let length = |low: u8, high: usize, unit: usize| if high == 15 { (low as usize & 3) * 2 + 1 << (low >> 2).min(28) } else { (low as usize | high << 8) * unit };
+    let c = p + length(rom[4], more & 15, 0x4000);
+    let e = c + length(rom[5], more >> 4, 0x2000);
+    if c == p || (c - p) % 0x2000 != 0 || (e - c) % 0x400 != 0 || rom.len() < e { return Err("ROM tronquee".into()); }
     let size = |n: u8| if n == 0 { 0 } else { 64usize << n };
     let ram = if nes2 { size(rom[10] & 15) + size(rom[10] >> 4) } else { 0 };
     // Without a submapper, only Fire Hawk's board is guessed.
     let sub = if nes2 { rom[8] >> 4 } else { (mapper == 71) as u8 };
-    Ok(Rom { prg: &rom[p..c], chr: &rom[c..e], mapper: mapper as u8, flags: rom[6] as u16 | (sub as u16) << 8,
+    Ok(Rom { prg: &rom[p..c], chr: &rom[c..e], mapper, flags: rom[6] as u16 | (sub as u16) << 8,
         pal: if nes2 { rom[12] & 3 == 1 } else { rom[9] & 1 != 0 }, gun: nes2 && matches!(rom[15] & 0x3F, 8..=10), ram: ram.next_power_of_two().clamp(0x2000, WRAM) })
 }
 
@@ -198,15 +203,15 @@ pub const COLORS: [u32; 64] = [
 ];
 
 impl Nes {
-    pub const fn new(prg: &'static [u8], chr: &'static [u8], mapper: u8, flags: u16) -> Nes {
+    pub const fn new(prg: &'static [u8], chr: &'static [u8], mapper: u16, flags: u16) -> Nes {
         let mut n = Nes {
             a: 0, x: 0, y: 0, sp: 0xFD, pc: 0, nr: 0, zr: 1, c: 0, v: 0, i: 1, d: 0,
             cyc: 7, next: 0, limit: 0, ev_at: 0, timer_at: u64::MAX, timer_every: 0,
-            low: Nes::low_registers(mapper) || matches!(mapper, 16 | 34 | 37 | 47 | 80 | 82 | 86 | 87 | 140 | 157 | 159 | 184 | 207), sub: (flags >> 8) as u8,
+            low: Nes::low_registers(mapper) || matches!(mapper, 268 | 515 | 547 | 16 | 34 | 37 | 47 | 80 | 82 | 86 | 87 | 140 | 157 | 159 | 184 | 207), sub: (flags >> 8) as u8,
             count: 0, count_from: 0, count_mask: 0xFFFF, counting: false, nt_from: [u16::MAX; 4], chr_off: false, ee: boards::Eeprom::NEW,
             wide_regs: [0; 8], m5: [0; 64], m5_line: 0, m5_status: 0, m5_mul: [0; 2], chr_b: [0; 8], nmi: false, irq: 0, late_at: 0, sei_at: 0, steps: [0; 3],
             apu: apu::Apu::new(), pcm: [0; 1024], pcm_len: 0,
-            ram: [0; 0x800], wram: [0; WRAM], wmap: 0, ram_len: 0x2000, prg, chr, chr_ram: [0; 0x4000],
+            ram: [0; 0x800], wram: [0; WRAM], wmap: 0, ram_len: 0x2000, prg, chr, chr_ram: [0; CHR_RAM],
             prg_map: [0; 4], chr_map: [0; 8], nt: [0; 4],
             mapper, four: flags & 8 != 0, battery: flags & 2 != 0,
             mr: [0; 8], msel: 0, mshift: 0x10, mlast: 0,

@@ -16,10 +16,10 @@ const INVERT: usize = 6;
 impl Nes {
     /// Boards with registers between $4020 and $5FFF.
     pub(crate) const fn expansion(&self) -> bool {
-        matches!(self.mapper, 5 | 19 | 36 | 79 | 113 | 115 | 132 | 133 | 136..=139 | 141 | 143 | 145 | 147 | 150 | 172 | 173 | 178 | 189 | 216 | 240 | 243)
+        matches!(self.mapper, 5 | 19 | 36 | 79 | 113 | 115 | 116 | 176 | 262 | 512 | 521 | 132 | 133 | 136..=139 | 141 | 143 | 145 | 147 | 150 | 172 | 173 | 178 | 189 | 216 | 240 | 243)
     }
     /// Those with registers between $6000 and $7FFF.
-    pub(crate) const fn low_registers(mapper: u8) -> bool { matches!(mapper, 38 | 41 | 46 | 115 | 137..=139 | 141 | 145 | 150 | 189 | 193 | 243 | 246) }
+    pub(crate) const fn low_registers(mapper: u16) -> bool { matches!(mapper, 38 | 41 | 46 | 115 | 137..=139 | 141 | 145 | 150 | 189 | 193 | 243 | 246) }
 
     pub(crate) const fn unlicensed_reset(&mut self) {
         let end = self.prg.len() / 0x2000;
@@ -32,7 +32,7 @@ impl Nes {
             193 => self.prg(1, 3, end - 3),
             246 => self.prg(3, 1, 0xFF),
             15 | 62 | 225 | 228 => self.unlicensed_wr(0x8000, 0),
-            _ => {}
+            _ => self.rare_reset(),
         }
     }
 
@@ -56,7 +56,7 @@ impl Nes {
             115 => self.m5[2],
             143 => !a as u8 & 0x3F | 0x40,
             150 | 243 if a & 0x101 == 0x101 => open & 0xF8 | self.m5[self.msel as usize],
-            216 => 0,
+            216 | 262 => 0,
             _ => open,
         }
     }
@@ -206,7 +206,7 @@ impl Nes {
                     m => { self.prg(0, 2, bank); self.prg(2, 2, if m == 3 { bank } else { bank | 14 }); }
                 }
             }
-            _ => {}
+            _ => self.rare_wr(a, v),
         }
     }
 

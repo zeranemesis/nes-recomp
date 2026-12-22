@@ -115,7 +115,9 @@ impl Nes {
     const fn load(&mut self, op: u8, arg: u16) -> u8 {
         if mode(op) == IMM { return arg as u8; }
         let a = self.ea(op, arg);
-        if matches!(mode(op), IZX | IZY) { self.rd_far(a) } else { self.rd(a) }
+        if matches!(mode(op), IZX | IZY) { return self.rd_far(a); }
+        let v = self.rd(a);
+        if arg >= 0xFE81 || arg & 0xFEFF == 0xDC00 { self.odd_rd(a, v) } else { v }
     }
     const fn store(&mut self, op: u8, arg: u16, v: u8) {
         let a = self.ea(op, arg);

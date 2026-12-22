@@ -1,4 +1,4 @@
-use crate::{Band, Nes, BANDS, M, W};
+use crate::{Band, Nes, BANDS, M, W, CHR_RAM};
 
 pub(crate) const NO_HIT: u64 = u64::MAX / 2;
 
@@ -159,17 +159,18 @@ impl Nes {
     pub(crate) const fn chr_rd(&self, a: u16) -> u8 {
         self.chr_at(self.chr_map[(a >> 10 & 7) as usize] + (a & 0x3FF) as usize)
     }
-    const fn chr_at(&self, o: usize) -> u8 { if o < self.chr.len() { self.chr[o] } else { self.chr_ram[(o - self.chr.len()) & 0x3FFF] } }
-    pub(crate) const fn chr_len(&self) -> usize { if !self.chr.is_empty() { self.chr.len() } else if self.mapper == 13 { 0x4000 } else { 0x2000 } }
+    const fn chr_at(&self, o: usize) -> u8 { if o < self.chr.len() { self.chr[o] } else { self.chr_ram[(o - self.chr.len()) & (CHR_RAM - 1)] } }
+    pub(crate) const fn chr_len(&self) -> usize { if !self.chr.is_empty() { self.chr.len() } else { match self.mapper { 13 => 0x4000, 96 => 0x8000, 168 => 0x10000, _ => 0x2000 } } }
     pub(crate) const fn nt_index(&self, a: u16) -> usize { self.nt[(a >> 10 & 3) as usize] as usize * 0x400 + (a & 0x3FF) as usize }
 
     const fn mem_wr(&mut self, a: u16, v: u8) {
         if a < 0x2000 {
             let o = self.chr_map[(a >> 10) as usize] + (a & 0x3FF) as usize;
-            if o >= self.chr.len() { self.chr_ram[(o - self.chr.len()) & 0x3FFF] = v; }
+            if o >= self.chr.len() { self.chr_ram[(o - self.chr.len()) & (CHR_RAM - 1)] = v; }
         } else if a < 0x3F00 {
-            let i = self.nt_index(a);
-            if i >= 0x1000 { return; } // ROM used as a nametable
+            // The QTa board keeps the bank of each tile in a second video memory.
+            let i = self.nt_index(a) | if self.mapper == 547 && self.m5[10] & 1 != 0 { 0x1000 } else { 0 };
+            if i >= 0x1000 && !matches!(self.mapper, 512 | 547) { return; } // ROM used as a nametable
             self.vram[i] = v;
             self.cells_stale = true;
             // Off-screen tiles are assumed to be drawn for the side the camera is heading to.
@@ -247,7 +248,7 @@ impl Nes {
                 let split = self.mapper == 5 && self.ctrl & 0x20 != 0;
                 let sprites = self.chr_map;
                 if split { self.chr_map = self.chr_b; }
-                if matches!(self.mapper, 5 | 9 | 10) {
+                if matches!(self.mapper, 5 | 9 | 10 | 547) {
                     self.background::<true>(&mut row, &mut opaque, cam, y, place >> 3, band.is_some(), wide);
                 } else {
                     self.background::<false>(&mut row, &mut opaque, cam, y, place >> 3, band.is_some(), wide);
@@ -272,13 +273,14 @@ impl Nes {
         let pages = [self.nt[v] as usize * 0x400, self.nt[v + 1] as usize * 0x400];
         let mark = near && (fy == 0 || y == 0);
         let extended = SPECIAL && self.mapper == 5 && self.m5[4] & 3 == 1;
-        let latches = SPECIAL && self.mapper != 5;
+        let latches = SPECIAL && matches!(self.mapper, 9 | 10);
         let first = (cam + x0) >> 3;
         let key = [cam, place, (pages[0] | pages[1] << 4 | ty | (hidden as usize) << 5 | (wide as usize) << 6 | table as usize >> 5) as i32];
         let old = self.cells_for;
         if mark || y == 0 || self.cells_stale || key[0] != old[0] || key[1] != old[1] || key[2] != old[2] {
             self.cells_for = key;
             self.cells_stale = false;
+            if self.mapper == 96 { self.oeka_quarter(ty as u8 >> 3); }
             self.fetch_row(first, x1, ty, pages, from, mark, table);
         }
         let back = self.pal[0] as u64 * ONES;
@@ -306,12 +308,18 @@ impl Nes {
                         let o = ((e as usize & 0x3F | (self.m5[0x30] as usize & 3) << 6) * 0x1000 + (t & 0xFFF) as usize) % self.chr_len();
                         (lo, hi) = (self.chr_at(o), self.chr_at(o + 8));
                         p = e as usize >> 6;
+                    } else if self.mapper == 547 {
+                        let column = first + i as i32;
+                        let e = self.vram[(0x1000 | pages[(column >> 5 & 1) as usize] | ty << 5 | (column & 31) as usize) & 0x1FFF];
+                        let o = (t & 0xFFF) as usize;
+                        if e & 0x40 != 0 { (lo, hi) = (self.chr_at((e as usize & 0x3F) << 12 | o), if e & 0x80 != 0 { 0xFF } else { 0 }); }
+                        else { let o = self.chr.len() + ((e as usize & 1) << 12 | o); (lo, hi) = (self.chr_at(o), self.chr_at(o + 8)); }
                     } else { (lo, hi) = (self.chr_rd(t), self.chr_rd(t + 8)); }
                     if latches && x > from && x < 256 { self.mmc2_latch(t); }
                 } else {
                     p = (tile & 3) as usize;
                     let o = (tile & !15) as usize | fy as usize;
-                    (lo, hi) = if ram { (self.chr_ram[o & 0x3FFF], self.chr_ram[(o | 8) & 0x3FFF]) }
+                    (lo, hi) = if ram { (self.chr_ram[o & (CHR_RAM - 1)], self.chr_ram[(o | 8) & (CHR_RAM - 1)]) }
                         else if o | 8 < self.chr.len() { (self.chr[o], self.chr[o | 8]) } else { (self.chr_at(o), self.chr_at(o | 8)) };
                 }
                 if lo | hi != 0 {
