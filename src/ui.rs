@@ -116,7 +116,7 @@ pub struct Config {
     pub pad: [u32; 4],
     /// Number in `filter::PALETTES`.
     pub palette: u8,
-    /// Pictures computed ahead, to answer the buttons sooner: 0 to 2.
+    /// Pictures computed ahead, to answer the buttons sooner: 0 to 2. Nine games in ten take one picture or more to react.
     pub ahead: u8,
     /// Pause when another window comes to the front.
     pub rest: bool,
@@ -125,7 +125,7 @@ pub struct Config {
     pub favorites: Vec<String>, pub recents: Vec<String>,
 }
 impl Default for Config {
-    fn default() -> Config { Config { dir: PathBuf::new(), full: false, wide: true, filter: 1, speed: 0, textures: true, pack: "OUI", volume: 10, keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], pad: DEFAULT_PAD, palette: 0, ahead: 0, rest: true, own: None, favorites: vec![], recents: vec![] } }
+    fn default() -> Config { Config { dir: PathBuf::new(), full: false, wide: true, filter: 1, speed: 0, textures: true, pack: "OUI", volume: 10, keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], pad: DEFAULT_PAD, palette: 0, ahead: 1, rest: true, own: None, favorites: vec![], recents: vec![] } }
 }
 impl Config {
     pub fn read(t: &str) -> Config { let mut c = Config::default(); c.apply(t); c }
@@ -768,12 +768,12 @@ mod tests {
         let mut s = Settings { page: Page::Pad, at: 1, waiting: true };
         s.update(&Input { pad: 0x8000, back: true, ..Default::default() }, &mut c);
         assert!(!s.waiting && c.pad[1] == 1 << 16 | 1 << 18 | 0x8000 && pad_name(c.pad[1]) == "Y / N1 N3");
-        (c.palette, c.ahead, c.rest) = (2, 1, false);
+        (c.palette, c.ahead, c.rest) = (2, 2, false);
         assert_eq!(Config::read(&c.write()), c);
         // The settings of a game replace its own share only.
         let mut game = Config { volume: 3, ..Config::default() };
         game.apply(&c.look());
-        assert!(game.palette == 2 && game.ahead == 1 && game.volume == 3 && game.rest);
+        assert!(game.palette == 2 && game.ahead == 2 && game.volume == 3 && game.rest);
     }
 
     #[test]
