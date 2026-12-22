@@ -4,10 +4,10 @@ use crate::{png, Nes, H, M, W};
 use std::collections::HashMap;
 
 /// A sprite on a line: place of its tile in the pattern memory, row of that tile, position and attributes.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Sprite { pub tile: u32, pub row: u8, pub x: u8, pub at: u8 }
 /// What the console drew on a line.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Line {
     /// Colours without the sprites, and where the scenery is not transparent.
     pub(crate) back: [u8; W], pub(crate) solid: [u8; W],
@@ -50,6 +50,8 @@ pub struct Pack {
     only: bool,
     pub lines: Box<[Line; H]>,
     out: Vec<u32>,
+    /// What `out` was made from: lines, their emphasis, conditions, tiles made by the game.
+    last: Box<[Line; H]>, tint: [u8; H], known: Vec<Option<bool>>, chr: Vec<u8>,
 }
 
 fn number(s: &str, hex: bool) -> Option<i64> { if hex { i64::from_str_radix(s, 16).ok() } else { s.parse().ok() } }
@@ -72,7 +74,7 @@ impl Pack {
         let text = file("hires.txt").ok_or("hires.txt absent")?;
         let text = String::from_utf8_lossy(&text);
         let mut p = Pack { scale: 1, images: vec![], tests: vec![Test::MirrorH, Test::MirrorV, Test::Behind], rules: HashMap::new(), any: HashMap::new(),
-            sceneries: vec![], only: false, lines: vec![Line::EMPTY; H].try_into().ok().expect("lignes"), out: vec![] };
+            sceneries: vec![], only: false, lines: Line::none(), out: vec![], last: Line::none(), tint: [0; H], known: vec![], chr: vec![] };
         let mut names: Vec<String> = ["hmirror", "vmirror", "bgpriority"].map(String::from).to_vec();
         let mut version = 100;
         for (k, l) in text.trim_start_matches('\u{FEFF}').lines().enumerate() {
@@ -146,10 +148,11 @@ impl Pack {
         t != u32::MAX && l.colors(false, t as usize & 3) == colors && n.tile(t & !15) == tile
     }
 
-    /// The whole picture, `scale` times larger.
-    pub fn draw(&mut self, n: &Nes, colors: &[[u32; 64]; 8]) -> (usize, usize, &[u32]) {
+    /// The whole picture, `scale` times larger, and the lines that changed.
+    pub fn draw(&mut self, n: &Nes, colors: &[[u32; 64]; 8]) -> (usize, usize, &[u32], [bool; H]) {
         let (s, wide) = (self.scale, W * self.scale);
         let mut out = std::mem::take(&mut self.out);
+        let new = out.is_empty();
         out.resize(wide * H * s, 0);
         // What does not depend on the tile being replaced.
         let known: Vec<Option<bool>> = self.tests.iter().map(|t| match *t {
@@ -162,6 +165,11 @@ impl Pack {
             Test::Frames(every, from) => Some(n.frame % every >= from),
             _ => None,
         }).collect();
+        let made: &[u8] = if n.chr.is_empty() { &n.chr_ram } else { &[] };
+        let all = new || self.known != known || self.chr != made;
+        let mut changed: [bool; H] = std::array::from_fn(|y| all || self.tint[y] != n.tint[y] || self.last[y] != self.lines[y]);
+        // A condition may look at the lines around.
+        if self.tests.iter().any(|t| matches!(t, Test::Shown { near: true, .. })) && changed.contains(&true) { changed = [true; H]; }
         let holds = |when: &[(usize, bool)], of: Option<&Sprite>, x: i32, y: i32| when.iter().all(|&(k, yes)| yes == match (known[k], &self.tests[k]) {
             (Some(b), _) => b,
             (_, Test::MirrorH) => of.is_some_and(|s| s.at & 0x40 != 0),
@@ -177,15 +185,15 @@ impl Pack {
         };
         let scenery = self.sceneries.iter().find(|b| holds(&b.when, None, 0, 0));
         let mut one = vec![0; wide];
-        for (y, rows) in out.chunks_exact_mut(wide * s).enumerate() {
+        for (y, rows) in out.chunks_exact_mut(wide * s).enumerate().filter(|r| changed[r.0]) {
             let (l, ink) = (&self.lines[y], &colors[n.tint[y] as usize & 7]);
             let cells: Vec<(i32, &Rule)> = l.tiles.iter().enumerate().filter(|t| *t.1 != u32::MAX).filter_map(|(i, &t)| {
                 let x = l.start + i as i32 * 8;
                 Some((x, find(n.tile(t & !15), l.colors(false, t as usize & 3), None, x - M as i32, y as i32)?))
             }).collect();
             let sprites = &l.sprites[..l.n];
-            let changed: Vec<Option<&Rule>> = sprites.iter().map(|p| find(n.tile(p.tile), l.colors(true, p.at as usize & 3), Some(p), p.x as i32, y as i32)).collect();
-            let plain = cells.is_empty() && changed.iter().all(Option::is_none) && scenery.is_none() && !self.only;
+            let redrawn: Vec<Option<&Rule>> = sprites.iter().map(|p| find(n.tile(p.tile), l.colors(true, p.at as usize & 3), Some(p), p.x as i32, y as i32)).collect();
+            let plain = cells.is_empty() && redrawn.iter().all(Option::is_none) && scenery.is_none() && !self.only;
             // Without the sprites if they are to be drawn again.
             let mut base: [u8; W] = if plain { n.fb[y * W..][..W].try_into().expect("ligne") } else { l.back };
             let mut under = [false; W];
@@ -210,10 +218,18 @@ impl Pack {
                 for x in (M..M + 256).filter(|&x| under[x]) { dot(rows, x, &b.image, ((x - M) as i32 + left) * k + b.left, (y as i32 + top) * k + b.top, b.light, straight); }
             }
             for (x, r) in cells {
-                for i in 0..8 {
-                    let x = x + i;
-                    if x < l.edges.0 as i32 || x >= l.edges.1 as i32 { continue; }
-                    dot(rows, x as usize, &self.images[r.image], r.x as i32 + i * k, (r.y + l.row * s) as i32, r.light, straight);
+                // Whole rows at once: most of the picture goes through here.
+                let (from, to) = (x.max(l.edges.0 as i32), (x + 8).min(l.edges.1 as i32));
+                let i = &self.images[r.image];
+                let u = r.x + (from - x) as usize * s;
+                if from >= to || u >= i.w { continue; }
+                let n = ((to - from) as usize * s).min(i.w - u);
+                for b in 0..s {
+                    let v = (r.y + l.row * s + b) * i.w + u;
+                    let Some(dots) = i.dots.get(v..v + n) else { break };
+                    for (o, &c) in rows[b * wide + from as usize * s..][..n].iter_mut().zip(dots) {
+                        if c >> 24 == 255 && r.light == 256 { *o = c & 0xFF_FFFF; } else if c >> 24 != 0 { *o = over(*o, lit(c, r.light)); }
+                    }
                 }
             }
             // The first sprite with a dot there wins, even when the scenery hides it.
@@ -228,7 +244,7 @@ impl Pack {
                 for i in 0..8 {
                     let x = p.x as usize + M + i;
                     if x < l.sprite_edges.0 || x >= l.sprite_edges.1 || hidden(p, x) || first[x] < j && hidden(&sprites[first[x]], x) { continue; }
-                    match changed[j] {
+                    match redrawn[j] {
                         Some(r) => {
                             let (h, v) = (p.at & 0x40 != 0, p.at & 0x80 != 0);
                             dot(rows, x, &self.images[r.image], r.x as i32 + if h { 7 - i } else { i } as i32 * k, (r.y + p.row as usize * s) as i32, r.light, (h, v));
@@ -241,12 +257,15 @@ impl Pack {
                 }
             }
         }
-        self.out = out;
-        (wide, H * s, &self.out)
+        *self.last = *self.lines;
+        (self.out, self.tint, self.known) = (out, n.tint, known);
+        if self.chr != made { self.chr = made.to_vec(); }
+        (wide, H * s, &self.out, changed)
     }
 }
 
 impl Line {
+    fn none() -> Box<[Line; H]> { vec![Line::EMPTY; H].try_into().ok().expect("240 lignes") }
     /// Palette as written in the packs.
     fn colors(&self, sprite: bool, p: usize) -> u32 {
         let c = &self.pal[if sprite { 0x10 } else { 0 } + p * 4..];

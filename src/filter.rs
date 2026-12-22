@@ -66,14 +66,16 @@ impl Filter {
     pub(crate) fn colors(&self) -> &[[u32; 64]; 8] { &self.colors }
     /// The picture of a game that has textures.
     pub fn textures(&mut self, n: &Nes, sw: usize, to: (usize, usize)) -> Option<Shown<'_>> {
-        let (w, h, big) = self.pack.as_mut()?.draw(n, &self.colors);
-        self.fit = [0; 4];
-        Some(fit(big, (w, h), sw, to, &[true; H], &mut self.fitted, &mut self.fit))
+        // `fitted` may still hold the picture of a filter.
+        if self.kind != u8::MAX { (self.kind, self.fit) = (u8::MAX, [0; 4]); }
+        let (w, h, big, changed) = self.pack.as_mut()?.draw(n, &self.colors);
+        Some(fit(big, (w, h), sw, to, &changed, &mut self.fitted, &mut self.fit))
     }
 
     /// The `sw` middle columns, for a window where the picture takes `to` pixels.
     pub fn apply(&mut self, kind: u8, fb: &[u8; W * H], tint: &[u8; H], sw: usize, to: (usize, usize)) -> Shown<'_> {
         let mut changed = [false; H];
+        if self.kind == u8::MAX { self.fit = [0; 4]; }
         let (w, h) = self.enlarge(kind, fb, tint, to.1, &mut changed);
         if self.kind == SMOOTH { return fit(&self.out, (w, h), sw, to, &changed, &mut self.fitted, &mut self.fit); }
         self.fit = [0; 4];
