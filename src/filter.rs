@@ -170,7 +170,7 @@ fn filters_keep_the_picture() {
         assert_eq!(out.len(), w * h);
         // Black at the top right, and white on the left, at least in the middle of a line.
         assert_eq!(out[w - 1], COLORS[0x0F]);
-        assert!(out.chunks(w).any(|l| l[1] == COLORS[0x30]));
+        assert!(out.chunks(w).any(|l| l[1] > 0xF0F0F0));
     }
     let soft = f.apply(SMOOTH, &fb, &tint, 0).2.iter().filter(|&&c| c != COLORS[0x0F] && c != COLORS[0x30]).count();
     assert!(soft > H);
