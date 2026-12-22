@@ -390,7 +390,7 @@ mod tests {
         assert!(discover(&Rom { prg: &wide, ..r }, &[(0x1FFE, 0x9FFE)]).contains(&(0x2001, 0xA001)));
         let (code, n) = generate(&r, "t", &[], &Loose::new());
         assert_eq!(n, 4);
-        assert!(code.contains("fn o2_8002(n:&mut N)->u16{match n.pc{0x8002=>n.z::<0xca>(0x8003,0x0),0x8003=>n.z::<0xd0>(0x8005,0xfd),_=>n.other()}}"));
+        assert!(code.contains("fn o2_8002(n:&mut N)->u16{match n.pc{0x8002=>n.z::<0xca>(0x8003,0x0),0x8003=>n.z::<0xd0>(0x8005,0xfd),0x8005=>n.z::<0x20>(0x8008,0x8010),_=>n.other()}}"));
         assert!(!code.contains("idle"));
         // A write through a pointer does not cut a block of the ROM.
         let mut prg = prg.clone();
