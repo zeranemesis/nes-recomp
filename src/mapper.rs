@@ -1,0 +1,117 @@
+use crate::Nes;
+
+const HORIZONTAL: [u8; 4] = [0, 0, 1, 1];
+const VERTICAL: [u8; 4] = [0, 1, 0, 1];
+
+impl Nes {
+    /// Maps `n` consecutive 8K PRG slots.
+    const fn prg(&mut self, slot: usize, n: usize, bank: usize) {
+        let mut i = 0;
+        while i < n { self.prg_map[slot + i] = (bank + i) * 0x2000 % self.prg.len(); i += 1; }
+    }
+    /// Maps `n` consecutive 1K CHR slots.
+    const fn chr(&mut self, slot: usize, n: usize, bank: usize) {
+        let len = if self.chr.is_empty() { 0x2000 } else { self.chr.len() };
+        let mut i = 0;
+        while i < n { self.chr_map[slot + i] = (bank + i) * 0x400 % len; i += 1; }
+    }
+
+    pub(crate) const fn mapper_reset(&mut self, vertical: bool) {
+        self.nt = if self.four { [0, 1, 2, 3] } else if vertical { VERTICAL } else { HORIZONTAL };
+        self.chr(0, 8, 0);
+        self.prg(0, 4, 0);
+        match self.mapper {
+            1 => { self.mr[0] = 0x0C; self.mmc1(); }
+            2 | 71 | 94 => self.prg(2, 2, self.prg.len() / 0x2000 - 2),
+            4 | 206 => { self.mr[7] = 1; self.mmc3(); }
+            _ => {}
+        }
+    }
+
+    // shortcut: bus conflicts are not emulated, add them if a mapper 2/3 game misbehaves.
+    pub(crate) const fn mapper_wr(&mut self, a: u16, v: u8) {
+        self.sync();
+        let b = v as usize;
+        match self.mapper {
+            1 => {
+                // MMC1 ignores the second write of a read-modify-write instruction.
+                if self.mlast == self.cyc { return; }
+                self.mlast = self.cyc;
+                if v & 0x80 != 0 {
+                    self.mshift = 0x10;
+                    self.mr[0] |= 0x0C;
+                } else {
+                    let full = self.mshift & 1 != 0;
+                    self.mshift = self.mshift >> 1 | (v & 1) << 4;
+                    if !full { return; }
+                    self.mr[(a >> 13 & 3) as usize] = self.mshift;
+                    self.mshift = 0x10;
+                }
+                self.mmc1();
+            }
+            2 => self.prg(0, 2, b * 2),
+            3 => self.chr(0, 8, b * 8),
+            4 => match a & 0xE001 {
+                0x8000 => { self.msel = v; self.mmc3(); }
+                0x8001 => { self.mr[(self.msel & 7) as usize] = v; self.mmc3(); }
+                0xA000 => if !self.four { self.nt = if v & 1 != 0 { HORIZONTAL } else { VERTICAL } },
+                0xC000 => self.irq_latch = v,
+                0xC001 => self.irq_reload = true,
+                0xE000 => { self.irq_en = false; self.irq = false; }
+                0xE001 => self.irq_en = true,
+                _ => {}
+            },
+            206 => match a & 0xE001 {
+                0x8000 => self.msel = v & 7,
+                0x8001 => { self.mr[(self.msel & 7) as usize] = v; self.mmc3(); }
+                _ => {}
+            },
+            34 => self.prg(0, 4, b * 4),
+            71 => if a >= 0xC000 { self.prg(0, 2, b * 2) } else if a & 0xF000 == 0x9000 { self.nt = [v >> 4 & 1; 4] },
+            94 => self.prg(0, 2, (b >> 2 & 7) * 2),
+            7 => { self.prg(0, 4, (b & 7) * 4); self.nt = [v >> 4 & 1; 4]; }
+            11 => { self.prg(0, 4, (b & 3) * 4); self.chr(0, 8, (b >> 4) * 8); }
+            66 => { self.prg(0, 4, (b >> 4 & 3) * 4); self.chr(0, 8, (b & 3) * 8); }
+            _ => {}
+        }
+    }
+
+    const fn mmc1(&mut self) {
+        let [ctrl, c0, c1, p, ..] = self.mr;
+        self.nt = match ctrl & 3 { 0 => [0; 4], 1 => [1; 4], 2 => VERTICAL, _ => HORIZONTAL };
+        // 512K boards take the upper PRG bit from the CHR register.
+        let outer = if self.prg.len() > 0x40000 { (c0 & 0x10) as usize } else { 0 };
+        let bank = outer | (p & 0x0F) as usize;
+        let last = if outer != 0 || self.prg.len() > 0x40000 { outer | 15 } else { self.prg.len() / 0x4000 - 1 };
+        match ctrl >> 2 & 3 {
+            2 => { self.prg(0, 2, outer * 2); self.prg(2, 2, bank * 2); }
+            3 => { self.prg(0, 2, bank * 2); self.prg(2, 2, last * 2); }
+            _ => self.prg(0, 4, (bank & !1) * 2),
+        }
+        if ctrl & 0x10 != 0 { self.chr(0, 4, c0 as usize * 4); self.chr(4, 4, c1 as usize * 4); }
+        else { self.chr(0, 8, (c0 & !1) as usize * 4); }
+    }
+
+    const fn mmc3(&mut self) {
+        let r = self.mr;
+        let end = self.prg.len() / 0x2000;
+        let swap = if self.msel & 0x40 != 0 { 2 } else { 0 };
+        self.prg(swap, 1, (r[6] & 0x3F) as usize);
+        self.prg(1, 1, (r[7] & 0x3F) as usize);
+        self.prg(2 - swap, 1, end - 2);
+        self.prg(3, 1, end - 1);
+        let flip = if self.msel & 0x80 != 0 { 4 } else { 0 };
+        self.chr(flip, 2, (r[0] & !1) as usize);
+        self.chr(flip + 2, 2, (r[1] & !1) as usize);
+        let mut i = 0;
+        while i < 4 { self.chr((4 - flip) + i, 1, r[2 + i] as usize); i += 1; }
+    }
+
+    /// MMC3 scanline counter.
+    pub(crate) const fn mapper_line(&mut self) {
+        if self.mapper != 4 { return; }
+        if self.irq_cnt == 0 || self.irq_reload { self.irq_cnt = self.irq_latch; self.irq_reload = false; }
+        else { self.irq_cnt -= 1; }
+        if self.irq_cnt == 0 && self.irq_en { self.irq = true; }
+    }
+}

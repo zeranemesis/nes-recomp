@@ -1,0 +1,211 @@
+//! NES runtime shared by every recompiled game.
+//! Everything but the block dispatcher is `const fn`, so `selftest` runs inside rustc.
+mod bench;
+mod cpu;
+mod mapper;
+mod ppu;
+mod selftest;
+#[cfg(windows)]
+mod win;
+
+pub use cpu::{len, mode, official, REL};
+
+/// Framebuffer width: 16:9 at 240 lines is 426.7, rounded up to a 4-byte stride.
+pub const W: usize = 428;
+pub const H: usize = 240;
+/// Extra pixels on each side of the original 256.
+pub const M: usize = (W - 256) / 2;
+
+pub type Block = fn(&mut Nes);
+/// (PRG offset, CPU address, code)
+pub type Entry = (u32, u16, Block);
+
+/// Consecutive lines sharing one horizontal scroll: playfield, status bar, parallax layer...
+#[derive(Clone, Copy)]
+struct Band {
+    start: i32, sx: i32,
+    /// Unwrapped camera position in pixels; always equals `sx` modulo 512.
+    world: i32,
+    scrolled: bool, left: bool,
+}
+const BANDS: usize = 16;
+
+pub struct Nes {
+    pub a: u8, pub x: u8, pub y: u8, pub sp: u8, pub pc: u16,
+    nr: u8, zr: u8, c: u8, v: u8, i: u8, d: u8,
+    /// CPU clock, and the clock of the next PPU event.
+    pub cyc: u64, next: u64,
+    nmi: bool, irq: bool,
+    ram: [u8; 0x800], pub wram: [u8; 0x2000],
+    prg: &'static [u8], chr: &'static [u8], chr_ram: [u8; 0x2000],
+    prg_map: [usize; 4], chr_map: [usize; 8], nt: [u8; 4],
+    mapper: u8, four: bool, pub battery: bool,
+    mr: [u8; 8], msel: u8, mshift: u8, mlast: u64,
+    irq_latch: u8, irq_cnt: u8, irq_reload: bool, irq_en: bool,
+    vram: [u8; 0x1000], pal: [u8; 32], oam: [u8; 256],
+    ctrl: u8, mask: u8, status: u8, oam_addr: u8, buf: u8,
+    /// `line_fx` is the fine scroll in use: it follows `fx` whenever `va` reloads from `ta`.
+    va: u16, ta: u16, fx: u8, line_fx: u8, latch: bool,
+    ev: u16, frame_start: u64, pub frame: u64,
+    /// World column held by each nametable tile: tells real scenery from stale tiles.
+    tags: [i16; 0x1000],
+    /// Camera column and heading of the band that last showed each tile row.
+    rows: [(i32, bool); 32],
+    /// Bands of the current and previous frames.
+    cur: [Band; BANDS], cur_n: usize, old: [Band; BANDS], old_n: usize, epoch: i32,
+    /// First sprite-0 collision on the line being drawn (`NO_HIT` if none).
+    hit_x: u64,
+    pub pad: [u8; 2], shift: [u8; 2], strobe: bool,
+    /// NES colour indices (0..64).
+    pub fb: [u8; W * H],
+}
+
+pub struct Rom<'a> { pub prg: &'a [u8], pub chr: &'a [u8], pub mapper: u8, pub flags: u8 }
+
+pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
+    if rom.len() < 16 || &rom[..4] != b"NES\x1a" { return Err("pas un fichier iNES".into()); }
+    let mapper = rom[6] >> 4 | rom[7] & 0xF0;
+    if !matches!(mapper, 0 | 1 | 2 | 3 | 4 | 7 | 11 | 34 | 66 | 71 | 94 | 206) { return Err(format!("mapper {mapper} non gere")); }
+    let p = 16 + if rom[6] & 4 != 0 { 512 } else { 0 };
+    let c = p + rom[4] as usize * 0x4000;
+    let e = c + rom[5] as usize * 0x2000;
+    if rom[4] == 0 || rom.len() < e { return Err("ROM tronquee".into()); }
+    Ok(Rom { prg: &rom[p..c], chr: &rom[c..e], mapper, flags: rom[6] })
+}
+
+type Table = Vec<Option<(u16, Block)>>;
+
+pub fn load(rom: &'static [u8], blocks: &[Entry]) -> Result<(Box<Nes>, Table), String> {
+    let r = parse(rom)?;
+    let mut table = vec![None; r.prg.len()];
+    for &(off, pc, f) in blocks { table[off as usize] = Some((pc, f)); }
+    Ok((Box::new(Nes::new(r.prg, r.chr, r.mapper, r.flags)), table))
+}
+
+/// Entry point of a game: a window, or `--bench <frames> [image.bmp]` without one.
+pub fn run(rom: &'static [u8], blocks: &[Entry], title: &str) {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "--bench") {
+        let frames = args.get(2).and_then(|f| f.parse().ok()).unwrap_or(3600);
+        return bench::run(rom, blocks, frames, args.get(3).map(String::as_str));
+    }
+    #[cfg(windows)]
+    win::run(rom, blocks, title);
+    #[cfg(not(windows))]
+    eprintln!("{title}: seul --bench est disponible hors de Windows");
+}
+
+#[rustfmt::skip]
+pub const COLORS: [u32; 64] = [
+    0x666666,0x002A88,0x1412A7,0x3B00A4,0x5C007E,0x6E0040,0x6C0600,0x561D00,0x333500,0x0B4800,0x005200,0x004F08,0x00404D,0,0,0,
+    0xADADAD,0x155FD9,0x4240FF,0x7527FE,0xA01ACC,0xB71E7B,0xB53120,0x994E00,0x6B6D00,0x388700,0x0C9300,0x008F32,0x007C8D,0,0,0,
+    0xFFFEFF,0x64B0FF,0x9290FF,0xC676FF,0xF36AFF,0xFE6ECC,0xFE8170,0xEA9E22,0xBCBE00,0x88D800,0x5CE430,0x45E082,0x48CDDE,0x4F4F4F,0,0,
+    0xFFFEFF,0xC0DFFF,0xD3D2FF,0xE8C8FF,0xFBC2FF,0xFEC4EA,0xFECCC5,0xF7D8A5,0xE4E594,0xCFEF96,0xBDF4AB,0xB3F3CC,0xB5EBF2,0xB8B8B8,0,0,
+];
+
+impl Nes {
+    pub const fn new(prg: &'static [u8], chr: &'static [u8], mapper: u8, flags: u8) -> Nes {
+        let mut n = Nes {
+            a: 0, x: 0, y: 0, sp: 0xFD, pc: 0, nr: 0, zr: 1, c: 0, v: 0, i: 1, d: 0,
+            cyc: 7, next: 0, nmi: false, irq: false,
+            ram: [0; 0x800], wram: [0; 0x2000], prg, chr, chr_ram: [0; 0x2000],
+            prg_map: [0; 4], chr_map: [0; 8], nt: [0; 4],
+            mapper, four: flags & 8 != 0, battery: flags & 2 != 0,
+            mr: [0; 8], msel: 0, mshift: 0x10, mlast: 0,
+            irq_latch: 0, irq_cnt: 0, irq_reload: false, irq_en: false,
+            vram: [0; 0x1000], pal: [0; 32], oam: [0; 256],
+            ctrl: 0, mask: 0, status: 0, oam_addr: 0, buf: 0, va: 0, ta: 0, fx: 0, line_fx: 0, latch: false,
+            ev: 0, frame_start: 0, frame: 0,
+            tags: [i16::MIN; 0x1000], rows: [(0, false); 32],
+            cur: [Band { start: 0, sx: 0, world: 0, scrolled: false, left: false }; BANDS], cur_n: 0,
+            old: [Band { start: 0, sx: 0, world: 0, scrolled: false, left: false }; BANDS], old_n: 0, epoch: 0,
+            hit_x: ppu::NO_HIT,
+            pad: [0; 2], shift: [0; 2], strobe: false, fb: [0x0F; W * H],
+        };
+        n.next = ppu::ev_dot(0).div_ceil(3);
+        n.mapper_reset(flags & 1 != 0);
+        n.pc = n.rd16(0xFFFC);
+        n
+    }
+
+    #[inline]
+    pub const fn rd(&mut self, a: u16) -> u8 {
+        match a >> 13 {
+            0 => self.ram[(a & 0x7FF) as usize],
+            1 => self.ppu_rd(a & 7),
+            2 => self.io_rd(a),
+            3 => self.wram[(a & 0x1FFF) as usize],
+            s => self.prg[self.prg_map[(s & 3) as usize] + (a & 0x1FFF) as usize],
+        }
+    }
+
+    #[inline]
+    pub const fn wr(&mut self, a: u16, v: u8) {
+        match a >> 13 {
+            0 => self.ram[(a & 0x7FF) as usize] = v,
+            1 => self.ppu_wr(a & 7, v),
+            2 => self.io_wr(a, v),
+            3 => self.wram[(a & 0x1FFF) as usize] = v,
+            _ => self.mapper_wr(a, v),
+        }
+    }
+
+    const fn rd16(&mut self, a: u16) -> u16 { self.rd(a) as u16 | (self.rd(a.wrapping_add(1)) as u16) << 8 }
+
+    // shortcut: no APU (silent, no frame/DMC IRQ), add one when sound is wanted.
+    const fn io_rd(&mut self, a: u16) -> u8 {
+        if a != 0x4016 && a != 0x4017 { return 0; }
+        let p = (a & 1) as usize;
+        if self.strobe { self.shift[p] = self.pad[p]; }
+        let b = self.shift[p] & 1;
+        self.shift[p] = self.shift[p] >> 1 | 0x80;
+        b | 0x40
+    }
+
+    const fn io_wr(&mut self, a: u16, v: u8) {
+        if a == 0x4014 {
+            self.sync();
+            let mut i = 0u16;
+            while i < 256 {
+                self.oam[self.oam_addr.wrapping_add(i as u8) as usize] = self.rd((v as u16) << 8 | i);
+                i += 1;
+            }
+            self.cyc += 513;
+        } else if a == 0x4016 {
+            if self.strobe || v & 1 != 0 { self.shift = self.pad; }
+            self.strobe = v & 1 != 0;
+        }
+    }
+
+    /// False when a block must hand control back (PPU event or interrupt due).
+    #[inline]
+    pub const fn go(&self) -> bool { self.cyc < self.next && !self.nmi && !(self.irq && self.i == 0) }
+
+    /// Skips a loop that only an event can end.
+    #[inline]
+    pub const fn idle(&mut self) { if self.cyc < self.next { self.cyc = self.next; } }
+
+    const fn service(&mut self) {
+        self.sync();
+        if self.nmi { self.nmi = false; self.interrupt(0xFFFA); }
+        else if self.irq && self.i == 0 { self.interrupt(0xFFFE); }
+    }
+
+    /// Runs to the next vblank. `miss[offset]` receives the address of ROM code entered without a block.
+    pub fn run_frame(&mut self, table: &[Option<(u16, Block)>], miss: &mut [u16]) {
+        let f = self.frame;
+        let mut fallthrough = 0;
+        while self.frame == f {
+            if !self.go() { self.service(); }
+            let pc = self.pc;
+            if pc >= 0x8000 {
+                let off = self.prg_map[(pc >> 13 & 3) as usize] + (pc & 0x1FFF) as usize;
+                if let Some((p, b)) = table[off] {
+                    if p == pc { b(self); continue; }
+                }
+                if pc != fallthrough { miss[off] = pc; }
+            }
+            fallthrough = self.step();
+        }
+    }
+}

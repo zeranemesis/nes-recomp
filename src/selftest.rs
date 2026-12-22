@@ -1,0 +1,228 @@
+//! Compile-time tests: `cargo check` fails if one of them does, and no program has to run.
+#![allow(long_running_const_eval)]
+use crate::{Nes, M, W};
+
+const fn rom(code: &[u8]) -> [u8; 0x4000] {
+    let mut p = [0u8; 0x4000];
+    let mut i = 0;
+    while i < code.len() { p[i] = code[i]; i += 1; }
+    p[0x3FFD] = 0x80; // reset vector = $8000
+    p
+}
+
+const fn run(n: &mut Nes, mut steps: u32) { while steps > 0 { n.step(); steps -= 1; } }
+
+// Arithmetic, flags, stack, indirect addressing, loop and page-cross timing.
+const _: () = {
+    static P: [u8; 0x4000] = rom(&[
+        0xA9, 0x50, 0x18, 0x69, 0x50, // LDA #$50; CLC; ADC #$50 -> $A0, V=1 N=1 C=0
+        0x08,                         // PHP
+        0x38, 0xE9, 0xA1,             // SEC; SBC #$A1 -> $FF, C=0
+        0x85, 0x10,                   // STA $10
+        0xA2, 0x03, 0xCA, 0xD0, 0xFD, // LDX #3; DEX; BNE -3
+        0x20, 0x20, 0x80,             // JSR $8020
+        0x4C, 0x13, 0x80,             // JMP self
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0xA9, 0x02, 0x85, 0x21, 0xA9, 0xFF, 0x85, 0x20, // $20 -> $02FF
+        0xA0, 0x01, 0x91, 0x20, 0xB1, 0x20, 0x60,       // LDY #1; STA/LDA ($20),Y; RTS
+    ]);
+    let mut n = Nes::new(&P, &[], 0, 1);
+    assert!(n.pc == 0x8000);
+    run(&mut n, 4);
+    assert!(n.a == 0xA0 && n.ram[0x1FD] == 0xF4);
+    run(&mut n, 3);
+    assert!(n.ram[0x10] == 0xFF && n.flags() & 1 == 0);
+    let c = n.cyc;
+    run(&mut n, 7);
+    assert!(n.x == 0 && n.cyc - c == 2 + 3 * 2 + 3 + 3 + 2);
+    run(&mut n, 1);
+    assert!(n.pc == 0x8020);
+    run(&mut n, 6);
+    let c = n.cyc;
+    run(&mut n, 1);
+    assert!(n.a == 0xFF && n.ram[0x300] == 0xFF && n.cyc - c == 6);
+    run(&mut n, 1);
+    assert!(n.pc == 0x8013);
+    run(&mut n, 1);
+    assert!(n.pc == 0x8013 && n.cyc == n.next); // idle loop skipped to the next event
+};
+
+// A recompiled instruction and the interpreter leave the same state.
+const _: () = {
+    static P: [u8; 0x4000] = rom(&[0xA9, 0x81, 0x4A, 0x6A, 0x8D, 0x34, 0x02]);
+    let (mut a, mut b) = (Nes::new(&P, &[], 0, 1), Nes::new(&P, &[], 0, 1));
+    run(&mut a, 4);
+    b.x::<0xA9>(0x8002, 0x81);
+    b.x::<0x4A>(0x8003, 0);
+    b.x::<0x6A>(0x8004, 0);
+    b.x::<0x8D>(0x8007, 0x234);
+    assert!(a.a == 0xA0 && a.a == b.a && a.pc == b.pc && a.cyc == b.cyc);
+    assert!(a.flags() == b.flags() && b.ram[0x234] == 0xA0);
+    // Overflow with a carry into bit 7 only.
+    b.x::<0xA9>(0, 0x7F);
+    b.x::<0x18>(0, 0);
+    b.x::<0x69>(0, 1);
+    assert!(b.a == 0x80 && b.flags() & 0xC1 == 0xC0);
+};
+
+const fn ppu(n: &mut Nes, a: u16, v: u8) {
+    n.ppu_wr(6, (a >> 8) as u8);
+    n.ppu_wr(6, a as u8);
+    n.ppu_wr(7, v);
+}
+const fn scroll(n: &mut Nes, x: u16) {
+    n.ppu_wr(0, (x >> 8 & 1) as u8);
+    n.ppu_wr(5, x as u8);
+    n.ppu_wr(5, 0);
+}
+const fn frame(n: &mut Nes) {
+    let f = n.frame;
+    while n.frame == f { n.cyc = n.next; n.sync(); }
+}
+
+/// Fills columns 33 and 60 (right margin, stale area) of an otherwise empty two-screen map.
+const fn scene(flags: u8) -> Nes {
+    static P: [u8; 0x4000] = rom(&[]);
+    let mut n = Nes::new(&P, &[], 0, flags);
+    let mut i = 0;
+    while i < 8 { ppu(&mut n, 0x10 + i, 0xFF); i += 1; }
+    ppu(&mut n, 0x3F00, 0x21);
+    ppu(&mut n, 0x3F01, 0x16);
+    ppu(&mut n, 0x2401, 1);
+    ppu(&mut n, 0x241C, 1);
+    n
+}
+
+// 16:9: preloaded scenery shows on the right, stale tiles never show on the left.
+const _: () = {
+    let mut n = scene(1);
+    n.ppu_wr(1, 0x0A);
+    scroll(&mut n, 0);
+    frame(&mut n);
+    frame(&mut n);
+    let col33 = M + 33 * 8;
+    assert!(n.fb[col33] == 0x21); // nothing before the game has scrolled
+    scroll(&mut n, 1);
+    frame(&mut n);
+    scroll(&mut n, 2);
+    frame(&mut n);
+    assert!(n.fb[col33 - 2] == 0x16 && n.fb[col33 - 3] == 0x21 && n.fb[col33 + 6] == 0x21);
+    let col60 = M - 4 * 8 - 2; // column 60 wraps to -4 on the left
+    assert!(n.fb[col60] == 0x21 && n.fb[W - 1] == 0x21);
+    // Scene cut: margins go back to plain.
+    scroll(&mut n, 200);
+    frame(&mut n);
+    frame(&mut n);
+    assert!(!n.old[0].scrolled);
+};
+
+// A level loaded with the picture off has its right margin ready as soon as it scrolls.
+const _: () = {
+    let mut n = scene(1);
+    n.ppu_wr(1, 0x0A);
+    scroll(&mut n, 100);
+    frame(&mut n);
+    frame(&mut n);
+    n.ppu_wr(1, 0);
+    frame(&mut n);
+    ppu(&mut n, 0x2402, 1);
+    scroll(&mut n, 0);
+    n.ppu_wr(1, 0x0A);
+    frame(&mut n);
+    scroll(&mut n, 1);
+    frame(&mut n);
+    assert!(n.fb[M + 34 * 8 - 1] == 0x16);  // new tile
+    assert!(n.fb[M + 33 * 8 - 1] == 0x21);  // tile left over from the previous scene
+};
+
+// Ten sprites on a line are all drawn; eight stacked ones still mask the ninth.
+const _: () = {
+    let mut n = scene(1);
+    ppu(&mut n, 0x3F11, 0x2A);
+    n.oam = [0xFF; 256];
+    let mut i = 0;
+    while i < 10 { n.oam[i * 4] = 19; n.oam[i * 4 + 1] = 1; n.oam[i * 4 + 2] = 0; n.oam[i * 4 + 3] = 16 * i as u8; i += 1; }
+    n.ppu_wr(1, 0x1E);
+    frame(&mut n);
+    assert!(n.fb[20 * W + M + 144] == 0x2A);
+    i = 0;
+    while i < 8 { n.oam[i * 4 + 3] = 0; i += 1; }
+    frame(&mut n);
+    assert!(n.fb[20 * W + M] == 0x2A && n.fb[20 * W + M + 144] == 0x21);
+};
+
+// A fixed status bar and two layers at different speeds each keep their own margins.
+const _: () = {
+    let mut n = scene(1);
+    // Tile column 33 on every layer: row 0 (status), row 10 (far), row 20 (near).
+    ppu(&mut n, 0x2541, 1);
+    ppu(&mut n, 0x2681, 1);
+    n.ppu_wr(6, 0x20);
+    n.ppu_wr(6, 0);
+    n.ppu_wr(1, 0x0A);
+    let mut f = 0;
+    while f < 12 {
+        scroll(&mut n, 0);
+        let seen = n.frame;
+        while n.frame == seen {
+            if n.ev == 40 { scroll(&mut n, 500 + f); }
+            if n.ev == 120 { scroll(&mut n, (500 + 4 * f) & 511); }
+            n.cyc = n.next;
+            n.sync();
+        }
+        f += 1;
+    }
+    // Last frame: far layer at 511, near layer wrapped to 32 while the status bar stayed at 0.
+    assert!(n.old_n == 3 && !n.old[0].scrolled && n.old[1].scrolled && n.old[2].scrolled);
+    assert!(n.old[2].sx == 32 && n.old[1].sx == 511);
+    // Cameras kept counting past the wrap instead of jumping onto the status bar's.
+    assert!(n.old[1].world == 511 && n.old[2].world == 544);
+    assert!(n.fb[M + 33 * 8] == 0x21);                     // status bar: plain margin
+    assert!(n.fb[165 * W + M + 33 * 8 - 32] == 0x16);      // near layer: tile now on screen
+};
+
+// Single-width maps must not repeat the picture in the margins.
+const _: () = {
+    let mut n = scene(0);
+    n.ppu_wr(1, 0x0A);
+    scroll(&mut n, 1);
+    frame(&mut n);
+    scroll(&mut n, 2);
+    frame(&mut n);
+    assert!(n.old[0].scrolled && n.fb[M + 8 - 2] == 0x16 && n.fb[M + 33 * 8 - 2] == 0x21);
+};
+
+// NMI delivery, sprite-0 hit and bank switching.
+const _: () = {
+    let mut n = scene(1);
+    ppu(&mut n, 0x2021, 1);
+    n.oam[1] = 1; n.oam[3] = 8; n.oam[0] = 7;
+    n.ppu_wr(1, 0x1E);
+    scroll(&mut n, 0);
+    frame(&mut n);
+    n.ppu_wr(0, 0x80);
+    assert!(n.nmi);
+    n.service();
+    assert!(!n.nmi && n.pc == 0 && n.sp == 0xFA);
+    while n.ev != 8 { n.cyc = n.next; n.sync(); }
+    // The hit is on line 8, pixel 8: seen at once by a poll, not at the end of the line.
+    let line = n.frame_start + 8 * 341;
+    n.cyc = line / 3 + 1;
+    assert!(n.ppu_rd(2) & 0x40 == 0);
+    n.cyc = (line + 10).div_ceil(3);
+    assert!(n.ppu_rd(2) & 0x40 != 0 && n.ev == 8);
+};
+const _: () = {
+    static P: [u8; 0x20000] = { let mut p = [0; 0x20000]; let mut i = 0; while i < 16 { p[i * 0x2000] = i as u8; i += 1; } p };
+    let mut n = Nes::new(&P, &[], 4, 0);
+    assert!(n.rd(0xE000) == 15 && n.rd(0xC000) == 14);
+    n.wr(0x8000, 6); n.wr(0x8001, 5);
+    assert!(n.rd(0x8000) == 5);
+    n.wr(0x8000, 0x46);
+    assert!(n.rd(0x8000) == 14 && n.rd(0xC000) == 5);
+    let mut n = Nes::new(&P, &[], 1, 0);
+    assert!(n.rd(0xC000) == 14);
+    let mut i = 0;
+    while i < 5 { n.cyc += 4; n.wr(0xE000, 3 >> i); i += 1; }
+    assert!(n.rd(0x8000) == 6 && n.rd(0xC000) == 14);
+};

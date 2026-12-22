@@ -1,0 +1,262 @@
+use crate::{Band, Nes, BANDS, M, W};
+
+pub(crate) const NO_HIT: u64 = u64::MAX / 2;
+
+const FRAME_DOTS: u64 = 341 * 262;
+
+/// Dot of each PPU event: 240 visible lines, vblank, flag clear, pre-render line.
+// shortcut: whole lines are drawn at dot 257, so register writes in mid-line apply to the whole line.
+pub(crate) const fn ev_dot(ev: u16) -> u64 {
+    match ev { 240 => 241 * 341 + 1, 241 => 261 * 341 + 1, 242 => 261 * 341 + 257, l => l as u64 * 341 + 257 }
+}
+
+/// Shortest signed distance between two scroll positions on the 512-pixel ring.
+const fn ring(to: i32, from: i32) -> i32 { ((to - from + 256) & 511) - 256 }
+
+impl Nes {
+    pub(crate) const fn sync(&mut self) {
+        while self.cyc >= self.next {
+            let on = self.mask & 0x18 != 0;
+            match self.ev {
+                240 => {
+                    if self.cur_n > 0 { self.old = self.cur; self.old_n = self.cur_n; self.cur_n = 0; }
+                    self.frame += 1;
+                    self.status |= 0x80;
+                    if self.ctrl & 0x80 != 0 { self.nmi = true; }
+                }
+                241 => self.status = 0,
+                242 => if on { self.va = self.ta; self.line_fx = self.fx; self.mapper_line(); },
+                y => {
+                    self.line(y as usize);
+                    if self.hit_x != NO_HIT { self.status |= 0x40; }
+                    if on { self.next_line(); self.mapper_line(); }
+                }
+            }
+            self.ev += 1;
+            if self.ev == 243 { self.ev = 0; self.frame_start += FRAME_DOTS; }
+            self.next = (self.frame_start + ev_dot(self.ev)).div_ceil(3);
+        }
+    }
+
+    const fn next_line(&mut self) {
+        if self.va & 0x7000 != 0x7000 { self.va += 0x1000; }
+        else {
+            self.va &= 0x0FFF;
+            match self.va >> 5 & 31 {
+                29 => self.va = (self.va & !0x3E0) ^ 0x800,
+                31 => self.va &= !0x3E0,
+                _ => self.va += 0x20,
+            }
+        }
+        self.va = self.va & !0x41F | self.ta & 0x41F;
+        self.line_fx = self.fx;
+    }
+
+    /// Moves the world far away so that old tags stop matching (they could again after 64 scenes).
+    const fn new_scene(&mut self) {
+        self.epoch = (self.epoch + 8192) & 0x7FFFF;
+        self.rows = [(self.epoch >> 3, false); 32];
+    }
+
+    /// Finds the band of line `y`, following each band's camera from the previous frame.
+    const fn band(&mut self, y: i32, sx: i32) -> Option<Band> {
+        if self.cur_n > 0 && self.cur[self.cur_n - 1].sx == sx { return Some(self.cur[self.cur_n - 1]); }
+        if self.cur_n == BANDS { return None; }
+        // Same band = small move, then closest on screen (a status bar at 0 must not capture the playfield).
+        let (mut best, mut gap, mut i) = (BANDS, i32::MAX, 0);
+        while i < self.old_n {
+            let g = (self.old[i].start - y).abs();
+            if ring(sx, self.old[i].sx).abs() <= 16 && g < gap { best = i; gap = g; }
+            i += 1;
+        }
+        let b = if best < BANDS {
+            let o = self.old[best];
+            let d = ring(sx, o.sx);
+            Band { start: y, sx, world: o.world + d, scrolled: o.scrolled || d != 0, left: if d == 0 { o.left } else { d < 0 } }
+        } else {
+            if self.old_n > 0 { self.new_scene(); }
+            Band { start: y, sx, world: self.epoch + sx, scrolled: false, left: false }
+        };
+        self.cur[self.cur_n] = b;
+        self.cur_n += 1;
+        Some(b)
+    }
+
+    /// Sets the sprite-0 flag at its exact dot while a game polls it.
+    const fn poll_hit(&mut self) {
+        let line = self.frame_start + self.ev as u64 * 341;
+        let r = self.ev as i32 - 1 - self.oam[0] as i32;
+        if self.ev < 240 && self.status & 0x40 == 0 && self.mask & 0x18 == 0x18 && r >= 0 && r < 16 && self.cyc * 3 >= line {
+            self.line(self.ev as usize);
+            if self.cyc * 3 >= line + self.hit_x + 2 { self.status |= 0x40; }
+        }
+    }
+
+    const fn pal_index(a: u16) -> usize { (if a & 0x13 == 0x10 { a & 0x0F } else { a & 0x1F }) as usize }
+
+    const fn chr_rd(&self, a: u16) -> u8 {
+        let o = self.chr_map[(a >> 10 & 7) as usize] + (a & 0x3FF) as usize;
+        if self.chr.is_empty() { self.chr_ram[o] } else { self.chr[o] }
+    }
+    const fn nt_index(&self, a: u16) -> usize { self.nt[(a >> 10 & 3) as usize] as usize * 0x400 + (a & 0x3FF) as usize }
+
+    const fn mem_wr(&mut self, a: u16, v: u8) {
+        if a < 0x2000 {
+            if self.chr.is_empty() { self.chr_ram[self.chr_map[(a >> 10) as usize] + (a & 0x3FF) as usize] = v; }
+        } else if a < 0x3F00 {
+            let i = self.nt_index(a);
+            self.vram[i] = v;
+            // Off-screen tiles are assumed to be drawn for the side the camera is heading to.
+            let (cam, left) = self.rows[(a >> 5 & 31) as usize];
+            let rel = ((a >> 5 & 32 | a & 31) as i32 - cam) & 63;
+            self.tags[i] = (cam + if left && rel > 32 { rel - 64 } else { rel }) as i16;
+        } else { self.pal[Self::pal_index(a)] = v & 0x3F; }
+    }
+
+    const fn bump(&mut self) { self.va = self.va.wrapping_add(if self.ctrl & 4 != 0 { 32 } else { 1 }) & 0x7FFF; }
+
+    pub(crate) const fn ppu_rd(&mut self, r: u16) -> u8 {
+        self.sync();
+        match r {
+            2 => { self.poll_hit(); let s = self.status; self.status &= 0x7F; self.latch = false; s }
+            4 => self.oam[self.oam_addr as usize],
+            7 => {
+                let a = self.va & 0x3FFF;
+                let old = self.buf;
+                self.buf = if a < 0x2000 { self.chr_rd(a) } else { self.vram[self.nt_index(a)] };
+                self.bump();
+                if a >= 0x3F00 { self.pal[Self::pal_index(a)] } else { old }
+            }
+            _ => 0,
+        }
+    }
+
+    pub(crate) const fn ppu_wr(&mut self, r: u16, v: u8) {
+        self.sync();
+        let w = v as u16;
+        match r {
+            0 => {
+                if v & !self.ctrl & self.status & 0x80 != 0 { self.nmi = true; }
+                self.ctrl = v;
+                self.ta = self.ta & !0xC00 | (w & 3) << 10;
+            }
+            1 => self.mask = v,
+            3 => self.oam_addr = v,
+            4 => { self.oam[self.oam_addr as usize] = v; self.oam_addr = self.oam_addr.wrapping_add(1); }
+            5 => {
+                if self.latch { self.ta = self.ta & 0x0C1F | (w & 7) << 12 | (w & 0xF8) << 2; }
+                else { self.ta = self.ta & !31 | w >> 3; self.fx = v & 7; }
+                self.latch = !self.latch;
+            }
+            6 => {
+                if self.latch { self.ta = self.ta & 0xFF00 | w; self.va = self.ta; self.line_fx = self.fx; }
+                else { self.ta = self.ta & 0xFF | (w & 0x3F) << 8; }
+                self.latch = !self.latch;
+            }
+            7 => { let a = self.va & 0x3FFF; self.mem_wr(a, v); self.bump(); }
+            _ => {}
+        }
+    }
+
+    const fn line(&mut self, y: usize) {
+        self.hit_x = NO_HIT;
+        let mut bg = [0u8; W];
+        let mut sp = [0u8; W];
+        // Picture off = a new scene is being loaded: what gets drawn from now on belongs to it.
+        if y == 32 && self.cur_n == 0 && self.old_n > 0 { self.old_n = 0; self.new_scene(); }
+        if self.mask & 0x18 != 0 {
+            let sx = ((self.va >> 5 & 32 | self.va & 31) << 3) as i32 + self.line_fx as i32;
+            let band = self.band(y as i32, sx);
+            // A band that never scrolled (status bar, menu) keeps plain margins.
+            let wide = matches!(band, Some(Band { scrolled: true, .. })) && self.nt[0] != self.nt[1];
+            if self.mask & 8 != 0 {
+                let cam = if let Some(b) = band {
+                    if self.va >> 12 == 0 || y == 0 { self.rows[(self.va >> 5 & 31) as usize] = (b.world >> 3, b.left); }
+                    b.world
+                } else { sx };
+                self.background(&mut bg, cam, y, band.is_some(), wide);
+            }
+            if self.mask & 16 != 0 { self.sprites(&bg, &mut sp, y as i32, wide); }
+        }
+        let mut i = 0;
+        while i < W {
+            let s = sp[i];
+            let p = if s & 3 != 0 && (bg[i] == 0 || s & 0x20 == 0) { s & 0x1F } else { bg[i] };
+            self.fb[y * W + i] = self.pal[p as usize];
+            i += 1;
+        }
+    }
+
+    const fn background(&mut self, bg: &mut [u8; W], cam: i32, y: usize, near: bool, wide: bool) {
+        let m = M as i32;
+        let (x0, x1) = if wide { (-m, 256 + m) } else { (0, 256) };
+        let (row, fy) = (self.va >> 5 & 31, self.va >> 12 & 7);
+        let table = (self.ctrl as u16 & 0x10) << 8;
+        let mut wc = (cam + x0) >> 3;
+        loop {
+            let x = wc * 8 - cam;
+            if x >= x1 { break; }
+            let col = (wc & 63) as u16;
+            let base = 0x2000 | self.va & 0x800 | (col & 32) << 5;
+            let ti = self.nt_index(base | row << 5 | col & 31);
+            let visible = x > -8 && x < 256;
+            if visible && near && (fy == 0 || y == 0) { self.tags[ti] = wc as i16; }
+            if visible || self.tags[ti] == wc as i16 {
+                let t = table | (self.vram[ti] as u16) << 4 | fy;
+                let (lo, hi) = (self.chr_rd(t), self.chr_rd(t + 8));
+                if lo | hi != 0 {
+                    let at = self.vram[self.nt_index(base | 0x3C0 | row >> 2 << 3 | (col & 31) >> 2)];
+                    let hue = (at >> ((row & 2) << 1 | col & 2) & 3) << 2;
+                    let mut b = 0;
+                    while b < 8 {
+                        let px = x + b;
+                        let c = lo >> (7 - b) & 1 | (hi >> (7 - b) & 1) << 1;
+                        if c != 0 && px >= x0 && px < x1 { bg[(px + m) as usize] = hue | c; }
+                        b += 1;
+                    }
+                }
+            }
+            wc += 1;
+        }
+        if self.mask & 2 == 0 && !wide {
+            let mut i = 0;
+            while i < 8 { bg[M + i] = 0; i += 1; }
+        }
+    }
+
+    const fn sprites(&mut self, bg: &[u8; W], sp: &mut [u8; W], y: i32, wide: bool) {
+        let tall = self.ctrl & 0x20 != 0;
+        let h = if tall { 16 } else { 8 };
+        let (mut i, mut count, mut first, mut same) = (0, 0, 0, true);
+        while i < 64 {
+            let o = i * 4;
+            let mut r = y - 1 - self.oam[o] as i32;
+            if r >= 0 && r < h {
+                // The 8-per-line limit (flicker) is lifted, unless 8 stacked copies are there to mask others.
+                if count == 0 { first = o; }
+                if count < 8 { same = same && self.oam[o + 1] == self.oam[first + 1] && self.oam[o + 3] == self.oam[first + 3]; }
+                else { self.status |= 0x20; if same { return; } }
+                count += 1;
+                let (tile, at, x) = (self.oam[o + 1] as u16, self.oam[o + 2], self.oam[o + 3] as i32);
+                if at & 0x80 != 0 { r = h - 1 - r; }
+                let t = if tall { (tile & 1) << 12 | (tile & 0xFE | (r >> 3) as u16) << 4 }
+                    else { (self.ctrl as u16 & 8) << 9 | tile << 4 } | (r & 7) as u16;
+                let (lo, hi) = (self.chr_rd(t), self.chr_rd(t + 8));
+                let mut b = 0;
+                while b < 8 {
+                    let s = if at & 0x40 != 0 { b } else { 7 - b };
+                    let c = lo >> s & 1 | (hi >> s & 1) << 1;
+                    let px = x + b;
+                    if c != 0 && (px < 256 || wide) && (px >= 8 || self.mask & 4 != 0 || wide) {
+                        let k = px as usize + M;
+                        if i == 0 && bg[k] != 0 && px < 255 && (px as u64) < self.hit_x { self.hit_x = px as u64; }
+                        // Opaque pixels of the lowest OAM entry win, even behind the background.
+                        if sp[k] == 0 { sp[k] = 0x10 | (at & 3) << 2 | c | at & 0x20; }
+                    }
+                    b += 1;
+                }
+            }
+            i += 1;
+        }
+    }
+}

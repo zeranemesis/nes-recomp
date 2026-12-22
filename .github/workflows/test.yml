@@ -1,0 +1,34 @@
+name: test
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: ROM de test publiques et homebrew libre
+        run: |
+          git clone --depth 1 https://github.com/christopherpow/nes-test-roms ../roms
+          curl -fsSL --create-dirs -o ../homebrew/nova.nes https://github.com/NovaSquirrel/NovaTheSquirrel/releases/download/v1.0.6a/nova.nes
+          cp ../roms/other/nestest.nes ../homebrew/
+      - name: Tests
+        run: |
+          rustc -V
+          NES_TEST_ROMS="$(cygpath -m "$PWD/../roms")" cargo test --release --no-fail-fast -- --include-ignored --nocapture
+      - name: Recompilation et vitesse
+        if: always()
+        run: |
+          mkdir -p shots
+          cargo run --release -- games ../homebrew/*.nes
+          for g in nova nestest; do
+            wc -c "games/nes-$g/src/main.rs"
+            time cargo build --release --manifest-path "games/nes-$g/Cargo.toml"
+            exe="games/nes-$g/target/release/nes-$g.exe"; ls -l "$exe"
+            for f in 300 900 1500 3600; do echo "== $g $f"; "$exe" --bench $f "shots/$g-$f.bmp"; done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: shots }

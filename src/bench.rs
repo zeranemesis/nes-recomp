@@ -1,0 +1,32 @@
+//! Windowless run: speed with and without the recompiled blocks, and a screenshot.
+use crate::{load, Entry, COLORS, H, W};
+use std::time::Instant;
+
+/// Taps Start for a while, then runs right and jumps now and then.
+fn demo_pad(f: u32) -> u8 {
+    if f < 400 { if f % 60 < 5 { 8 } else { 0 } } else { 128 | if f % 50 < 20 { 1 } else { 0 } }
+}
+
+pub fn run(rom: &'static [u8], blocks: &[Entry], frames: u32, image: Option<&str>) {
+    let mut hashes = [0u64; 2];
+    for (k, (name, blocks)) in [("recompile", blocks), ("interprete", &[][..])].into_iter().enumerate() {
+        let (mut n, table) = load(rom, blocks).expect("ROM");
+        let mut miss = vec![0u16; table.len()];
+        let t = Instant::now();
+        for f in 0..frames { n.pad[0] = demo_pad(f); n.run_frame(&table, &mut miss); }
+        let fps = frames as f64 / t.elapsed().as_secs_f64();
+        hashes[k] = n.fb.iter().fold(0xcbf29ce484222325, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+        println!("{name}: {fps:.0} images/s, {} entrees sans bloc, image {:016x}", miss.iter().filter(|m| **m != 0).count(), hashes[k]);
+        if let (0, Some(p)) = (k, image) { std::fs::write(p, bmp(&n.fb)).expect("image"); }
+    }
+    println!("images identiques: {}", hashes[0] == hashes[1]);
+}
+
+fn bmp(fb: &[u8]) -> Vec<u8> {
+    let start = 54 + 256u32;
+    let mut o = b"BM".to_vec();
+    for v in [start + fb.len() as u32, 0, start, 40, W as u32, H as u32, 1 | 8 << 16, 0, fb.len() as u32, 0, 0, 64, 0] { o.extend(v.to_le_bytes()); }
+    for c in COLORS { o.extend(c.to_le_bytes()); }
+    for row in fb.chunks(W).rev() { o.extend(row); }
+    o
+}
