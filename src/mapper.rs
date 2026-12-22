@@ -31,6 +31,7 @@ impl Nes {
     // shortcut: bus conflicts are not emulated, add them if a mapper 2/3 game misbehaves.
     pub(crate) const fn mapper_wr(&mut self, a: u16, v: u8) {
         self.sync();
+        if self.apu_watch() { self.apu_run(); }
         let b = v as usize;
         match self.mapper {
             1 => {
@@ -57,7 +58,7 @@ impl Nes {
                 0xA000 => if !self.four { self.nt = if v & 1 != 0 { HORIZONTAL } else { VERTICAL } },
                 0xC000 => self.irq_latch = v,
                 0xC001 => self.irq_reload = true,
-                0xE000 => { self.irq_en = false; self.irq = false; }
+                0xE000 => { self.irq_en = false; self.irq &= !1; }
                 0xE001 => self.irq_en = true,
                 _ => {}
             },
@@ -107,11 +108,21 @@ impl Nes {
         while i < 4 { self.chr((4 - flip) + i, 1, r[2 + i] as usize); i += 1; }
     }
 
-    /// MMC3 scanline counter.
+    /// A drawn line raises PPU address line 12 once, unless every tile comes from the same table.
     pub(crate) const fn mapper_line(&mut self) {
+        if self.ctrl & 0x20 != 0 || (self.ctrl >> 4 ^ self.ctrl >> 3) & 1 != 0 { self.mmc3_clock(); }
+        self.a12 = false;
+    }
+    /// Games may also toggle that line by hand through $2006 and $2007.
+    pub(crate) const fn mapper_a12(&mut self) {
+        let high = self.va & 0x1000 != 0;
+        if high && !self.a12 { self.mmc3_clock(); }
+        self.a12 = high;
+    }
+    const fn mmc3_clock(&mut self) {
         if self.mapper != 4 { return; }
         if self.irq_cnt == 0 || self.irq_reload { self.irq_cnt = self.irq_latch; self.irq_reload = false; }
         else { self.irq_cnt -= 1; }
-        if self.irq_cnt == 0 && self.irq_en { self.irq = true; }
+        if self.irq_cnt == 0 && self.irq_en { self.irq |= 1; }
     }
 }

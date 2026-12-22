@@ -226,3 +226,29 @@ const _: () = {
     while i < 5 { n.cyc += 4; n.wr(0xE000, 3 >> i); i += 1; }
     assert!(n.rd(0x8000) == 6 && n.rd(0xC000) == 14);
 };
+
+// Sound: a 440 Hz pulse crosses zero about 880 times a second, and a stopped one is silent.
+const _: () = {
+    let mut n = scene(1);
+    n.wr(0x4017, 0x40);
+    n.wr(0x4015, 1);
+    n.wr(0x4000, 0xBF);
+    n.wr(0x4002, 0xFD);
+    n.wr(0x4003, 0);
+    let (mut f, mut total, mut turns, mut up) = (0, 0, 0, false);
+    while f < 6 {
+        frame(&mut n);
+        n.mix();
+        let mut i = 0;
+        while i < n.pcm_len {
+            if (n.pcm[i] > 0) != up { up = !up; if f > 0 { turns += 1; } }
+            i += 1;
+        }
+        if f > 0 { total += n.pcm_len; }
+        f += 1;
+    }
+    assert!(total > 3985 && total < 4000);  // 5 frames at 48 kHz
+    assert!(turns > 70 && turns < 76);      // 5 frames of 880 half periods per second
+    n.wr(0x4015, 0);
+    assert!(n.apu_status() & 1 == 0);
+};

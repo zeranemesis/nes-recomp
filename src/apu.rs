@@ -1,0 +1,316 @@
+//! Sound. Channels are advanced lazily, from one output change to the next, so silence costs nothing.
+//! Mixing is the linear approximation documented by NESdev.
+use crate::Nes;
+
+pub const SAMPLE_RATE: u32 = 48000;
+/// Samples per CPU cycle, 24-bit fixed point.
+const STEP: u64 = ((SAMPLE_RATE as u64) << 24) / 1_789_773;
+const LEN: [u8; 32] = [10,254,20,2,40,4,80,6,160,8,60,10,14,12,26,14,12,16,24,18,48,20,96,22,192,24,72,26,16,28,32,30];
+const NOISE: [u16; 16] = [4,8,16,32,64,96,128,160,202,254,380,508,762,1016,2034,4068];
+const DMC: [u16; 16] = [428,380,340,320,286,254,226,214,190,160,142,128,106,84,72,54];
+const DUTY: [u8; 4] = [0x40, 0x60, 0x78, 0x9F];
+const GAIN: [i32; 5] = [195, 195, 221, 128, 87];
+const FRAME_IRQ: u8 = 2;
+const DMC_IRQ: u8 = 4;
+
+#[derive(Clone, Copy)]
+struct Chan {
+    /// Clock of the next timer tick.
+    at: u64,
+    period: u16, step: u8, len: u8, halt: bool, on: bool,
+    vol: u8, start: bool, div: u8, decay: u8,
+    sweep: u8, sweep_div: u8, sweep_reload: bool,
+    out: i32,
+}
+
+pub(crate) struct Apu {
+    ch: [Chan; 4],
+    now: u64, seq_base: u64, seq: usize, five: bool, inhibit: bool,
+    linear: u8, linear_set: u8, linear_reload: bool,
+    lfsr: u16, noise_short: bool,
+    dmc_at: u64, dmc_ctrl: u8, dmc_addr: u8, dmc_len: u8, dmc_ptr: u16, dmc_left: u16,
+    dmc_buf: Option<u8>, dmc_bits: u8, dmc_shift: u8, dmc_quiet: bool, dmc_level: u8, dmc_out: i32,
+    delta: [i32; 1024], first: u64, acc: i32, low: i32,
+}
+
+impl Apu {
+    pub const fn new() -> Apu {
+        const C: Chan = Chan { at: 0, period: 0, step: 0, len: 0, halt: false, on: false, vol: 0, start: false, div: 0, decay: 0, sweep: 0, sweep_div: 0, sweep_reload: false, out: 0 };
+        Apu {
+            ch: [C; 4], now: 0, seq_base: 0, seq: 0, five: false, inhibit: false,
+            linear: 0, linear_set: 0, linear_reload: false, lfsr: 1, noise_short: false,
+            dmc_at: 0, dmc_ctrl: 0, dmc_addr: 0, dmc_len: 0, dmc_ptr: 0xC000, dmc_left: 0,
+            dmc_buf: None, dmc_bits: 8, dmc_shift: 0, dmc_quiet: true, dmc_level: 0, dmc_out: 0,
+            delta: [0; 1024], first: 0, acc: 0, low: 0,
+        }
+    }
+
+    const fn seq_time(&self) -> u64 {
+        self.seq_base + match self.seq { 0 => 7457, 1 => 14913, 2 => 22371, _ => if self.five { 37281 } else { 29829 } }
+    }
+
+    /// Adds an output change at clock `t`, spread over two samples.
+    const fn emit(&mut self, gain: i32, change: i32, t: u64) {
+        let p = t * STEP;
+        let i = ((p >> 24) - self.first) as usize;
+        if change != 0 && i < 1023 {
+            let f = (p >> 16 & 255) as i32;
+            self.delta[i] += change * gain * (256 - f);
+            self.delta[i + 1] += change * gain * f;
+        }
+    }
+    const fn level(&mut self, c: usize, v: i32, t: u64) {
+        let old = self.ch[c].out;
+        if v != old { self.ch[c].out = v; self.emit(GAIN[c], v - old, t); }
+    }
+
+    const fn volume(&self, c: usize) -> i32 {
+        let h = &self.ch[c];
+        (if h.vol & 0x10 != 0 { h.vol & 15 } else { h.decay }) as i32
+    }
+    const fn sweep_target(&self, c: usize) -> i32 {
+        let h = &self.ch[c];
+        let d = (h.period >> (h.sweep & 7)) as i32;
+        // The first pulse subtracts one more (ones' complement).
+        h.period as i32 + if h.sweep & 8 != 0 { -d - (c == 0) as i32 } else { d }
+    }
+
+    const fn pulse(&mut self, c: usize, end: u64) {
+        let h = self.ch[c];
+        if h.len == 0 || h.period < 8 || self.sweep_target(c) > 0x7FF || self.volume(c) == 0 {
+            self.level(c, 0, self.now);
+            if h.at < end { self.ch[c].at = end; }
+            return;
+        }
+        let (vol, duty) = (self.volume(c), DUTY[(h.vol >> 6) as usize]);
+        let (mut at, mut step) = (h.at, h.step);
+        self.level(c, vol * (duty >> (7 - step) & 1) as i32, self.now);
+        while at < end {
+            step = (step + 1) & 7;
+            self.level(c, vol * (duty >> (7 - step) & 1) as i32, at);
+            at += 2 * (h.period as u64 + 1);
+        }
+        self.ch[c].at = at;
+        self.ch[c].step = step;
+    }
+
+    const fn triangle(&mut self, end: u64) {
+        let h = self.ch[2];
+        // Ultrasonic periods are used as a mute.
+        if h.len == 0 || self.linear == 0 || h.period < 2 { if h.at < end { self.ch[2].at = end; } return; }
+        let (mut at, mut step) = (h.at, h.step);
+        while at < end {
+            step = (step + 1) & 31;
+            self.level(2, (if step < 16 { 15 - step } else { step - 16 }) as i32, at);
+            at += h.period as u64 + 1;
+        }
+        self.ch[2].at = at;
+        self.ch[2].step = step;
+    }
+
+    const fn noise(&mut self, end: u64) {
+        let h = self.ch[3];
+        let vol = if h.len == 0 { 0 } else { self.volume(3) };
+        if vol == 0 { self.level(3, 0, self.now); if h.at < end { self.ch[3].at = end; } return; }
+        let mut at = h.at;
+        self.level(3, if self.lfsr & 1 == 0 { vol } else { 0 }, self.now);
+        while at < end {
+            let tap = if self.noise_short { 6 } else { 1 };
+            self.lfsr = self.lfsr >> 1 | ((self.lfsr ^ self.lfsr >> tap) & 1) << 14;
+            self.level(3, if self.lfsr & 1 == 0 { vol } else { 0 }, at);
+            at += NOISE[(h.period & 15) as usize] as u64;
+        }
+        self.ch[3].at = at;
+    }
+
+    const fn clock_sequencer(&mut self) {
+        let half = self.seq & 1 != 0;
+        self.clock_units(half);
+        self.seq += 1;
+        if self.seq == 4 { self.seq = 0; self.seq_base += if self.five { 37282 } else { 29830 }; }
+    }
+
+    /// Envelopes and linear counter; with `half`, lengths and sweeps too.
+    const fn clock_units(&mut self, half: bool) {
+        let mut c = 0;
+        while c < 4 {
+            let target = if c < 2 { self.sweep_target(c) } else { 0 };
+            let h = &mut self.ch[c];
+            if h.start { h.start = false; h.decay = 15; h.div = h.vol & 15; }
+            else if h.div > 0 { h.div -= 1; }
+            else {
+                h.div = h.vol & 15;
+                if h.decay > 0 { h.decay -= 1; } else if h.halt { h.decay = 15; }
+            }
+            if half {
+                if h.len > 0 && !h.halt { h.len -= 1; }
+                if c < 2 {
+                    if h.sweep_div == 0 && h.sweep & 0x80 != 0 && h.sweep & 7 != 0 && h.period >= 8 && target <= 0x7FF && target >= 0 { h.period = target as u16; }
+                    if h.sweep_div == 0 || h.sweep_reload { h.sweep_div = h.sweep >> 4 & 7; h.sweep_reload = false; }
+                    else { h.sweep_div -= 1; }
+                }
+            }
+            c += 1;
+        }
+        if self.linear_reload { self.linear = self.linear_set & 0x7F; } else if self.linear > 0 { self.linear -= 1; }
+        if self.linear_set & 0x80 == 0 { self.linear_reload = false; }
+    }
+
+    /// Turns the finished samples of a frame into PCM, through a 30 Hz high-pass.
+    const fn mix(&mut self, pcm: &mut [i16; 1024]) -> usize {
+        let total = (self.now * STEP >> 24) - self.first;
+        let n = if total > 1022 { 1022 } else { total as usize };
+        let mut i = 0;
+        while i < n {
+            self.acc += self.delta[i];
+            self.delta[i] = 0;
+            let v = self.acc - self.low;
+            self.low += v >> 8;
+            let s = v >> 8;
+            pcm[i] = if s > 32767 { 32767 } else if s < -32768 { -32768 } else { s as i16 };
+            i += 1;
+        }
+        self.delta[0] = self.delta[n];
+        self.delta[1] = self.delta[n + 1];
+        if n > 1 { self.delta[n] = 0; self.delta[n + 1] = 0; }
+        self.first += total;
+        n
+    }
+}
+
+impl Nes {
+    /// True while an audio interrupt may fire: the clock must then be followed closely.
+    pub(crate) const fn apu_watch(&self) -> bool {
+        !self.apu.five && !self.apu.inhibit || self.apu.dmc_ctrl & 0x80 != 0 && self.apu.dmc_left > 0
+    }
+
+    pub(crate) const fn apu_run(&mut self) {
+        let to = self.cyc;
+        while self.apu.now < to {
+            let seq = self.apu.seq_time();
+            let end = if seq < to { seq } else { to };
+            self.apu.pulse(0, end);
+            self.apu.pulse(1, end);
+            self.apu.triangle(end);
+            self.apu.noise(end);
+            self.dmc(end);
+            self.apu.now = end;
+            if end == seq {
+                if self.apu.seq == 3 && !self.apu.five && !self.apu.inhibit { self.irq |= FRAME_IRQ; }
+                self.apu.clock_sequencer();
+            }
+        }
+    }
+
+    // shortcut: DMC fetches do not steal CPU cycles, add it if a game's raster effects drift with samples.
+    const fn dmc_fetch(&mut self) {
+        if self.apu.dmc_buf.is_some() || self.apu.dmc_left == 0 { return; }
+        self.apu.dmc_buf = Some(self.rd(self.apu.dmc_ptr));
+        self.apu.dmc_ptr = self.apu.dmc_ptr.wrapping_add(1) | 0x8000;
+        self.apu.dmc_left -= 1;
+        if self.apu.dmc_left == 0 {
+            if self.apu.dmc_ctrl & 0x40 != 0 { self.dmc_start(); }
+            else if self.apu.dmc_ctrl & 0x80 != 0 { self.irq |= DMC_IRQ; }
+        }
+    }
+    const fn dmc_start(&mut self) {
+        self.apu.dmc_ptr = 0xC000 | (self.apu.dmc_addr as u16) << 6;
+        self.apu.dmc_left = (self.apu.dmc_len as u16) << 4 | 1;
+    }
+    const fn dmc_level(&mut self, v: u8, t: u64) {
+        self.apu.dmc_level = v;
+        let old = self.apu.dmc_out;
+        self.apu.dmc_out = v as i32;
+        self.apu.emit(GAIN[4], v as i32 - old, t);
+    }
+    const fn dmc(&mut self, end: u64) {
+        let rate = DMC[(self.apu.dmc_ctrl & 15) as usize] as u64;
+        while self.apu.dmc_at < end {
+            if self.apu.dmc_quiet && self.apu.dmc_buf.is_none() && self.apu.dmc_left == 0 {
+                // Idle: skip whole bits at once, keeping the phase.
+                let k = (end - self.apu.dmc_at).div_ceil(rate);
+                self.apu.dmc_at += k * rate;
+                self.apu.dmc_bits = ((self.apu.dmc_bits as u64 + 7 + 7 * (k & 7)) & 7) as u8 + 1;
+                return;
+            }
+            if !self.apu.dmc_quiet {
+                let l = self.apu.dmc_level;
+                let v = if self.apu.dmc_shift & 1 != 0 { if l <= 125 { l + 2 } else { l } } else if l >= 2 { l - 2 } else { l };
+                self.dmc_level(v, self.apu.dmc_at);
+            }
+            self.apu.dmc_shift >>= 1;
+            self.apu.dmc_bits -= 1;
+            if self.apu.dmc_bits == 0 {
+                self.apu.dmc_bits = 8;
+                match self.apu.dmc_buf {
+                    Some(b) => { self.apu.dmc_shift = b; self.apu.dmc_quiet = false; self.apu.dmc_buf = None; self.dmc_fetch(); }
+                    None => self.apu.dmc_quiet = true,
+                }
+            }
+            self.apu.dmc_at += rate;
+        }
+    }
+
+    pub(crate) const fn apu_status(&mut self) -> u8 {
+        self.apu_run();
+        let mut s = (self.irq & FRAME_IRQ) << 5 | (self.irq & DMC_IRQ) << 5 | ((self.apu.dmc_left > 0) as u8) << 4;
+        let mut c = 0;
+        while c < 4 { s |= ((self.apu.ch[c].len > 0) as u8) << c; c += 1; }
+        self.irq &= !FRAME_IRQ;
+        s
+    }
+
+    pub(crate) const fn apu_wr(&mut self, a: u16, v: u8) {
+        self.apu_run();
+        let c = (a >> 2 & 3) as usize;
+        match a {
+            0x4000..=0x400F => {
+                let h = &mut self.apu.ch[c];
+                match (a & 3, c) {
+                    (0, 2) => { h.halt = v & 0x80 != 0; self.apu.linear_set = v; }
+                    (0, _) => { h.vol = v; h.halt = v & 0x20 != 0; }
+                    (1, 0 | 1) => { h.sweep = v; h.sweep_reload = true; }
+                    (1, _) => {}
+                    (2, 3) => { h.period = v as u16 & 15; self.apu.noise_short = v & 0x80 != 0; }
+                    (2, _) => h.period = h.period & 0x700 | v as u16,
+                    _ => {
+                        if c < 3 { h.period = h.period & 0xFF | (v as u16 & 7) << 8; }
+                        if c < 2 { h.step = 0; }
+                        if h.on { h.len = LEN[(v >> 3) as usize]; }
+                        h.start = true;
+                        if c == 2 { self.apu.linear_reload = true; }
+                    }
+                }
+            }
+            0x4010 => { self.apu.dmc_ctrl = v; if v & 0x80 == 0 { self.irq &= !DMC_IRQ; } }
+            0x4011 => self.dmc_level(v & 0x7F, self.cyc),
+            0x4012 => self.apu.dmc_addr = v,
+            0x4013 => self.apu.dmc_len = v,
+            0x4015 => {
+                let mut c = 0;
+                while c < 4 {
+                    self.apu.ch[c].on = v >> c & 1 != 0;
+                    if !self.apu.ch[c].on { self.apu.ch[c].len = 0; }
+                    c += 1;
+                }
+                self.irq &= !DMC_IRQ;
+                if v & 0x10 == 0 { self.apu.dmc_left = 0; }
+                else if self.apu.dmc_left == 0 { self.dmc_start(); self.dmc_fetch(); }
+            }
+            0x4017 => {
+                self.apu.five = v & 0x80 != 0;
+                self.apu.inhibit = v & 0x40 != 0;
+                if self.apu.inhibit { self.irq &= !FRAME_IRQ; }
+                self.apu.seq = 0;
+                self.apu.seq_base = self.cyc + 3 + (self.cyc & 1);
+                if self.apu.five { self.apu.clock_units(true); }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) const fn mix(&mut self) {
+        self.apu_run();
+        self.pcm_len = self.apu.mix(&mut self.pcm);
+    }
+}

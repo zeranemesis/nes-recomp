@@ -32,6 +32,7 @@ const fn ring(to: i32, from: i32) -> i32 { ((to - from + 256) & 511) - 256 }
 impl Nes {
     pub(crate) const fn sync(&mut self) {
         while self.cyc >= self.next {
+            if self.apu_watch() { self.apu_run(); }
             let on = self.mask & 0x18 != 0;
             match self.ev {
                 240 => {
@@ -129,7 +130,7 @@ impl Nes {
         } else { self.pal[Self::pal_index(a)] = v & 0x3F; }
     }
 
-    const fn bump(&mut self) { self.va = self.va.wrapping_add(if self.ctrl & 4 != 0 { 32 } else { 1 }) & 0x7FFF; }
+    const fn bump(&mut self) { self.va = self.va.wrapping_add(if self.ctrl & 4 != 0 { 32 } else { 1 }) & 0x7FFF; self.mapper_a12(); }
 
     pub(crate) const fn ppu_rd(&mut self, r: u16) -> u8 {
         self.sync();
@@ -165,7 +166,7 @@ impl Nes {
                 self.latch = !self.latch;
             }
             6 => {
-                if self.latch { self.ta = self.ta & 0xFF00 | w; self.va = self.ta; self.line_fx = self.fx; }
+                if self.latch { self.ta = self.ta & 0xFF00 | w; self.va = self.ta; self.line_fx = self.fx; self.mapper_a12(); }
                 else { self.ta = self.ta & 0xFF | (w & 0x3F) << 8; }
                 self.latch = !self.latch;
             }

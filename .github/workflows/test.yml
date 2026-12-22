@@ -5,15 +5,24 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
-      - name: ROM de test publiques et homebrew libre
+      - name: ROM de test publiques et homebrews libres
         run: |
-          git clone --depth 1 https://github.com/christopherpow/nes-test-roms ../roms
-          curl -fsSL --create-dirs -o ../homebrew/nova.nes https://github.com/NovaSquirrel/NovaTheSquirrel/releases/download/v1.0.6a/nova.nes
-          cp ../roms/other/nestest.nes ../homebrew/
+          git clone -q --depth 1 https://github.com/christopherpow/nes-test-roms ../roms
+          mkdir ../homebrew && cp ../roms/other/nestest.nes ../homebrew/
+          get() { curl -fsSL -o "../homebrew/$1.nes" "https://github.com/$2"; }
+          get nova NovaSquirrel/NovaTheSquirrel/releases/download/v1.0.6a/nova.nes
+          get epicki bemxio/epicki-twoj-stary-nes/releases/download/v1.0.0/EpickiTwojStary.nes
+          get flappy filipemd/flappy-nes/releases/download/v0.1.0/flappy.nes
+          get roborun heaven-hm/roborun-nes/releases/download/1.1/RoboRun-NES_1.1.nes
+          get tennis mike42/8bit-table-tennis/releases/download/v1.0/table_tennis_v1.0.nes
+          get snake sebastiandine/openNES-Snake/releases/download/v1.0.9/openNES-Snake-1.0.9.nes
+          get mire pinobatch/240p-test-mini/releases/download/v0.23/240pee.nes
+          get fixers wendelscardua/file-fixers/releases/download/0.1.0/file-fixers.nes
+          get stallar wendelscardua/stallar/releases/download/0.1.0/stallar.nes
       - name: Tests
         run: |
           cargo check
@@ -24,35 +33,24 @@ jobs:
           mkdir -p shots
           cargo run --release -- games ../homebrew/*.nes
           cd games
-          for g in nova nestest; do
-            wc -c "nes-$g/src/main.rs"
-            time cargo build --release -p "nes-$g"
-            exe="target/release/nes-$g.exe"; ls -l "$exe"
-            for f in 300 3600; do echo "== $g $f"; "$exe" --bench $f "../shots/$g-$f.bmp"; done
+          time cargo build --release
+          for r in ../../homebrew/*.nes; do
+            g=$(basename "$r" .nes); exe="target/release/nes-$g.exe"
+            echo "== $g mapper $(( $(od -An -tu1 -j6 -N1 "$r") >> 4 )), $(stat -c %s "$exe") octets"
+            "$exe" --bench 900 "../shots/$g-900.bmp" >/dev/null
+            "$exe" --bench 3600 "../shots/$g-3600.bmp"
           done
-      - name: Compatibilite (DLL requises, 32 bits)
+      - name: Fenetre
+        if: always()
+        shell: powershell
+        run: foreach ($g in 'nova', 'roborun') { .github/window.ps1 (Resolve-Path "games/target/release/nes-$g.exe") "$PWD/shots/fenetre-$g" }
+      - name: 32 bits
         if: always()
         run: |
           cd games
-          echo "DLL: $(grep -aoiE '[a-z0-9_-]+\.dll' target/release/nes-nova.exe | tr A-Z a-z | sort -u | tr '\n' ' ')"
           rustup target add i686-pc-windows-msvc
           cargo build -q --release -p nes-nova --target i686-pc-windows-msvc
-          echo "32BITS $(stat -c %s target/i686-pc-windows-msvc/release/nes-nova.exe) octets"
           target/i686-pc-windows-msvc/release/nes-nova.exe --bench 3600
-      - name: Reglages du compilateur
-        if: always()
-        run: |
-          cd games
-          for c in "fat 3 1" "off 3 1" "fat 2 1"; do
-            set -- $c
-            export CARGO_PROFILE_RELEASE_LTO=$1 CARGO_PROFILE_RELEASE_OPT_LEVEL=$2 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$3 CARGO_TARGET_DIR="$PWD/t-$1-$2-$3"
-            a=$(date +%s%N); cargo build -q --release -p nes-nestest
-            b=$(date +%s%N); cargo build -q --release -p nes-nova; e=$(date +%s%N)
-            x="$CARGO_TARGET_DIR/release/nes-nova.exe"
-            v=$(for i in 1 2 3; do "$x" --bench 3600 | grep 'sans touche' | grep -oE '[0-9.]+'; done | sort -n | head -1)
-            r=$("$x" --bench 3600 | grep '^recompile' | cut -d, -f1)
-            echo "REGLAGE lto=$1 opt=$2 cgu=$3 : base+nestest $(( (b-a)/1000000 )) ms, nova seul $(( (e-b)/1000000 )) ms, $(stat -c %s "$x") octets, $v ms/image, $r"
-          done
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shots, path: shots }
@@ -60,5 +58,5 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: |
           git clone --depth 1 https://github.com/lukexor/tetanes ../tetanes
-          export TETANES_BENCH_ROMS="$(cygpath -m "$PWD/../homebrew")" TETANES_BENCH_FRAMES=3600 TETANES_BENCH_ITERS=3 TETANES_BENCH_NO_AUDIO=1 TETANES_BENCH_NO_OUTPUT=1
-          (cd ../tetanes && cargo bench -p tetanes-core --bench clock_frame 2>&1 | tail -25)
+          export TETANES_BENCH_ROMS="$(cygpath -m "$PWD/../homebrew")" TETANES_BENCH_FRAMES=3600 TETANES_BENCH_ITERS=3 TETANES_BENCH_NO_OUTPUT=1
+          (cd ../tetanes && cargo bench -p tetanes-core --bench clock_frame 2>&1 | tail -40)

@@ -57,7 +57,9 @@ fn accuracy_report() {
     for p in ["instr_misc/instr_misc.nes",
         "ppu_vbl_nmi/rom_singles/01-vbl_basics.nes", "ppu_vbl_nmi/rom_singles/04-nmi_control.nes",
         "mmc3_test_2/rom_singles/1-clocking.nes", "mmc3_test_2/rom_singles/2-details.nes", "mmc3_test_2/rom_singles/3-A12_clocking.nes",
-        "mmc3_test_2/rom_singles/4-scanline_timing.nes", "oam_read/oam_read.nes", "ppu_open_bus/ppu_open_bus.nes"] {
+        "mmc3_test_2/rom_singles/4-scanline_timing.nes", "apu_test/rom_singles/1-len_ctr.nes", "apu_test/rom_singles/2-len_table.nes", "apu_test/rom_singles/3-irq_flag.nes",
+        "apu_test/rom_singles/4-jitter.nes", "apu_test/rom_singles/5-len_timing.nes", "apu_test/rom_singles/6-irq_flag_timing.nes",
+        "apu_test/rom_singles/7-dmc_basics.nes", "apu_test/rom_singles/8-dmc_rates.nes", "mmc3_test_2/rom_singles/5-MMC3.nes", "oam_read/oam_read.nes", "ppu_open_bus/ppu_open_bus.nes"] {
         let r = std::panic::catch_unwind(|| verdict(p)).unwrap_or_else(|_| Err("erreur de chargement".into()));
         println!("RAPPORT {p}: {r:?}");
     }

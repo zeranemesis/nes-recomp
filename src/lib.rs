@@ -1,5 +1,6 @@
 //! NES runtime shared by every recompiled game.
 //! Everything but the block dispatcher is `const fn`, so `selftest` runs inside rustc.
+mod apu;
 mod bench;
 mod cpu;
 mod mapper;
@@ -10,6 +11,7 @@ mod selftest;
 #[cfg(windows)]
 mod win;
 
+pub use apu::SAMPLE_RATE;
 pub use cpu::{len, mode, official, REL};
 
 /// Framebuffer width: 16:9 at 240 lines is 426.7, rounded up to a 4-byte stride.
@@ -37,13 +39,17 @@ pub struct Nes {
     nr: u8, zr: u8, c: u8, v: u8, i: u8, d: u8,
     /// CPU clock, and the clock of the next PPU event.
     pub cyc: u64, next: u64,
-    nmi: bool, irq: bool,
+    /// Interrupt lines: 1 = MMC3, 2 = APU frame, 4 = DMC.
+    nmi: bool, irq: u8,
+    apu: apu::Apu,
+    /// Sound of the last frame.
+    pub pcm: [i16; 1024], pub pcm_len: usize,
     ram: [u8; 0x800], pub wram: [u8; 0x2000],
     prg: &'static [u8], chr: &'static [u8], chr_ram: [u8; 0x2000],
     prg_map: [usize; 4], chr_map: [usize; 8], nt: [u8; 4],
     mapper: u8, four: bool, pub battery: bool,
     mr: [u8; 8], msel: u8, mshift: u8, mlast: u64,
-    irq_latch: u8, irq_cnt: u8, irq_reload: bool, irq_en: bool,
+    irq_latch: u8, irq_cnt: u8, irq_reload: bool, irq_en: bool, a12: bool,
     vram: [u8; 0x1000], pal: [u8; 32], oam: [u8; 256],
     ctrl: u8, mask: u8, status: u8, oam_addr: u8, buf: u8,
     /// `line_fx` is the fine scroll in use: it follows `fx` whenever `va` reloads from `ta`.
@@ -109,12 +115,13 @@ impl Nes {
     pub const fn new(prg: &'static [u8], chr: &'static [u8], mapper: u8, flags: u8) -> Nes {
         let mut n = Nes {
             a: 0, x: 0, y: 0, sp: 0xFD, pc: 0, nr: 0, zr: 1, c: 0, v: 0, i: 1, d: 0,
-            cyc: 7, next: 0, nmi: false, irq: false,
+            cyc: 7, next: 0, nmi: false, irq: 0,
+            apu: apu::Apu::new(), pcm: [0; 1024], pcm_len: 0,
             ram: [0; 0x800], wram: [0; 0x2000], prg, chr, chr_ram: [0; 0x2000],
             prg_map: [0; 4], chr_map: [0; 8], nt: [0; 4],
             mapper, four: flags & 8 != 0, battery: flags & 2 != 0,
             mr: [0; 8], msel: 0, mshift: 0x10, mlast: 0,
-            irq_latch: 0, irq_cnt: 0, irq_reload: false, irq_en: false,
+            irq_latch: 0, irq_cnt: 0, irq_reload: false, irq_en: false, a12: false,
             vram: [0; 0x1000], pal: [0; 32], oam: [0; 256],
             ctrl: 0, mask: 0, status: 0, oam_addr: 0, buf: 0, va: 0, ta: 0, fx: 0, line_fx: 0, latch: false,
             ev: 0, frame_start: 0, frame: 0,
@@ -164,8 +171,8 @@ impl Nes {
 
     const fn rd16(&mut self, a: u16) -> u16 { self.rd(a) as u16 | (self.rd(a.wrapping_add(1)) as u16) << 8 }
 
-    // shortcut: no APU (silent, no frame/DMC IRQ), add one when sound is wanted.
     const fn io_rd(&mut self, a: u16) -> u8 {
+        if a == 0x4015 { return self.apu_status(); }
         if a != 0x4016 && a != 0x4017 { return 0; }
         let p = (a & 1) as usize;
         if self.strobe { self.shift[p] = self.pad[p]; }
@@ -186,12 +193,12 @@ impl Nes {
         } else if a == 0x4016 {
             if self.strobe || v & 1 != 0 { self.shift = self.pad; }
             self.strobe = v & 1 != 0;
-        }
+        } else if a < 0x4018 { self.apu_wr(a, v); }
     }
 
     /// False when a block must hand control back (PPU event or interrupt due).
     #[inline]
-    pub const fn go(&self) -> bool { self.cyc < self.next && !self.nmi && !(self.irq && self.i == 0) }
+    pub const fn go(&self) -> bool { self.cyc < self.next && !self.nmi && !(self.irq != 0 && self.i == 0) }
 
     /// Skips a loop that only an event can end.
     #[inline]
@@ -200,7 +207,7 @@ impl Nes {
     const fn service(&mut self) {
         self.sync();
         if self.nmi { self.nmi = false; self.interrupt(0xFFFA); }
-        else if self.irq && self.i == 0 { self.interrupt(0xFFFE); }
+        else if self.irq != 0 && self.i == 0 { self.interrupt(0xFFFE); }
     }
 
     /// Runs to the next vblank. `miss[offset]` receives the address of ROM code entered without a block.
@@ -219,5 +226,6 @@ impl Nes {
             }
             fallthrough = self.step();
         }
+        self.mix();
     }
 }
