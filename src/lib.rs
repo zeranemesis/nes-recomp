@@ -149,7 +149,8 @@ pub fn repair(rom: &mut [u8]) {
 pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
     // The only dump without a header that runs: two banks of 8K, recognized by how they start.
     if rom.len() == 0x4000 && rom[0x24D6..0x24DE] == [0x78, 0xD8, 0xA2, 0, 0x8E, 0, 0x20, 0x8E] {
-        return Ok(Rom { prg: rom, chr: &[], mapper: COPIER, flags: 1, region: 0, device: devices::PADS, ram: 0x2000 });
+        // Its writes to the screen only fit in the long blanking of a PAL console.
+        return Ok(Rom { prg: rom, chr: &[], mapper: COPIER, flags: 1, region: 1, device: devices::PADS, ram: 0x2000 });
     }
     if rom.len() < 16 || &rom[..4] != b"NES\x1a" { return Err("pas un fichier iNES".into()); }
     let nes2 = rom[7] & 0x0C == 8;
