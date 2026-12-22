@@ -190,17 +190,21 @@ pub type Loose = BTreeSet<(u16, Vec<u8>)>;
 #[derive(Default)]
 pub struct Misses { pub rom: Vec<u8>, pub ram: Loose }
 impl Misses {
-    // shortcut: 16 versions of the code at one address, raise it if a game loads more there.
+    // shortcut: 64 versions of the code at one address, raise it if a game loads more there.
     fn note(&mut self, pc: u16, memory: &[u8]) {
-        if self.ram.range((pc, vec![])..(pc + 1, vec![])).count() >= 16 { return; }
-        let mut end = 0;
+        let (mut end, mut ops) = (0, vec![]);
         while end < 250 {
             let Some(&op) = memory.get(end) else { break };
             if !official(op) || end + len(op) as usize > memory.len() { break; }
+            ops.push((end, op));
             end += len(op) as usize;
             if ends(op) { break; }
         }
-        if end > 0 { self.ram.insert((pc, memory[..end].to_vec())); }
+        let known: Vec<_> = self.ram.range((pc, vec![])..(pc + 1, vec![])).map(|v| &v.1).collect();
+        let same: Vec<_> = known.iter().filter(|v| v.len() == end && ops.iter().all(|&(at, op)| v[at] == op)).collect();
+        // Kept only if it shows one more operand that moves.
+        let new = (0..end).any(|k| same.iter().all(|v| v[k] == same[0][k] && v[k] != memory[k]));
+        if new && known.len() < 64 { self.ram.insert((pc, memory[..end].to_vec())); }
     }
     /// As kept in `misses.txt`.
     pub fn lines(&self) -> String {
