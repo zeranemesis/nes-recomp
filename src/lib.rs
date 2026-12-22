@@ -131,7 +131,14 @@ pub fn load(rom: &'static [u8], blocks: &[Entry]) -> Result<(Box<Nes>, Table), S
 }
 
 /// Entry point of a game: a window, or `--bench <frames> [image.bmp]` without one.
-pub fn run(rom: &'static [u8], blocks: &[Entry], title: &str) {
+pub fn run(rom: &'static [u8], blocks: &[Entry], title: &str) { with_room(|| run_here(rom, blocks, title)) }
+
+/// The console is built on the stack before moving to the heap: more than the 1 MB that Windows gives.
+pub fn with_room<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|s| std::thread::Builder::new().stack_size(16 << 20).spawn_scoped(s, f).expect("memoire").join().expect("arret imprevu"))
+}
+
+fn run_here(rom: &'static [u8], blocks: &[Entry], title: &str) {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|a| a == "--bench") {
         let frames = args.get(2).and_then(|f| f.parse().ok()).unwrap_or(3600);

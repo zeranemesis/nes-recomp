@@ -40,6 +40,7 @@ jobs:
           cargo run --release -- games ../homebrew/*.nes
           cd games
           time cargo build --release
+          target/release/nes-nova.exe --bench 60 # quick failure
           for r in ../../homebrew/*.nes; do
             g=$(basename "$r" .nes); exe="target/release/nes-$g.exe"
             echo "== $g mapper $(( $(od -An -tu1 -j6 -N1 "$r") >> 4 )), $(stat -c %s "$exe") octets"
