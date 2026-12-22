@@ -42,7 +42,8 @@ const fn ring(to: i32, from: i32) -> i32 { ((to - from + 256) & 511) - 256 }
 impl Nes {
     pub(crate) const fn sync(&mut self) {
         while self.cyc >= self.next {
-            if self.apu_irq_at() <= self.cyc { self.apu_run(); }
+            // Not compared to `cyc`, which depends on how far the current block ran.
+            if self.apu_irq_at() <= self.next { self.apu_run(); }
             if self.timer_at <= self.next {
                 if !matches!(self.mapper, 64 | 158) || self.irq_en { self.irq |= 8; }
                 self.timer_at = if self.timer_every > 0 { self.timer_at + self.timer_every } else { u64::MAX };
