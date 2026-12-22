@@ -148,9 +148,9 @@ impl Pack {
         t != u32::MAX && l.colors(false, t as usize & 3) == colors && n.tile(t & !15) == tile
     }
 
-    /// The whole picture, `scale` times larger, and the lines that changed.
     /// Everything is drawn again.
     pub(crate) fn renew(&mut self) { self.out.clear(); }
+    /// The whole picture, `scale` times larger, and the lines that changed.
     pub fn draw(&mut self, n: &Nes, colors: &[[u32; 64]; 8]) -> (usize, usize, &[u32], [bool; H]) {
         let (s, wide) = (self.scale, W * self.scale);
         let mut out = std::mem::take(&mut self.out);
@@ -333,6 +333,13 @@ fn a_pack_replaces_tiles() {
     for (c, kept) in [("frameRange,8,8", true), ("memoryCheckConstant,10,==,0", false)] {
         let red = text.replacen("<scale>", &format!("<condition>c,{c}\n<scale>"), 1).replace("<tile>", "[!hmirror&c]<tile>").replace(",1,N", ",0,N");
         assert_eq!(same(read(&red).draw(&n, f.colors()).2), kept);
+    }
+    // Picture off: the colour behind may still change.
+    for c in [0x21, 0x0F] {
+        (n.mask, n.pal[0]) = (0, c);
+        for y in 0..H { n.line(y); }
+        p.lines = lines.clone();
+        assert_eq!(p.draw(&n, f.colors()).2[5], crate::COLORS[c as usize]);
     }
     assert!(Pack::read(|_| Some(b"<tile>4,zz".to_vec())).is_err() && png::read(&png[..png.len() / 2]).is_none());
 }

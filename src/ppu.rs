@@ -282,7 +282,13 @@ impl Nes {
     }
     #[cold]
     #[inline(never)]
-    const fn note_line(&mut self, y: usize) { *self.noted(y) = Line::EMPTY; }
+    const fn note_line(&mut self, y: usize) {
+        // With the picture off, only this colour tells two lines apart.
+        let back = self.pal[0];
+        let l = self.noted(y);
+        *l = Line::EMPTY;
+        l.back = [back; W];
+    }
     #[cold]
     #[inline(never)]
     const fn note_tiles(&mut self, y: usize, tiles: &[u32; 56], start: i32, edges: (usize, usize)) {
