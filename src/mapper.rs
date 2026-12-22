@@ -155,13 +155,8 @@ impl Nes {
         if self.ctrl & 0x20 != 0 || (self.ctrl >> 4 ^ self.ctrl >> 3) & 1 != 0 { self.mmc3_clock(self.ev_at + if self.ctrl & 0x30 == 0x10 { 22 } else { 2 }); }
         self.a12 = false;
     }
-    /// Picture switched on in the middle of a line: tiles in the upper table raise the address line at the next fetch.
-    pub(crate) const fn mapper_on(&mut self) {
-        if self.ctrl & 0x30 != 0x10 || self.ev >= 240 { return; }
-        let at = self.clock_at(self.frame_start + self.ev as u64 * 341 + 4);
-        self.mmc3_clock(if at > self.cyc { at } else { self.cyc + 1 });
-        self.set_next();
-    }
+    /// The address line rests low during vblank: tiles in the upper table raise it once more as the picture starts.
+    pub(crate) const fn mapper_start(&mut self) { if self.ctrl & 0x30 == 0x10 { self.mmc3_clock(self.ev_at + 1); } }
     /// Games may also toggle that line by hand through $2006 and $2007.
     pub(crate) const fn mapper_a12(&mut self) {
         let high = self.va & 0x1000 != 0;

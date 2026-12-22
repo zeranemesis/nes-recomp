@@ -203,6 +203,8 @@ const _: () = {
     n.ppu_wr(0, 0x80);
     assert!(n.nmi);
     n.service();
+    assert!(n.nmi && !n.go()); // one more instruction first
+    n.service();
     assert!(!n.nmi && n.pc == 0 && n.sp == 0xFA);
     while n.ev != 8 { n.cyc = n.next; n.sync(); }
     // The hit is on line 8, pixel 8: seen at once by a poll, not at the end of the line.

@@ -56,7 +56,7 @@ impl Nes {
                     self.status |= 0x80;
                     if self.ctrl & 0x80 != 0 { self.nmi = true; }
                 }
-                241 => { self.status = 0; self.m5_status = 0; }
+                241 => { self.status = 0; self.m5_status = 0; if on { self.mapper_start(); } }
                 242 => if on { self.va = self.ta; self.line_fx = self.fx; self.mapper_line(); },
                 y => {
                     self.line(y as usize);
@@ -177,11 +177,11 @@ impl Nes {
         let w = v as u16;
         match r {
             0 => {
-                if v & !self.ctrl & self.status & 0x80 != 0 { self.nmi = true; }
+                if v & !self.ctrl & self.status & 0x80 != 0 { self.nmi = true; self.nmi_late = true; }
                 self.ctrl = v;
                 self.ta = self.ta & !0xC00 | (w & 3) << 10;
             }
-            1 => { let on = self.mask & 0x18 == 0 && v & 0x18 != 0; self.mask = v; if on { self.mapper_on(); } }
+            1 => self.mask = v,
             3 => self.oam_addr = v,
             4 => { self.oam[self.oam_addr as usize] = v; self.oam_addr = self.oam_addr.wrapping_add(1); }
             5 => {

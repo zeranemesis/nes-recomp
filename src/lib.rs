@@ -62,7 +62,8 @@ pub struct Nes {
     /// ROM bank copied into each of the four extra nametable pages.
     nt_from: [u16; 4], chr_off: bool, ee: boards::Eeprom,
     /// Interrupt lines: 1 = MMC3/MMC5, 2 = APU frame, 4 = DMC, 8 = cartridge timer.
-    nmi: bool, irq: u8,
+    /// `nmi_late`: one more instruction runs first, as when a game enables this interrupt during vblank.
+    nmi: bool, nmi_late: bool, irq: u8,
     apu: apu::Apu,
     /// Sound of the last frame.
     pub pcm: [i16; 1024], pub pcm_len: usize,
@@ -169,7 +170,7 @@ impl Nes {
             cyc: 7, next: 0, limit: 0, ev_at: 0, timer_at: u64::MAX, timer_every: 0,
             low: matches!(mapper, 16 | 34 | 37 | 47 | 80 | 82 | 86 | 87 | 140 | 157 | 159 | 184 | 207), sub: (flags >> 8) as u8,
             count: 0, count_from: 0, count_mask: 0xFFFF, counting: false, nt_from: [u16::MAX; 4], chr_off: false, ee: boards::Eeprom::NEW,
-            wide_regs: [0; 8], m5: [0; 64], m5_line: 0, m5_status: 0, m5_mul: [0; 2], chr_b: [0; 8], nmi: false, irq: 0,
+            wide_regs: [0; 8], m5: [0; 64], m5_line: 0, m5_status: 0, m5_mul: [0; 2], chr_b: [0; 8], nmi: false, nmi_late: false, irq: 0,
             apu: apu::Apu::new(), pcm: [0; 1024], pcm_len: 0,
             ram: [0; 0x800], wram: [0; WRAM], wmap: 0, ram_len: 0x2000, prg, chr, chr_ram: [0; 0x4000],
             prg_map: [0; 4], chr_map: [0; 8], nt: [0; 4],
@@ -291,7 +292,10 @@ impl Nes {
 
     pub const fn service(&mut self) {
         self.sync();
-        if self.nmi { self.nmi = false; self.interrupt(0xFFFA); }
+        if self.nmi_late {
+            self.nmi_late = false;
+            self.limit = 0; // keeps blocks out: the interpreter runs that instruction
+        } else if self.nmi { self.nmi = false; self.interrupt(0xFFFA); self.set_limit(); }
         else if self.irq != 0 && self.i == 0 { self.interrupt(0xFFFE); }
     }
 
