@@ -194,7 +194,6 @@ impl Nes {
     #[inline(never)]
     pub(crate) const fn ppu_wr(&mut self, r: u16, v: u8) {
         self.sync();
-        if self.cyc < self.warm_at && matches!(r, 0 | 1 | 5 | 6) { return; }
         let w = v as u16;
         match r {
             0 => {
@@ -259,7 +258,7 @@ impl Nes {
         // Games with a single-width map hide the column they are redrawing under the left mask.
         let hidden = wide && self.mask & 2 == 0 && self.nt[0] == self.nt[1];
         let from = if hidden { 0 } else { -8 };
-        let (x0, x1) = if wide { (-m, 256 + m) } else { (0, 256) };
+        let (x0, x1) = (-m, 256 + m);
         let (ty, fy) = ((self.va >> 5 & 31) as usize, self.va >> 12 & 7);
         let table = (self.ctrl as u16 & 0x10) << 8;
         let v = (self.va >> 10 & 2) as usize;
@@ -307,9 +306,10 @@ impl Nes {
         // Tiles overlap the edges of a plain picture by up to 7 pixels.
         if !wide {
             let back = self.pal[0] as u64 * ONES;
-            put(row, M, back);
-            put(row, PAD + M + 256, back);
-            if self.mask & 2 == 0 { put(row, PAD + M, back); put(opaque, PAD + M, 0); }
+            let plain = self.cells[((cam >> 3) - first) as usize - 1] == NOTHING;
+            if plain { put(row, M, back); }
+            if self.cells[((cam + 255 >> 3) - first) as usize + 1] == NOTHING { put(row, PAD + M + 256, back); }
+            if self.mask & 2 == 0 { if plain { put(row, PAD + M, back); } put(opaque, PAD + M, 0); }
         }
     }
 
@@ -330,7 +330,7 @@ impl Nes {
             let visible = x > from && x < 256;
             let slot = (wc & 511) as usize | (place & 63) as usize * 512;
             let here = (wc as u32 & 0xFFFF) << 16 | place as u32 & 0xFFFF;
-            self.cells[i] = if visible || self.tags[ti] == wc as i16 && !(hidden && x > -8 && x <= 0) {
+            self.cells[i] = if visible || wide && self.tags[ti] == wc as i16 && !(hidden && x > -8 && x <= 0) {
                 let at = self.vram[(page | 0x3C0 | ty >> 2 << 3 | col >> 2) & 0x1FFF];
                 let cell = self.vram[ti] as u16 | ((at >> ((ty & 2) << 1 | col & 2) & 3) as u16) << 10;
                 if visible && mark {
@@ -342,6 +342,17 @@ impl Nes {
             } else if wide && self.seen_at[slot] == here { self.seen[slot] } else { NOTHING };
             i += 1;
         }
+        if !wide && !(self.mapper == 5 && self.m5[4] & 3 == 1) { self.extend(first, cam); }
+    }
+
+    /// Fixed screens: a side whose tiles repeat, one or two columns wide, goes on into the margin.
+    const fn extend(&mut self, first: i32, cam: i32) {
+        let c = &mut self.cells;
+        // The left mask often hides an unfinished column.
+        let mut i = ((cam >> 3) - first) as usize + (self.mask & 2 == 0) as usize;
+        if c[i] == c[i + 2] && c[i + 1] == c[i + 3] { while i > 0 { i -= 1; c[i] = c[i + 2]; } }
+        let mut i = ((cam + 255 >> 3) - first) as usize;
+        if c[i] == c[i - 2] && c[i - 1] == c[i - 3] { while i < 55 { i += 1; c[i] = c[i - 2]; } }
     }
 
     const fn sprites(&mut self, row: &mut Row, opaque: &Row, y: i32, wide: bool) {

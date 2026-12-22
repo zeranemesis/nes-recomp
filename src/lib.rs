@@ -92,8 +92,6 @@ pub struct Nes {
     pub pad: [u8; 2], shift: [u8; 2], strobe: bool,
     /// Light gun in the second port: the game expects one, where it points in `fb`, its trigger.
     pub gun: bool, pub aim: (i32, i32), pub trigger: bool,
-    /// The picture unit ignores its main registers until then, while it warms up.
-    warm_at: u64,
     /// European console: slower CPU, 50 pictures per second.
     pub pal50: bool,
     /// Scenery already shown, by world position: `seen_at` tells which place a slot holds.
@@ -137,7 +135,6 @@ pub fn load(rom: &'static [u8], blocks: &[Entry]) -> Result<(Box<Nes>, Table), S
     let mut n = Box::new(Nes::new(r.prg, r.chr, r.mapper, r.flags));
     if n.ram_len == 0x2000 { n.ram_len = r.ram; }
     n.gun = r.gun;
-    n.warm_at = if r.pal { 33132 } else { 29658 };
     if r.pal { n.europe(); }
     Ok((n, table))
 }
@@ -191,7 +188,7 @@ impl Nes {
             cur: [Band { start: 0, sx: 0, sy: 0, wy: 0, world: 0, scrolled: false, left: false }; BANDS], cur_n: 0,
             old: [Band { start: 0, sx: 0, sy: 0, wy: 0, world: 0, scrolled: false, left: false }; BANDS], old_n: 0, epoch: 0,
             hit_x: ppu::NO_HIT,
-            pad: [0; 2], shift: [0; 2], strobe: false, gun: false, aim: (-99, -99), trigger: false, warm_at: 0,
+            pad: [0; 2], shift: [0; 2], strobe: false, gun: false, aim: (-99, -99), trigger: false,
             pal50: false, seen_at: [u32::MAX; SEEN], seen: [0; SEEN],
             cells: [0; 56], cells_for: [0; 3], cells_stale: true, fb: [0x0F; W * H],
         };

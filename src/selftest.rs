@@ -116,6 +116,20 @@ const _: () = {
     assert!(!n.old[0].scrolled);
 };
 
+// Fixed screen: a side that repeats goes on into the margin, the other one stays plain.
+const _: () = {
+    let mut n = scene(1);
+    let mut i = 1;
+    while i < 5 { ppu(&mut n, 0x2400 + i, 1); i += 1; }
+    n.ppu_wr(1, 0x08);
+    scroll(&mut n, 0);
+    n.ppu_wr(0, 1);
+    frame(&mut n);
+    frame(&mut n);
+    assert!(n.fb[0] == 0x16 && n.fb[M] == 0x16 && n.fb[M + 39] == 0x16 && n.fb[M + 40] == 0x21);
+    assert!(n.fb[M + 28 * 8] == 0x16 && n.fb[M + 256] == 0x21 && n.fb[W - 1] == 0x21);
+};
+
 // A level loaded with the picture off has its right margin ready as soon as it scrolls.
 const _: () = {
     let mut n = scene(1);

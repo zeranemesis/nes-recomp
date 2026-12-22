@@ -1,0 +1,31 @@
+# Drives the real launcher with the keyboard: search, recompiled game, pause, game without recompilation, recompilation.
+param($exe, $roms, $games, $out)
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type 'using System; using System.Runtime.InteropServices; public class U { [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h,int x,int y,int w,int g,bool r); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern void keybd_event(byte k,byte s,uint f,UIntPtr e); }'
+$cfg = "$env:APPDATA\nes-recomp"; New-Item -ItemType Directory -Force $cfg | Out-Null
+[IO.File]::WriteAllText("$cfg\reglages.txt", "dossier=$roms`n")
+$bad = 0
+function Key($k) { [U]::keybd_event($k,0,0,[UIntPtr]::Zero); Start-Sleep -m 60; [U]::keybd_event($k,0,2,[UIntPtr]::Zero); Start-Sleep -m 160 }
+function Shot($name) { $b = New-Object Drawing.Bitmap 976, 579; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$out-$name.png") }
+function Check($what, $ok) { "LANCEUR ${what}: $(if ($ok) { 'ok' } else { $script:bad++; 'ECHEC' })" }
+function Child { Get-Process nes-nova -ErrorAction SilentlyContinue }
+$p = Start-Process $exe -PassThru; Start-Sleep 3; $p.Refresh(); $h = $p.MainWindowHandle
+Check 'fenetre' ($h -ne 0)
+[void][U]::MoveWindow($h, 0, 0, 976, 579, $true); [void][U]::SetForegroundWindow($h); Start-Sleep 2; Shot '1-liste'
+foreach ($k in 78,79,86,65) { Key $k }; Start-Sleep 2; Shot '2-recherche'
+Key 13; Shot '3-actions'; Key 13; Start-Sleep 3
+$c = Child; Check 'jeu recompile lance' ($null -ne $c)
+if ($c) { [void][U]::MoveWindow($c.MainWindowHandle, 0, 0, 976, 579, $true); [void][U]::SetForegroundWindow($c.MainWindowHandle); Start-Sleep 2 }
+Key 27; Start-Sleep 1; Shot '4-pause'; Key 38; Key 13; Start-Sleep 2
+Check 'jeu quitte par le menu' ($null -eq (Child))
+[void][U]::SetForegroundWindow($h); Start-Sleep 1; Key 27 # clears the search
+foreach ($k in 90,69,84,65) { Key $k }; Key 13; Key 13; Start-Sleep 3; Shot '5-sans-recompilation'
+Key 27; Key 38; Key 13; Start-Sleep 1
+Check 'retour au lanceur' (!$p.HasExited)
+Key 13; Key 40; Key 13; Start-Sleep 1; Shot '6-recompilation'
+foreach ($i in 1..60) { if (Test-Path "$games\target\release\nes-zeta.exe") { break }; Start-Sleep 2 }
+Start-Sleep 3; Shot '7-recompile'
+Check 'recompilation depuis le lanceur' (Test-Path "$games\target\release\nes-zeta.exe")
+[void]$p.CloseMainWindow(); Check 'fermeture' ($p.WaitForExit(5000))
+$t = [IO.File]::ReadAllText("$cfg\reglages.txt"); Check 'reglages gardes' ($t.Contains('recent=zeta') -and $t.Contains($roms))
+exit $bad

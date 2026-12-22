@@ -60,6 +60,12 @@ jobs:
         if: always()
         shell: powershell
         run: foreach ($g in 'nova', 'roborun') { .github/window.ps1 (Resolve-Path "games/target/release/nes-$g.exe") "$PWD/shots/fenetre-$g" }
+      - name: Lanceur
+        if: always()
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory ../lanceur | Out-Null; Copy-Item ../homebrew/*.nes ../lanceur; Copy-Item ../homebrew/nova.nes ../lanceur/zeta.nes
+          .github/launcher.ps1 (Resolve-Path target/release/nes-recomp.exe) (Resolve-Path ../lanceur).Path "$PWD/games" "$PWD/shots/lanceur"
       - name: Planche
         if: always()
         shell: powershell
