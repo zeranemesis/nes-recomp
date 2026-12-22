@@ -60,6 +60,17 @@ fn passive(i: &Ins) -> bool {
     read && i.arg < 0x2000 || matches!(i.op, 0xA9 | 0xC9 | 0xC0 | 0xE0)
 }
 
+/// The code from here only waits, and goes back to `start`.
+fn waits(prg: &[u8], mut off: usize, mut pc: u16, start: u16) -> bool {
+    while let Some(i) = decode(prg, off, pc) {
+        if mode(i.op) == REL { return i.nx.wrapping_add(i.arg as u8 as i8 as u16) == start; }
+        if !passive(&i) { break; }
+        off += (i.nx - i.pc) as usize;
+        pc = i.nx;
+    }
+    false
+}
+
 fn plausible(prg: &[u8], mut off: usize) -> bool {
     for _ in 0..MAX_BLOCK {
         match decode(prg, off, 0) {
@@ -128,7 +139,8 @@ pub fn pieces(r: &Rom, seeds: &[(usize, u16)]) -> Vec<Piece> {
     leaders.iter().filter_map(|&(start, pc0)| {
         let (mut off, mut pc, mut code, mut idle, mut next, mut turn) = (start, pc0, vec![], true, None, 0);
         loop {
-            if off != start && leaders.contains(&(off, pc)) { break; }
+            // An interrupt may return inside a waiting loop: that must not cut it, or the wait could no longer be skipped.
+            if off != start && leaders.contains(&(off, pc)) && !(idle && waits(r.prg, off, pc, pc0)) { break; }
             let Some(i) = decode(r.prg, off, pc) else { break };
             turn += cycles(i.op);
             // Waiting on RAM that only an interrupt can change: jump to the next event.
@@ -297,6 +309,6 @@ mod tests {
         prg[..5].copy_from_slice(&[0xA5, 0x10, 0xF0, 0xFC, 0x60]); // LDA $10; BEQ $8000; RTS
         for v in [0x3FFA, 0x3FFC, 0x3FFE] { prg[v + 1] = 0x80; }
         let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, region: 0, ram: 0x2000, device: 1 };
-        assert!(generate(&r, "t", &[]).0.contains("if n.pc!=0x8004{n.idle(6);if n.pc==0x8000"));
+        for seeds in [&[][..], &[(2, 0x8002)]] { assert!(generate(&r, "t", seeds).0.contains("if n.pc!=0x8004{n.idle(6);if n.pc==0x8000")); }
     }
 }

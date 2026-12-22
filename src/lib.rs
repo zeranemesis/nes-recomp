@@ -365,7 +365,8 @@ impl Nes {
     /// Runs to the next vblank. `miss` receives the ROM code entered without a block.
     pub fn run_frame(&mut self, table: &Table, miss: &mut [u8]) {
         let f = self.frame;
-        let mut fallthrough = 0;
+        // The last frame stopped anywhere, which is no block start either.
+        let mut fallthrough = self.pc;
         while self.frame == f {
             if !self.go() {
                 self.service();
