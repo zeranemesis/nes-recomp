@@ -287,7 +287,8 @@ fn shrinking(s: &mut Screen, p: &Screen, to: (f32, f32, f32, f32), t: f32) {
     let t = t * t * (3.0 - 2.0 * t);
     let at = |from: f32, to: f32| from + (to - from) * t;
     let (x, y, w, h) = (at(0.0, to.0), at(0.0, to.1), at(W as f32, to.2), at(H as f32, to.3));
-    rect(s, x as i32 - 2, y as i32 - 2, w as i32 + 4, h as i32 + 4, WHITE);
+    rect(s, x as i32 - 2, y as i32 - 2, w as i32 + 4, h as i32 + 4, GOLD);
+    rect(s, x as i32 - 1, y as i32 - 1, w as i32 + 2, h as i32 + 2, BLACK);
     scaled(s, p, (x, y, w, h), at(W as f32, 256.0));
 }
 /// Pictures that the effects of F5 and F7 last.
@@ -376,6 +377,7 @@ impl Pause {
     pub fn states(&self) -> Option<(Option<u32>, bool)> { self.states.as_ref().map(|p| (p.go, p.saving)) }
     fn draw_states(&self, s: &mut Screen, p: &States, game: &Screen, tick: u32) {
         let middle = W as f32 / 2.0;
+        for (y, h) in [(14, 38), (184, 46)] { rect(s, 0, y, W as i32, h, GOLD); rect(s, 0, y + 1, W as i32, h - 2, BLACK); }
         // The neighbours first, the chosen one over them.
         let mut order: Vec<(f32, usize)> = (0..SLOTS).map(|k| ((k as f32 - p.pos + 2.0).rem_euclid(SLOTS as f32) - 2.0, k)).filter(|c| c.0.abs() < 1.6).collect();
         order.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
@@ -398,7 +400,7 @@ impl Pause {
         let centre = |s: &mut Screen, y: i32, t: &str, c: u8| text(s, W as i32 / 2 - t.chars().count() as i32 * 4, y, t, c);
         centre(s, 24, if p.saving { "SAUVER L'ETAT" } else { "CHARGER L'ETAT" }, GOLD);
         centre(s, 40, &format!("{} SUR {SLOTS}", self.slot + 1), WHITE);
-        centre(s, 188, self.cards.get(self.slot).map_or("", |c| &c.when), CREAM);
+        centre(s, 190, self.cards.get(self.slot).map_or("", |c| &c.when), CREAM);
         if p.go.is_none() {
             if tick / 16 % 4 != 3 { text(s, M as i32 + 8, 114, "<", RED); text(s, M as i32 + 240, 114, ">", RED); }
             centre(s, 206, "GAUCHE / DROITE: CHOISIR", GREY);
@@ -413,14 +415,15 @@ impl Pause {
     }
     pub fn draw(&self, s: &mut Screen, c: &Config, title: &str, tick: u32) {
         let game = self.states.as_ref().map(|p| (p, Box::new(*s)));
-        // Darkens the picture: one palette row down.
-        for p in s.iter_mut() { *p = if *p >= 0x10 { *p - 0x10 } else { BLACK }; }
+        // The darkest shade of each colour: one row down would leave white as it is.
+        for p in s.iter_mut() { *p = if *p >= 0x10 { *p & 15 } else { BLACK }; }
         if let Some(p) = &self.settings { return p.draw(s, c, tick); }
         if let Some((p, game)) = game { return self.draw_states(s, p, &game, tick); }
         let quit = if self.from_launcher { "RETOUR AU LANCEUR" } else { "QUITTER" };
         let lines: Vec<_> = [("REPRENDRE", ""), ("SAUVER L'ETAT", "F5"), ("CHARGER L'ETAT", "F7"), ("RECOMMENCER", ""), ("REGLAGES", ""), (quit, "")].iter().map(|l| (l.0.to_string(), l.1.to_string())).collect();
         menu(s, title, &lines, self.at, tick);
-        for (k, t) in ["EN JEU, TENIR LA TOUCHE:", "TAB: AVANCE RAPIDE", "RETOUR: REVENIR EN ARRIERE"].iter().enumerate() { text(s, M as i32 + 20, 190 + k as i32 * 12, t, CREAM); }
+        rect(s, M as i32 + 8, 188, 240, 42, BLACK);
+        for (k, t) in ["EN JEU, TENIR LA TOUCHE:", "TAB: AVANCE RAPIDE", "RETOUR: REVENIR EN ARRIERE"].iter().enumerate() { text(s, M as i32 + 20, 194 + k as i32 * 12, t, CREAM); }
     }
 }
 
