@@ -145,9 +145,12 @@ fn step(at: usize, n: usize, i: &Input) -> usize {
 
 /// Settings shared by the launcher and the pause menu.
 #[derive(Clone, Copy, PartialEq)]
-enum Page { Settings, Keys(usize) }
+enum Page { Settings, Keys(usize), Help }
 struct Settings { page: Page, at: usize, waiting: bool }
-const SETTINGS: usize = 8;
+const SETTINGS: usize = 9;
+/// The other keys, on the keyboard and on the pad.
+const HELP: [(&str, &str); 9] = [("MENU", "ECHAP"), ("PLEIN ECRAN", "F11"), ("SAUVER L'ETAT", "F5"), ("CHARGER L'ETAT", "F7"), ("AVANCE RAPIDE", "TENIR TAB"),
+    ("REVENIR", "TENIR RETOUR ARR."), ("MANETTE: MENU", "SELECT+START"), ("MANETTE: RAPIDE", "GACHETTE D."), ("MANETTE: REVENIR", "GACHETTE G.")];
 /// Slowdowns, and the empty lines added to each picture against them (262 = twice the time).
 pub const SPEEDS: [(&str, u64); 3] = [("D'ORIGINE", 0), ("REDUITS", 131), ("SUPPRIMES", 262)];
 /// `at`, one step further or back among `n`.
@@ -162,11 +165,12 @@ impl Settings {
                 match i.key { Some(0x1B) => self.waiting = false, Some(k) => { c.keys[player][self.at] = k; self.waiting = false; } None => {} }
                 return false;
             }
-            if i.back { self.page = Page::Settings; self.at = SETTINGS - 2 + player; return false; }
+            if i.back { self.page = Page::Settings; self.at = SETTINGS - 3 + player; return false; }
             if i.ok { if self.at == 8 { c.keys[player] = [DEFAULT_KEYS, DEFAULT_KEYS_2][player]; } else { self.waiting = true; } }
             self.at = step(self.at, 9, i);
             return false;
         }
+        if self.page == Page::Help { if i.back || i.ok { self.page = Page::Settings; } return false; }
         if i.back { return true; }
         let (more, less) = (i.right || i.ok, i.left);
         if more || less {
@@ -177,7 +181,8 @@ impl Settings {
                 3 => c.filter = turn(c.filter, NAMES.len(), less),
                 4 => c.textures = !c.textures,
                 5 => c.speed = turn(c.speed, SPEEDS.len(), less),
-                _ => if i.ok { self.page = Page::Keys(self.at + 2 - SETTINGS); self.at = 0; return false; },
+                8 => { if i.ok { self.page = Page::Help; } return false; }
+                _ => if i.ok { self.page = Page::Keys(self.at + 3 - SETTINGS); self.at = 0; return false; },
             }
         }
         self.at = step(self.at, SETTINGS, i);
@@ -188,11 +193,12 @@ impl Settings {
             Page::Settings => vec![("PLEIN ECRAN".into(), if c.full { "OUI" } else { "NON" }.into()), ("VOLUME".into(), format!("{}/10", c.volume)),
                 ("IMAGE".into(), if c.wide { "16:9 ADAPTATIF" } else { "4:3 D'ORIGINE" }.into()),
                 ("FILTRE".into(), NAMES[c.filter as usize].into()), ("TEXTURES HD".into(), if c.textures { c.pack } else { "NON" }.into()),
-                ("RALENTISSEMENTS".into(), SPEEDS[c.speed as usize].0.into()), ("TOUCHES JOUEUR 1".into(), "...".into()), ("TOUCHES JOUEUR 2".into(), "...".into())],
+                ("RALENTISSEMENTS".into(), SPEEDS[c.speed as usize].0.into()), ("TOUCHES JOUEUR 1".into(), "...".into()), ("TOUCHES JOUEUR 2".into(), "...".into()), ("AUTRES COMMANDES".into(), "...".into())],
+            Page::Help => HELP.iter().map(|l| (l.0.into(), l.1.into())).collect(),
             Page::Keys(player) => (0..8).map(|b| (BUTTONS[b].into(), if self.waiting && b == self.at { "APPUYEZ...".into() } else { key_name(c.keys[player][b]) }))
                 .chain([("REMETTRE A ZERO".to_string(), String::new())]).collect(),
         };
-        menu(s, match self.page { Page::Settings => "REGLAGES", Page::Keys(0) => "TOUCHES DU JOUEUR 1", _ => "TOUCHES DU JOUEUR 2" }, &lines, self.at, tick);
+        menu(s, match self.page { Page::Settings => "REGLAGES", Page::Help => "AUTRES COMMANDES", Page::Keys(0) => "TOUCHES DU JOUEUR 1", _ => "TOUCHES DU JOUEUR 2" }, &lines, if self.page == Page::Help { usize::MAX } else { self.at }, tick);
     }
 }
 
@@ -249,11 +255,21 @@ impl Pause {
     }
 }
 
-pub struct Game { pub name: String, pub path: PathBuf, pub recompiled: bool }
+#[derive(Default)]
+pub struct Game {
+    pub name: String, pub path: PathBuf, pub recompiled: bool,
+    /// Recompiled by an earlier version of this program.
+    pub old: bool,
+    /// Has a saved state, a texture pack: only known for the selected game.
+    pub state: bool, pub pack: bool,
+}
+#[derive(Clone, Copy)]
+enum Action { Play, Resume, Recompile, Star, Textures }
 
 enum View { List, Actions(usize), Settings(Settings), Folder { path: PathBuf, list: Vec<String>, at: usize } }
 #[derive(PartialEq, Debug)]
-pub enum Order { Nothing, Play(PathBuf), Recompile(PathBuf), Rescan, Quit }
+/// `Play`: from its saved state or not.
+pub enum Order { Nothing, Play(PathBuf, bool), Textures(PathBuf), Recompile(PathBuf), Rescan, Quit }
 
 const TABS: [&str; 4] = ["TOUS", "FAVORIS", "RECENTS", "RECOMPILES"];
 const ROWS: usize = 15;
@@ -272,7 +288,7 @@ pub struct Launcher {
 pub fn scan(dir: &Path) -> Vec<Game> {
     let mut list: Vec<Game> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("nes")))
-        .map(|path| Game { name: path.file_stem().unwrap_or_default().to_string_lossy().into(), path, recompiled: false }).collect();
+        .map(|path| Game { name: path.file_stem().unwrap_or_default().to_string_lossy().into(), path, ..Default::default() }).collect();
     list.sort_by_cached_key(|g| g.name.to_lowercase());
     list
 }
@@ -310,6 +326,16 @@ impl Launcher {
         self.still = 0;
     }
     pub fn selected(&self) -> Option<&Game> { self.shown.get(self.at).map(|&i| &self.games[i]) }
+    pub fn selected_mut(&mut self) -> Option<&mut Game> { self.shown.get(self.at).map(|&i| &mut self.games[i]) }
+    /// What can be done with a game.
+    fn actions(&self, g: &Game) -> Vec<(Action, &'static str)> {
+        let mut l = vec![(Action::Play, "JOUER")];
+        if g.state { l.push((Action::Resume, "REPRENDRE L'ETAT SAUVE")); }
+        l.push((Action::Recompile, if g.old { "METTRE A JOUR" } else if g.recompiled { "RECOMPILER A NOUVEAU" } else { "RECOMPILER" }));
+        l.push((Action::Star, if self.cfg.favorites.contains(&g.name) { "RETIRER DES FAVORIS" } else { "AJOUTER AUX FAVORIS" }));
+        l.push((Action::Textures, "DOSSIER DES TEXTURES HD"));
+        l
+    }
 
     pub fn update(&mut self, i: &Input) -> Order {
         self.tick = self.tick.wrapping_add(1);
@@ -336,22 +362,23 @@ impl Launcher {
                 }
             }
             View::Actions(k) => {
-                if i.back { self.view = View::List; return Order::Nothing; }
-                *k = step(*k, 3, i);
+                let k = *k;
+                let Some(g) = self.selected() else { self.view = View::List; return Order::Nothing };
+                let list = self.actions(g);
+                let (name, path) = (g.name.clone(), g.path.clone());
+                self.view = if i.back || i.ok { View::List } else { View::Actions(step(k, list.len(), i)) };
                 if i.ok {
-                    let k = *k;
-                    self.view = View::List;
-                    let Some(g) = self.shown.get(self.at).map(|&i| &self.games[i]) else { return Order::Nothing };
-                    let (name, path) = (g.name.clone(), g.path.clone());
-                    match k {
-                        0 => {
+                    let action = list[k.min(list.len() - 1)].0;
+                    match action {
+                        Action::Play | Action::Resume => {
                             self.cfg.recents.retain(|n| *n != name);
                             self.cfg.recents.insert(0, name);
                             self.cfg.recents.truncate(30);
-                            return Order::Play(path);
+                            return Order::Play(path, matches!(action, Action::Resume));
                         }
-                        1 => return Order::Recompile(path),
-                        _ => {
+                        Action::Recompile => return Order::Recompile(path),
+                        Action::Textures => return Order::Textures(path),
+                        Action::Star => {
                             if self.cfg.favorites.contains(&name) { self.cfg.favorites.retain(|n| *n != name); } else { self.cfg.favorites.push(name); }
                             self.filter();
                         }
@@ -408,7 +435,9 @@ impl Launcher {
         }
         if let Some(g) = self.selected() {
             text(s, 208, 176, &fitted(&g.name, 26, Some(self.still)), WHITE);
-            text(s, 208, 190, if g.recompiled { "RECOMPILE" } else { "NON RECOMPILE" }, if g.recompiled { GOLD } else { CREAM });
+            let how = if g.old { "A METTRE A JOUR" } else if g.recompiled { "RECOMPILE" } else { "NON RECOMPILE" };
+            text(s, 208, 190, how, if g.recompiled && !g.old { GOLD } else { CREAM });
+            text(s, 216 + how.len() as i32 * 8, 190, &format!("{}{}", if g.state { "ETAT " } else { "" }, if g.pack { "HD" } else { "" }), WHITE);
         }
         text(s, 208, 204, &format!("CHERCHER: {}{}", fitted(&self.search, 15, None), if self.tick / 20 % 2 == 0 { "_" } else { "" }), CREAM);
         rect(s, 0, 216, w, 24, BLACK);
@@ -421,8 +450,7 @@ impl Launcher {
             View::Settings(p) => { p.draw(s, &self.cfg, self.tick); }
             View::Actions(k) => {
                 let Some(g) = self.selected() else { return };
-                let star = if self.cfg.favorites.contains(&g.name) { "RETIRER DES FAVORIS" } else { "AJOUTER AUX FAVORIS" };
-                let lines: Vec<_> = ["JOUER", if g.recompiled { "RECOMPILER A NOUVEAU" } else { "RECOMPILER" }, star].iter().map(|l| (l.to_string(), String::new())).collect();
+                let lines: Vec<_> = self.actions(g).iter().map(|l| (l.1.to_string(), String::new())).collect();
                 menu(s, &g.name, &lines, *k, self.tick);
             }
             View::Folder { path, list, at } => {
@@ -443,7 +471,7 @@ mod tests {
     use super::*;
     fn press(l: &mut Launcher, f: impl Fn(&mut Input)) -> Order { let mut i = Input::default(); f(&mut i); l.update(&i) }
     fn launcher() -> Launcher {
-        let g = |n: &str| Game { name: n.into(), path: format!("{n}.nes").into(), recompiled: n == "Zelda" };
+        let g = |n: &str| Game { name: n.into(), path: format!("{n}.nes").into(), recompiled: n == "Zelda", ..Default::default() };
         Launcher::new(Config::default(), vec![g("Contra"), g("Mega Man"), g("Mega Man 2"), g("Zelda")])
     }
 
@@ -454,8 +482,12 @@ mod tests {
         assert_eq!(l.shown, [1, 2]);
         press(&mut l, |i| i.down = true);
         press(&mut l, |i| i.ok = true);
-        assert_eq!(press(&mut l, |i| i.ok = true), Order::Play("Mega Man 2.nes".into()));
+        assert_eq!(press(&mut l, |i| i.ok = true), Order::Play("Mega Man 2.nes".into(), false));
         assert_eq!(l.cfg.recents, ["Mega Man 2"]);
+        // A saved state adds a line below.
+        l.selected_mut().unwrap().state = true;
+        press(&mut l, |i| i.ok = true); press(&mut l, |i| i.down = true);
+        assert_eq!(press(&mut l, |i| i.ok = true), Order::Play("Mega Man 2.nes".into(), true));
         // Escape clears the search before leaving.
         assert_eq!(press(&mut l, |i| i.back = true), Order::Nothing);
         assert_eq!((l.shown.len(), press(&mut l, |i| i.back = true)), (4, Order::Quit));
@@ -464,7 +496,7 @@ mod tests {
     #[test]
     fn favorites_and_tabs() {
         let mut l = launcher();
-        for _ in 0..2 { press(&mut l, |i| i.ok = true); press(&mut l, |i| i.up = true); press(&mut l, |i| i.ok = true); press(&mut l, |i| i.down = true); }
+        for _ in 0..2 { press(&mut l, |i| i.ok = true); for _ in 0..2 { press(&mut l, |i| i.up = true); } press(&mut l, |i| i.ok = true); press(&mut l, |i| i.down = true); }
         assert_eq!(l.cfg.favorites, ["Contra", "Mega Man"]);
         press(&mut l, |i| i.right = true);
         assert_eq!(l.shown, [0, 1]);
@@ -481,7 +513,7 @@ mod tests {
         press(|i| i.up = true); press(|i| i.up = true); press(|i| i.ok = true); // settings
         press(|i| i.ok = true); // full screen
         press(|i| i.down = true); press(|i| i.left = true); // volume
-        for _ in 0..3 { press(|i| i.up = true); } press(|i| i.ok = true); // keys of the first player
+        for _ in 0..4 { press(|i| i.up = true); } press(|i| i.ok = true); // keys of the first player
         press(|i| i.ok = true); press(|i| i.key = Some(0x51)); // A = Q
         press(|i| i.back = true); press(|i| i.back = true);
         assert_eq!(press(|i| i.back = true), Choice::Resume);

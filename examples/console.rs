@@ -210,7 +210,7 @@ pub extern "C" fn interface(which: u32) -> *const u8 {
     use nes_recomp::{ui::*, H, W};
     static mut OUT: Screen = [0; W * H];
     let names = unsafe { String::from_utf8_lossy(&ROM).into_owned() };
-    let games = names.lines().enumerate().map(|(k, n)| Game { name: n.into(), path: n.into(), recompiled: k % 4 == 0 }).collect();
+    let games = names.lines().enumerate().map(|(k, n)| Game { name: n.into(), path: n.into(), recompiled: k % 4 == 0, old: k == 0, state: k == 3, pack: k == 3 }).collect();
     let mut cfg = Config::default();
     cfg.favorites = names.lines().skip(2).step_by(5).map(String::from).collect();
     let out = unsafe { &mut OUT };
@@ -230,7 +230,9 @@ pub extern "C" fn interface(which: u32) -> *const u8 {
         2 | 3 | 4 => press(&mut l, |i| i.menu = true),
         _ => {}
     }
-    if which == 3 { press(&mut l, |i| i.up = true); press(&mut l, |i| i.ok = true); }
+    if which == 6 { press(&mut l, |i| i.menu = true); }
+    if which == 3 { press(&mut l, |i| i.up = true); }
+    if which == 3 || which == 6 { press(&mut l, |i| i.up = true); press(&mut l, |i| i.ok = true); }
     if which == 4 { press(&mut l, |i| i.menu = true); }
     l.draw(out, Ok(game));
     out.as_ptr()

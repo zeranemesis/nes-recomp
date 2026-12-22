@@ -31,10 +31,15 @@ Check 'aucun fichier a moitie ecrit' (!(Test-Path "$cfg\sauvegardes\*.tmp"))
 Key 27; Key 38; Key 13; Start-Sleep 1
 Check 'retour au lanceur' (!$p.HasExited)
 if ([IO.File]::ReadAllBytes("$roms\zeta.nes")[6] -band 2) { Check 'sauvegarde' (Test-Path "$cfg\sauvegardes\zeta.sav") } else { 'LANCEUR sauvegarde: ce jeu n''a pas de pile' }
-Key 13; Key 40; Key 13; Start-Sleep 1; Shot '6-recompilation'
+Start-Sleep 1; Key 13; Shot '5e-actions'; Key 40; Key 13; Start-Sleep 2; Shot '5f-reprise'
+Key 27; Key 38; Key 13; Start-Sleep 2
+Key 13; Key 40; Key 40; Key 13; Start-Sleep 1; Shot '6-recompilation'
 foreach ($i in 1..60) { if (Test-Path "$games\target\release\nes-zeta.exe") { break }; Start-Sleep 2 }
 Start-Sleep 3; Shot '7-recompile'
 Check 'recompilation depuis le lanceur' (Test-Path "$games\target\release\nes-zeta.exe")
+[void][U]::SetForegroundWindow($h); Key 13; Key 40; Key 13; Start-Sleep 3
+$z = Get-Process nes-zeta -ErrorAction SilentlyContinue; Check 'reprise du jeu recompile' ($null -ne $z)
+if ($z) { [void][U]::MoveWindow($z.MainWindowHandle, 0, 0, 976, 579, $true); [void][U]::SetForegroundWindow($z.MainWindowHandle); Start-Sleep 1; Shot '8-reprise-recompile'; [void]$z.CloseMainWindow(); [void]$z.WaitForExit(5000); Start-Sleep 1 }
 [void]$p.CloseMainWindow(); Check 'fermeture' ($p.WaitForExit(5000))
 $t = [IO.File]::ReadAllText("$cfg\reglages.txt"); Check 'reglages gardes' ($t.Contains('recent=zeta') -and $t.Contains($roms))
 exit $bad

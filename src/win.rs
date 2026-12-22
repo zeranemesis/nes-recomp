@@ -370,8 +370,11 @@ impl Drop for Loaded {
     }
 }
 
+/// Tells a recompiled game to start from its saved state.
+const RESUME: &str = "--etat";
+
 /// Plays until the user leaves; false if the window was closed.
-unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, beside: &Path, from_launcher: bool) -> bool {
+unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, beside: &Path, from_launcher: bool, resume: bool) -> bool {
     let mut battery = Battery::open(g.n(), save_path(title, "sav"), beside);
     if !battery.on { w.say("SAUVEGARDE ILLISIBLE, NON REMPLACEE"); }
     let (mut past, mut count) = (Rewind::default(), 0u32);
@@ -395,6 +398,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         }
     }
     let start = Box::new(g.n().clone());
+    if resume { load(w, g.n()); }
     let mut pause: Option<Pause> = None;
     let mut screen: Box<Screen> = Box::new([0; W * H]);
     let (mut tick, mut combo) = (0u32, false);
@@ -493,7 +497,7 @@ pub fn run(rom: &'static [u8], blocks: &[Entry], title: &str) {
     let mut cfg = read_config();
     unsafe {
         let mut w = Window::open(title);
-        play(&mut w, &mut cfg, &mut g, title, &exe.with_extension("sav"), false);
+        play(&mut w, &mut cfg, &mut g, title, &exe.with_extension("sav"), false, std::env::args().any(|a| a == RESUME));
     }
     // Feeds the recompiler: `nes-recomp` reads this file at the next build.
     if let Err(e) = std::fs::write(exe.with_extension("misses.txt"), g.misses()) { eprintln!("misses.txt: {e}"); }
@@ -504,6 +508,12 @@ pub struct Tools { pub out: PathBuf, pub name: fn(&Path) -> String, pub build: f
 
 impl Tools {
     fn exe(&self, rom: &Path) -> PathBuf { self.out.join("target/release").join(format!("{}.exe", (self.name)(rom))) }
+    /// Is this game recompiled, and was it before this program changed?
+    fn made(&self, rom: &Path) -> (bool, bool) {
+        let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let game = time(&self.exe(rom));
+        (game.is_some(), game.is_some() && game < std::env::current_exe().ok().and_then(|p| time(&p)))
+    }
 }
 
 /// Generates and compiles one game after the other, away from the window.
@@ -514,7 +524,11 @@ fn compiler(tools: &Tools, jobs: mpsc::Receiver<PathBuf>, news: mpsc::Sender<(Pa
             let run = std::process::Command::new("cargo").args(["build", "--release", "-p", &(tools.name)(&rom)]).current_dir(&tools.out)
                 .creation_flags(0x0800_0000) // no console window
                 .output().map_err(|_| "RUST N'EST PAS INSTALLE: LE JEU MARCHE QUAND MEME, SANS RECOMPILATION".to_string())?;
-            if run.status.success() { return Ok("RECOMPILE".into()); }
+            if run.status.success() {
+                // Cargo leaves a program that had not changed as it was: it is up to date all the same.
+                let _ = std::fs::File::options().write(true).open(tools.exe(&rom)).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+                return Ok("RECOMPILE".into());
+            }
             let log = String::from_utf8_lossy(&run.stderr).into_owned();
             Err(log.lines().find(|l| l.starts_with("error")).unwrap_or("ECHEC DE LA COMPILATION").to_string())
         });
@@ -526,7 +540,7 @@ pub fn launcher(tools: Tools) {
     let mut cfg = read_config();
     let scan = |cfg: &Config| -> Vec<Game> {
         let mut g = ui::scan(&cfg.dir);
-        for g in &mut g { g.recompiled = tools.exe(&g.path).is_file(); }
+        for g in &mut g { (g.recompiled, g.old) = tools.made(&g.path); }
         g
     };
     let games = scan(&cfg);
@@ -543,6 +557,7 @@ pub fn launcher(tools: Tools) {
         let mut w = Window::open("NES RECOMP");
         let mut screen: Box<Screen> = Box::new([0; W * H]);
         let mut preview: Option<(PathBuf, Result<Loaded, String>)> = None;
+        let mut resumed = false;
         while w.poll(&mut l.cfg) {
             w.pad_input();
             let input = std::mem::take(&mut w.input);
@@ -553,14 +568,24 @@ pub fn launcher(tools: Tools) {
                 Order::Recompile(p) => {
                     if !waiting.contains(&p) { waiting.push(p.clone()); let _ = jobs.send(p); }
                 }
-                Order::Play(p) => {
+                Order::Textures(p) => {
+                    let dir = config_path().with_file_name("textures").join(short(&p));
+                    l.status = match std::fs::create_dir_all(&dir).and_then(|_| std::process::Command::new("explorer").arg(&dir).spawn()) {
+                        Ok(_) => "METTEZ HIRES.TXT ET SES IMAGES DANS CE DOSSIER".into(),
+                        Err(e) => format!("DOSSIER IMPOSSIBLE: {e}"),
+                    };
+                }
+                Order::Play(p, resume) => {
                     preview = None;
                     write_config(&l.cfg);
                     let exe = tools.exe(&p);
-                    if exe.is_file() {
+                    // One made by an earlier version lacks what is new: play it here, and bring it up to date meanwhile.
+                    let (made, old) = tools.made(&p);
+                    if old && !waiting.contains(&p) { waiting.push(p.clone()); let _ = jobs.send(p.clone()); }
+                    if made && !old {
                         // Our console is gone: there is nothing for the game to inherit.
                         let none = std::process::Stdio::null;
-                        match std::process::Command::new(&exe).stdin(none()).stdout(none()).stderr(none()).spawn() {
+                        match std::process::Command::new(&exe).args(resume.then_some(RESUME)).stdin(none()).stdout(none()).stderr(none()).spawn() {
                             Ok(mut child) => {
                                 ShowWindow(w.hwnd, 0);
                                 while matches!(child.try_wait(), Ok(None)) { if !w.poll(&mut l.cfg) { break; } std::thread::sleep(Duration::from_millis(50)); }
@@ -578,7 +603,7 @@ pub fn launcher(tools: Tools) {
                         // Not recompiled yet: the interpreter plays it at full speed all the same.
                         match Loaded::open(&p) {
                             Ok(mut g) => {
-                                let open = play(&mut w, &mut l.cfg, &mut g, &short(&p), &p.with_extension("sav"), true);
+                                let open = play(&mut w, &mut l.cfg, &mut g, &short(&p), &p.with_extension("sav"), true, resume);
                                 let dir = tools.out.join((tools.name)(&p));
                                 let _ = std::fs::create_dir_all(&dir);
                                 let _ = std::fs::write(dir.join("vus.txt"), g.misses());
@@ -592,19 +617,28 @@ pub fn launcher(tools: Tools) {
             }
             while let Ok((p, r)) = news.try_recv() {
                 waiting.retain(|q| *q != p);
-                if r.is_ok() { for g in l.games.iter_mut().filter(|g| g.path == p) { g.recompiled = true; } }
+                if r.is_ok() { for g in l.games.iter_mut().filter(|g| g.path == p) { (g.recompiled, g.old) = (true, false); } }
                 l.status = format!("{}: {}", short(&p), r.unwrap_or_else(|e| e));
             }
             if let Some(p) = waiting.first() {
                 l.status = format!("RECOMPILATION{} {} {}", ".".repeat(l.tick as usize / 20 % 4), short(p), if waiting.len() > 1 { format!("(+{})", waiting.len() - 1) } else { String::new() });
             }
+            if l.still % 30 == 0 { if let Some(g) = l.selected_mut() {
+                g.state = save_path(&g.name, "etat").is_file();
+                g.pack = config_path().with_file_name("textures").join(&g.name).join("hires.txt").is_file();
+            } }
             // Half a second on the same game starts its preview.
             let chosen = l.selected().map(|g| g.path.clone());
             if preview.as_ref().map(|p| &p.0) != chosen.as_ref() { preview = None; }
-            if let (None, Some(p), true) = (&preview, chosen, l.still > 30) { let g = Loaded::open(&p); preview = Some((p, g)); }
+            if let (None, Some(p), true) = (&preview, chosen, l.still > 30) {
+                let mut g = Loaded::open(&p);
+                // Where the player left, if there is a state.
+                resumed = g.as_mut().is_ok_and(|g| std::fs::read(save_path(&short(&p), "etat")).is_ok_and(|d| g.n().restore(&d).is_ok()));
+                preview = Some((p, g));
+            }
             let tick = l.still;
             let shown = match &mut preview {
-                Some((_, Ok(g))) => { g.n().pad[0] = if tick % 128 < 4 { 8 } else { 0 }; g.frame(); Ok(&g.n().fb) }
+                Some((_, Ok(g))) => { g.n().pad[0] = if tick % 128 < 4 && !resumed { 8 } else { 0 }; g.frame(); Ok(&g.n().fb) }
                 Some((_, Err(why))) => Err(why.as_str()),
                 None => Err("..."),
             };
