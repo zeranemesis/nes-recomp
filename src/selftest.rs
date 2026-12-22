@@ -204,8 +204,17 @@ const _: () = {
     assert!(n.nmi);
     n.service();
     assert!(n.nmi && !n.go()); // one more instruction first
+    n.cyc += 2;
     n.service();
     assert!(!n.nmi && n.pc == 0 && n.sp == 0xFA);
+    // CLI, then RTI: a pending interrupt waits, and finds them forbidden again.
+    n.i = 1; n.irq = 2; n.pc = 0; n.sp = 0xFA;
+    n.ram[0] = 0x58; n.ram[1] = 0x40; n.ram[0x1FB] = 4;
+    n.step(); n.service(); n.step(); n.service();
+    assert!(n.sp == 0xFD && n.i == 1);
+    n.i = 0; n.service();
+    assert!(n.sp == 0xFA);
+    n.irq = 0;
     while n.ev != 8 { n.cyc = n.next; n.sync(); }
     // The hit is on line 8, pixel 8: seen at once by a poll, not at the end of the line.
     let line = n.frame_start + 8 * 341;

@@ -177,11 +177,11 @@ impl Nes {
             }
             0x6C => self.pc = self.rd(arg) as u16 | (self.rd(arg & 0xFF00 | arg.wrapping_add(1) & 0xFF) as u16) << 8,
             0x08 => self.push(self.flags() | 0x10),
-            0x28 => { let p = self.pop(); self.set_flags(p); self.set_limit(); }
+            0x28 => { let p = self.pop(); if self.i > p >> 2 & 1 { self.late_at = self.cyc; } self.set_flags(p); self.set_limit(); }
             0x48 => self.push(self.a),
             0x68 => { self.a = self.pop(); self.nz(self.a); }
             0x18 => self.c = 0, 0x38 => self.c = 1,
-            0x58 => { self.i = 0; self.set_limit(); }
+            0x58 => { if self.i != 0 { self.late_at = self.cyc; } self.i = 0; self.set_limit(); }
             0x78 => self.i = 1,
             0xB8 => self.v = 0,
             0xD8 => self.d = 0, 0xF8 => self.d = 1,

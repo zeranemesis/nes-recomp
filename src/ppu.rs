@@ -177,7 +177,7 @@ impl Nes {
         let w = v as u16;
         match r {
             0 => {
-                if v & !self.ctrl & self.status & 0x80 != 0 { self.nmi = true; self.nmi_late = true; }
+                if v & !self.ctrl & self.status & 0x80 != 0 { self.nmi = true; self.late_at = self.cyc; }
                 self.ctrl = v;
                 self.ta = self.ta & !0xC00 | (w & 3) << 10;
             }
