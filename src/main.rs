@@ -165,7 +165,7 @@ fn piece(r: &Rom, bytes: &[u8], start: usize, pc0: u16, fixed: &[u8], cut: impl 
         off += (i.nx - i.pc) as usize;
         pc = i.nx;
         next = (!ends(i.op) && mode(i.op) != REL).then_some(pc);
-        let last = ends(i.op) || may_switch(r, &i) || off & 0x1FFF == 0 || overwrites(&i, moving, pc0, fixed);
+        let last = ends(i.op) || may_switch(r, &i) || off & 0x1FFF == 0 || !fixed.is_empty() && overwrites(&i, moving, pc0, fixed);
         code.push((i, wait));
         if last { break; }
     }
@@ -359,6 +359,11 @@ mod tests {
         let (code, n) = generate(&r, "t", &[], &Loose::new());
         assert_eq!(n, 4);
         assert!(!code.contains("idle"));
+        // A write through a pointer does not cut a block of the ROM.
+        let mut prg = prg.clone();
+        prg[..4].copy_from_slice(&[0x91, 4, 0xC8, 0x60]);
+        let r = Rom { prg: &prg, ..r };
+        assert!(generate(&r, "t", &[], &Loose::new()).0.contains("n.x::<0x91>(0x8002,0x4);n.x::<0xc8>(0x8003,0x0);"));
         assert!(code.contains("fn b0_8000(n:&mut N){loop{n.x::<0xa2>(0x8002,0x3);n.pc=0x8002;return}}"));
         assert!(code.contains("fn b2_8002(n:&mut N){loop{n.x::<0xca>(0x8003,0x0);n.x::<0xd0>(0x8005,0xfd);if n.pc!=0x8005{if n.pc==0x8002&&n.go(){continue}return}"));
     }
