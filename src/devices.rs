@@ -191,7 +191,8 @@ fn bar_codes_are_sent() {
     let prg: &'static [u8] = Box::leak(vec![0; 0x8000].into_boxed_slice());
     let mut n = Box::new(Nes::new(prg, &[], 157, 0));
     assert!(!n.swipe("4901234567890") && !n.swipe("49012345") && n.swipe("4901234567894"));
-    let sent: String = (0..160).map(|i| { n.cyc = i * 1000; if n.scanned() == 1 { '1' } else { '0' } }).collect();
+    let began = n.cyc;
+    let sent: String = (0..160).map(|i| { n.cyc = began + i * 1000; if n.scanned() == 1 { '1' } else { '0' } }).collect();
     // Quiet zone, guard, then 9 as is and 0 turned (first digit 4: ABAABB).
     assert_eq!(&sent[..50], format!("{}010{}{}", "1".repeat(33), "1110100", "1011000"));
     assert!(sent[78..].starts_with("10101"));
