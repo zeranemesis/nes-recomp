@@ -40,10 +40,12 @@ if (isMainThread) {
   parentPort.on('message', rom => {
     const data = readFileSync(join(dir, rom))
     const r = { rom, mapper: data[6] >> 4 | data[7] & 0xF0 }
-    const x = new WebAssembly.Instance(module, {}).exports
+    let x, f = 0
     const bytes = (p, n) => new Uint8Array(x.memory.buffer, p, n)
-    let f = 0
-    try {
+    // A game that shows nothing gets a second chance with idle buttons: some restart whenever Start is pressed.
+    for (const press of [pad, () => 0]) try {
+      x = new WebAssembly.Instance(module, {}).exports
+      f = 0
       const at = x.rom(data.length)
       bytes(at, data.length).set(data)
       r.blocks = x.start()
@@ -51,7 +53,7 @@ if (isMainThread) {
       let most = 0, loud = 0
       const seen = new Set()
       for (; f < pictures; f++) {
-        const d = x.frame(pad(f, pictures), true)
+        const d = x.frame(press(f, pictures), true)
         if (d && r.differs === undefined) { r.differs = f; r.what = d }
         if (f % 30 === 29) {
           const fb = bytes(x.fb(), W * H)
@@ -65,7 +67,8 @@ if (isMainThread) {
       }
       r.colors = most; r.scenes = seen.size; r.loud = loud; r.pc = x.pc().toString(16)
       r.state = r.differs !== undefined ? 'different' : most < 2 ? 'vide' : seen.size < 2 ? 'fige' : 'ok'
-    } catch (e) { r.state = 'panne'; r.why = `${e.message} (image ${f})` }
+      if (r.state !== 'vide' && r.state !== 'fige') break
+    } catch (e) { r.state = 'panne'; r.why = `${e.message} (image ${f})`; break }
     parentPort.postMessage(r)
   })
 }

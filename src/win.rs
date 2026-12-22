@@ -33,6 +33,8 @@ extern "system" {
     fn GetDC(h: Ptr) -> Ptr;
     fn ReleaseDC(h: Ptr, dc: Ptr) -> i32;
     fn GetAsyncKeyState(k: i32) -> i16;
+    fn GetCursorPos(p: *mut [i32; 2]) -> i32;
+    fn ScreenToClient(h: Ptr, p: *mut [i32; 2]) -> i32;
     fn GetForegroundWindow() -> Ptr;
     fn LoadCursorW(i: Ptr, n: Ptr) -> Ptr;
     fn SetProcessDPIAware() -> i32;
@@ -99,20 +101,20 @@ impl Sound {
 struct PadState { packet: u32, buttons: u16, triggers: [u8; 2], lx: i16, ly: i16, rx: i16, ry: i16 }
 type ReadPad = unsafe extern "system" fn(u32, *mut PadState) -> u32;
 /// Xbox-compatible pad, looked up at run time so that the game starts without the DLL.
-struct Pad { read: Option<ReadPad>, wait: u32 }
+struct Pad { read: Option<ReadPad>, wait: [u32; 2] }
 
 impl Pad {
     unsafe fn open() -> Pad {
         let m = LoadLibraryA(b"xinput9_1_0.dll\0".as_ptr());
         let f = if m.is_null() { null() } else { GetProcAddress(m, b"XInputGetState\0".as_ptr()) };
-        Pad { read: if f.is_null() { None } else { Some(std::mem::transmute::<Ptr, ReadPad>(f)) }, wait: 0 }
+        Pad { read: if f.is_null() { None } else { Some(std::mem::transmute::<Ptr, ReadPad>(f)) }, wait: [0; 2] }
     }
-    unsafe fn buttons(&mut self) -> u8 {
+    unsafe fn buttons(&mut self, player: usize) -> u8 {
         let Some(read) = self.read else { return 0 };
         // Asking for an absent pad is slow: retry every two seconds.
-        if self.wait > 0 { self.wait -= 1; return 0; }
+        if self.wait[player] > 0 { self.wait[player] -= 1; return 0; }
         let mut s = PadState::default();
-        if read(0, &mut s) != 0 { self.wait = 120; return 0; }
+        if read(player as u32, &mut s) != 0 { self.wait[player] = 120; return 0; }
         let b = |mask: u16, bit: u8| if s.buttons & mask != 0 { bit } else { 0 };
         let axis = |v: i16, lo: u8, hi: u8| if v < -12000 { lo } else if v > 12000 { hi } else { 0 };
         b(0x1000, 1) | b(0x6000, 2) | b(0x20, 4) | b(0x10, 8) | b(1, 16) | b(2, 32) | b(4, 64) | b(8, 128)
@@ -213,7 +215,7 @@ impl Window {
     /// Buttons of the console, from the keyboard and the pad.
     unsafe fn buttons(&mut self, cfg: &Config) -> u8 {
         if GetForegroundWindow() != self.hwnd { return 0; }
-        let mut b = self.pad.buttons();
+        let mut b = self.pad.buttons(0);
         for (i, &k) in cfg.keys.iter().enumerate() { if GetAsyncKeyState(k as i32) < 0 { b |= 1 << i; } }
         // Z also stands for B: W and Z trade places between keyboards.
         if cfg.keys == DEFAULT_KEYS && GetAsyncKeyState(0x5A) < 0 { b |= 2; }
@@ -224,7 +226,7 @@ impl Window {
 
     /// The pad drives the menus too, repeating while a direction is held.
     unsafe fn pad_input(&mut self) {
-        let b = if GetForegroundWindow() == self.hwnd { self.pad.buttons() } else { 0 };
+        let b = if GetForegroundWindow() == self.hwnd { self.pad.buttons(0) } else { 0 };
         self.repeat = if b != 0 && b == self.held { self.repeat + 1 } else { 0 };
         let new = b & !self.held | if self.repeat > 20 && self.repeat % 4 == 0 { b & 0xF0 } else { 0 };
         self.held = b;
@@ -261,6 +263,16 @@ impl Window {
             if bw > 0 && bh > 0 { PatBlt(dc, bx, by, bw, bh, 0x42); }
         }
         ReleaseDC(self.hwnd, dc);
+    }
+
+    /// Where the mouse points in the picture, and its button: the light gun.
+    unsafe fn mouse(&self, shape: Shape) -> ((i32, i32), bool) {
+        let (mut p, mut rc) = ([0; 2], [0; 4]);
+        GetCursorPos(&mut p);
+        ScreenToClient(self.hwnd, &mut p);
+        GetClientRect(self.hwnd, &mut rc);
+        let (sw, x, y, w, h) = fit(rc[2].max(1), rc[3].max(1), shape);
+        (((W as i32 - sw) / 2 + (p[0] - x) * sw / w.max(1), (p[1] - y) * H as i32 / h.max(1)), GetForegroundWindow() == self.hwnd && GetAsyncKeyState(1) < 0)
     }
 
     fn wait(&mut self, period: Duration) {
@@ -345,10 +357,11 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         let b = w.buttons(cfg);
         // Escape, or Select and Start together on the pad.
         let both = w.held & 12 == 12;
-        w.held = w.pad.buttons();
+        w.held = w.pad.buttons(0);
         if w.input.back || w.held & 12 == 12 && !both && !combo { pause = Some(Pause::new(from_launcher)); }
         combo = both;
-        g.n().pad[0] = b;
+        g.n().pad = [b, w.pad.buttons(1)];
+        if g.n().gun { let (aim, trigger) = w.mouse(shape); g.n().aim = aim; g.n().trigger = trigger; }
         g.frame();
         let n = g.n();
         w.sound.play(&n.pcm[..n.pcm_len], cfg.volume);

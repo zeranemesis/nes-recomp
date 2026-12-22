@@ -6,10 +6,10 @@ const fn mirror(v: u8) -> [u8; 4] { match v & 3 { 0 => VERTICAL, 1 => HORIZONTAL
 
 /// Serial memory of Bandai boards: 24C02, or 24C01 (least significant bit first, no chip address).
 #[derive(Clone, Copy)]
-pub(crate) struct Eeprom { scl: bool, sda: bool, out: bool, state: Ee, after: Ee, bits: u8, shift: u8, addr: u8 }
+pub(crate) struct Eeprom { small: bool, scl: bool, sda: bool, out: bool, state: Ee, after: Ee, bits: u8, shift: u8, addr: u8 }
 #[derive(Clone, Copy, PartialEq)]
 enum Ee { Idle, Chip, Addr, Write, Read, SendAck, WaitAck }
-impl Eeprom { pub(crate) const NEW: Eeprom = Eeprom { scl: false, sda: false, out: true, state: Ee::Idle, after: Ee::Idle, bits: 0, shift: 0, addr: 0 }; }
+impl Eeprom { pub(crate) const NEW: Eeprom = Eeprom { small: false, scl: false, sda: false, out: true, state: Ee::Idle, after: Ee::Idle, bits: 0, shift: 0, addr: 0 }; }
 
 impl Nes {
     pub(crate) const fn board_reset(&mut self) {
@@ -22,7 +22,11 @@ impl Nes {
                 if self.mapper == 32 && self.sub == 1 { self.nt = [0; 4]; }
             }
             68 => self.prg(2, 2, 14),
-            16 | 153 | 157 | 159 => { self.prg(2, 2, 30); if matches!(self.mapper, 16 | 157 | 159) { self.wmap = WRAM; self.ram_len = 256; } }
+            16 | 153 | 157 | 159 => { self.prg(2, 2, 30); 
+                if self.mapper != 153 { self.wmap = WRAM; self.ram_len = 256; self.ee.small = self.mapper == 159; }
+                // Famicom Jump II relies on RAM that is not blank when switched on.
+                else { let mut i = 0; while i < 0x2000 { self.wram[i] = 0xFF; i += 1; } }
+            }
             18 | 19 | 64 | 69 | 75 | 80 | 82 | 85 | 151 | 207 | 210 => {
                 self.prg(3, 1, end - 1);
                 if matches!(self.mapper, 80 | 82 | 207) { self.ram_len = 0x2000; }
@@ -345,8 +349,14 @@ impl Nes {
 
     /// Two-wire protocol; the contents are the first bytes of `wram`.
     const fn eeprom(&mut self, scl: bool, sda: bool) {
-        let small = self.mapper == 159;
         let mut e = self.ee;
+        // The bigger chip is called by its code first; the smaller one gets an address, lowest bit first.
+        if e.scl && !scl && e.bits == 8 && matches!(e.state, Ee::Chip) && e.shift & 0xF0 != 0xA0 {
+            e.small = true;
+            e.state = Ee::Addr;
+            e.shift = e.shift.reverse_bits();
+        }
+        let small = e.small;
         if e.scl && scl && e.sda != sda {
             e.state = if sda { Ee::Idle } else if small { Ee::Addr } else { Ee::Chip };
             e.bits = 0;
@@ -371,7 +381,7 @@ impl Nes {
                     if matches!(e.state, Ee::Read) { e.shift = self.wram[e.addr as usize]; }
                 }
                 _ if e.bits < 8 => {}
-                Ee::Chip => { e.state = Ee::SendAck; e.after = if e.shift & 0xF0 != 0xA0 { Ee::Idle } else if e.shift & 1 != 0 { Ee::Read } else { Ee::Addr }; }
+                Ee::Chip => { e.state = Ee::SendAck; e.after = if e.shift & 1 != 0 { Ee::Read } else { Ee::Addr }; }
                 Ee::Addr => { e.addr = e.shift & mask; e.state = Ee::SendAck; e.after = if small && e.shift & 0x80 != 0 { Ee::Read } else { Ee::Write }; }
                 Ee::Write => {
                     self.wram[e.addr as usize] = e.shift;

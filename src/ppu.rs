@@ -127,6 +127,22 @@ impl Nes {
         }
     }
 
+    /// Light gun: a bright spot under it, drawn by the beam during the last 20 lines or so.
+    pub(crate) const fn sees_light(&mut self) -> bool {
+        self.sync();
+        let beam = (self.dot().saturating_sub(self.frame_start) / 341) as i32;
+        let mut y = if beam < 20 { 0 } else { beam - 20 };
+        while y < beam && y < self.ev as i32 && y < 240 {
+            let mut x = self.aim.0 - 4;
+            while (y - self.aim.1).abs() <= 4 && x <= self.aim.0 + 4 {
+                if x >= 0 && x < W as i32 { let c = self.fb[y as usize * W + x as usize]; if c >= 0x20 && c & 15 < 13 { return true; } }
+                x += 1;
+            }
+            y += 1;
+        }
+        false
+    }
+
     const fn pal_index(a: u16) -> usize { (if a & 0x13 == 0x10 { a & 0x0F } else { a & 0x1F }) as usize }
 
     pub(crate) const fn chr_rd(&self, a: u16) -> u8 {
@@ -174,6 +190,7 @@ impl Nes {
     #[inline(never)]
     pub(crate) const fn ppu_wr(&mut self, r: u16, v: u8) {
         self.sync();
+        if self.cyc < self.warm_at && matches!(r, 0 | 1 | 5 | 6) { return; }
         let w = v as u16;
         match r {
             0 => {

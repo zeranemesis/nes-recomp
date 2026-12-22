@@ -90,6 +90,10 @@ pub struct Nes {
     /// First sprite-0 collision on the line being drawn (`NO_HIT` if none).
     hit_x: u64,
     pub pad: [u8; 2], shift: [u8; 2], strobe: bool,
+    /// Light gun in the second port: the game expects one, where it points in `fb`, its trigger.
+    pub gun: bool, pub aim: (i32, i32), pub trigger: bool,
+    /// The picture unit ignores its main registers until then, while it warms up.
+    warm_at: u64,
     /// European console: slower CPU, 50 pictures per second.
     pub pal50: bool,
     /// Scenery already shown, by world position: `seen_at` tells which place a slot holds.
@@ -101,7 +105,7 @@ pub struct Nes {
 }
 
 /// `flags`: byte 6 of the header, then the submapper.
-pub struct Rom<'a> { pub prg: &'a [u8], pub chr: &'a [u8], pub mapper: u8, pub flags: u16, pub pal: bool, pub ram: usize }
+pub struct Rom<'a> { pub prg: &'a [u8], pub chr: &'a [u8], pub mapper: u8, pub flags: u16, pub pal: bool, pub ram: usize, pub gun: bool }
 
 pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
     if rom.len() < 16 || &rom[..4] != b"NES\x1a" { return Err("pas un fichier iNES".into()); }
@@ -121,7 +125,7 @@ pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
     // Without a submapper, only Fire Hawk's board is guessed.
     let sub = if nes2 { rom[8] >> 4 } else { (mapper == 71) as u8 };
     Ok(Rom { prg: &rom[p..c], chr: &rom[c..e], mapper: mapper as u8, flags: rom[6] as u16 | (sub as u16) << 8,
-        pal: if nes2 { rom[12] & 3 == 1 } else { rom[9] & 1 != 0 }, ram: ram.next_power_of_two().clamp(0x2000, WRAM) })
+        pal: if nes2 { rom[12] & 3 == 1 } else { rom[9] & 1 != 0 }, gun: nes2 && matches!(rom[15] & 0x3F, 8..=10), ram: ram.next_power_of_two().clamp(0x2000, WRAM) })
 }
 
 type Table = Vec<Option<(u16, Block)>>;
@@ -132,6 +136,8 @@ pub fn load(rom: &'static [u8], blocks: &[Entry]) -> Result<(Box<Nes>, Table), S
     for &(off, pc, f) in blocks { table[off as usize] = Some((pc, f)); }
     let mut n = Box::new(Nes::new(r.prg, r.chr, r.mapper, r.flags));
     if n.ram_len == 0x2000 { n.ram_len = r.ram; }
+    n.gun = r.gun;
+    n.warm_at = if r.pal { 33132 } else { 29658 };
     if r.pal { n.europe(); }
     Ok((n, table))
 }
@@ -185,7 +191,7 @@ impl Nes {
             cur: [Band { start: 0, sx: 0, sy: 0, wy: 0, world: 0, scrolled: false, left: false }; BANDS], cur_n: 0,
             old: [Band { start: 0, sx: 0, sy: 0, wy: 0, world: 0, scrolled: false, left: false }; BANDS], old_n: 0, epoch: 0,
             hit_x: ppu::NO_HIT,
-            pad: [0; 2], shift: [0; 2], strobe: false,
+            pad: [0; 2], shift: [0; 2], strobe: false, gun: false, aim: (-99, -99), trigger: false, warm_at: 0,
             pal50: false, seen_at: [u32::MAX; SEEN], seen: [0; SEEN],
             cells: [0; 56], cells_for: [0; 3], cells_stale: true, fb: [0x0F; W * H],
         };
@@ -240,6 +246,7 @@ impl Nes {
         if a == 0x4015 { return self.apu_status(); }
         if a >= 0x4800 && matches!(self.mapper, 5 | 19) { return self.board_rd(a); }
         if a != 0x4016 && a != 0x4017 { return 0; }
+        if self.gun && a == 0x4017 { return 0x40 | (self.trigger as u8) << 4 | (!self.sees_light() as u8) << 3; }
         let p = (a & 1) as usize;
         if self.strobe { self.shift[p] = self.pad[p]; }
         let b = self.shift[p] & 1;
