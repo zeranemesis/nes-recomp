@@ -21,6 +21,8 @@ const fn put(row: &mut Row, i: usize, v: u64) {
 
 /// Dot of each PPU event: 240 visible lines, vblank, flag clear, pre-render line.
 // shortcut: whole lines are drawn at dot 257, so register writes in mid-line apply to the whole line.
+const NOTHING: u16 = u16::MAX;
+
 impl Nes {
     const fn lines(&self) -> u64 { if self.pal50 { 312 } else { 262 } }
     pub(crate) const fn ev_dot(&self, ev: u16) -> u64 {
@@ -213,7 +215,11 @@ impl Nes {
                 let split = self.mapper == 5 && self.ctrl & 0x20 != 0;
                 let sprites = self.chr_map;
                 if split { self.chr_map = self.chr_b; }
-                self.background(&mut row, &mut opaque, cam, y, place >> 3, band.is_some(), wide);
+                if matches!(self.mapper, 5 | 9 | 10) {
+                    self.background::<true>(&mut row, &mut opaque, cam, y, place >> 3, band.is_some(), wide);
+                } else {
+                    self.background::<false>(&mut row, &mut opaque, cam, y, place >> 3, band.is_some(), wide);
+                }
                 if split { self.chr_map = sprites; }
             }
             if self.mask & 16 != 0 { self.sprites(&mut row, &opaque, y as i32, wide); }
@@ -222,7 +228,7 @@ impl Nes {
     }
 
     /// Draws eight pixels at a time, already coloured: one multiplication per palette entry.
-    const fn background(&mut self, row: &mut Row, opaque: &mut Row, cam: i32, y: usize, place: i32, near: bool, wide: bool) {
+    const fn background<const SPECIAL: bool>(&mut self, row: &mut Row, opaque: &mut Row, cam: i32, y: usize, place: i32, near: bool, wide: bool) {
         let m = M as i32;
         // Games with a single-width map hide the column they are redrawing under the left mask.
         let hidden = wide && self.mask & 2 == 0 && self.nt[0] == self.nt[1];
@@ -233,8 +239,8 @@ impl Nes {
         let v = (self.va >> 10 & 2) as usize;
         let pages = [self.nt[v] as usize * 0x400, self.nt[v + 1] as usize * 0x400];
         let mark = near && (fy == 0 || y == 0);
-        let extended = self.mapper == 5 && self.m5[4] & 3 == 1;
-        let latches = matches!(self.mapper, 9 | 10);
+        let extended = SPECIAL && self.mapper == 5 && self.m5[4] & 3 == 1;
+        let latches = SPECIAL && self.mapper != 5;
         let mut wc = (cam + x0) >> 3;
         loop {
             let x = wc * 8 - cam;
@@ -243,19 +249,17 @@ impl Nes {
             let page = pages[(wc >> 5 & 1) as usize];
             let ti = (page | ty << 5 | col) & 0xFFF;
             let visible = x > from && x < 256;
-            let slot = (wc & 511) as usize | (place & 63) as usize * 512;
-            let here = (wc as u32 & 0xFFFF) << 16 | place as u32 & 0xFFFF;
             // What the console holds, else what was last seen at this place of the level.
             let live = visible || self.tags[ti] == wc as i16 && !(hidden && x > -8 && x <= 0);
-            if live || wide && self.seen_at[slot] == here {
+            let old = if live || !wide { NOTHING } else { self.recall(wc, place) };
+            if live || old != NOTHING {
                 let (tile, p) = if live {
                     let at = self.vram[(page | 0x3C0 | ty >> 2 << 3 | col >> 2) & 0xFFF];
                     (self.vram[ti] as u16, ((at >> ((ty & 2) << 1 | col & 2) & 3) << 2) as usize)
-                } else { (self.seen[slot] & 0xFF, (self.seen[slot] >> 8) as usize) };
+                } else { (old & 0xFF, (old >> 8) as usize) };
                 if visible && mark {
                     self.tags[ti] = wc as i16;
-                    self.seen_at[slot] = here;
-                    self.seen[slot] = tile | (p as u16) << 8;
+                    self.remember(wc, place, tile | (p as u16) << 8);
                 }
                 let t = table | tile << 4 | fy;
                 let (mut p, mut lo, mut hi) = (p, self.chr_rd(t), self.chr_rd(t + 8));
@@ -286,6 +290,19 @@ impl Nes {
             put(row, PAD + M + 256, back);
             if self.mask & 2 == 0 { put(row, PAD + M, back); put(opaque, PAD + M, 0); }
         }
+    }
+
+    // Out of line: the drawing loop must keep its registers for the common case.
+    #[inline(never)]
+    const fn remember(&mut self, wc: i32, place: i32, what: u16) {
+        let slot = (wc & 511) as usize | (place & 63) as usize * 512;
+        self.seen_at[slot] = (wc as u32 & 0xFFFF) << 16 | place as u32 & 0xFFFF;
+        self.seen[slot] = what;
+    }
+    #[inline(never)]
+    const fn recall(&self, wc: i32, place: i32) -> u16 {
+        let slot = (wc & 511) as usize | (place & 63) as usize * 512;
+        if self.seen_at[slot] == (wc as u32 & 0xFFFF) << 16 | place as u32 & 0xFFFF { self.seen[slot] } else { NOTHING }
     }
 
     const fn sprites(&mut self, row: &mut Row, opaque: &Row, y: i32, wide: bool) {
