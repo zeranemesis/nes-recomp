@@ -340,6 +340,11 @@ impl Nes {
     #[inline]
     pub const fn go(&self) -> bool { self.cyc < self.limit && !self.nmi && !(self.irq != 0 && self.i == 0) }
 
+    /// What decides of the next interrupt, for investigations.
+    pub const fn timing(&self) -> [u64; 10] {
+        [self.next, self.limit, self.timer_at, self.apu_irq_at(), self.late_at, self.irq as u64, self.irq_cnt as u64, self.irq_en as u64, self.i as u64, self.ev as u64]
+    }
+
     /// Place in the ROM of the code about to run.
     pub const fn code_offset(&self) -> usize { self.prg_map[(self.pc >> 13 & 3) as usize] + (self.pc & 0x1FFF) as usize }
 

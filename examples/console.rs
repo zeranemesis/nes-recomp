@@ -113,6 +113,8 @@ pub extern "C" fn together() -> bool {
         a.cyc == b.cyc && a.pc == b.pc
     }
 }
+#[no_mangle]
+pub extern "C" fn timing(which: usize) -> f64 { unsafe { SIDES[0].n.timing()[which] as f64 } }
 /// CPU clock.
 #[no_mangle]
 pub extern "C" fn clock() -> f64 { unsafe { SIDES[0].n.cyc as f64 } }
