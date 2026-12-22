@@ -128,6 +128,8 @@ pub struct Rom<'a> { pub prg: &'a [u8], pub chr: &'a [u8], pub mapper: u16, pub 
 
 /// Virtual Console releases hold opcodes that call Nintendo's emulator: puts the original ones back.
 pub fn repair(rom: &mut [u8]) {
+    // The copier holds no game to start: it opens its menu instead.
+    if parse(rom).is_ok_and(|r| r.mapper == COPIER) { rom[0x2622..0x2625].copy_from_slice(&[0x4C, 0x80, 0xFF]); }
     // Place, what is there now, first byte of the original.
     const TRAPS: [&[(usize, [u8; 3], u8)]; 6] = [
         &[(0x3C7E2, [0xCF, 0x01, 0x09], 0x29)], // Final Fantasy (Japan)

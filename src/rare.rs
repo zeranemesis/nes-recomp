@@ -79,6 +79,21 @@ impl Nes {
         }
     }
 
+    /// The copier notes what goes to the PPU, and follows its address.
+    #[inline(never)]
+    pub(crate) const fn copier_spy(&mut self, r: u16, v: u8) {
+        const AT: usize = 0x8190;
+        match r {
+            0 | 1 => self.wram[AT + r as usize] = v,
+            5 | 6 => self.wram[AT + (r as usize - 4) * 2 + self.latch as usize] = v,
+            7 => {
+                let a = u16::from_be_bytes([self.wram[AT + 4], self.wram[AT + 5]]).wrapping_add(if self.ctrl & 4 != 0 { 32 } else { 1 });
+                (self.wram[AT + 4], self.wram[AT + 5]) = ((a >> 8) as u8, a as u8);
+            }
+            _ => {}
+        }
+    }
+
     /// Reads that do more than read: tried after every load from an absolute address that may reach them.
     #[inline(never)]
     pub(crate) const fn odd_rd(&mut self, a: u16, v: u8) -> u8 {

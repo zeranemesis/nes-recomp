@@ -203,6 +203,7 @@ impl Nes {
     #[inline(never)]
     pub(crate) const fn ppu_wr(&mut self, r: u16, v: u8) {
         self.sync();
+        if self.mapper == crate::COPIER { self.copier_spy(r, v); }
         let w = v as u16;
         match r {
             0 => {

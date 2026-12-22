@@ -42,14 +42,7 @@ impl Nes {
     const fn mat(&self, i: u32, to: u32) -> u32 { self.key(if matches!(self.device, 0x0C | 0x0E) { i ^ 3 } else { i }, to) }
 
     /// Buttons of a pad. The championship cartridge starts from the second one, held by the staff.
-    const fn held(&self, port: usize) -> u8 {
-        match self.mapper {
-            // Without Right at power-on, the copier starts the game it holds: there is none.
-            crate::COPIER if self.frame < 60 => 0x80,
-            105 if port == 1 => self.pad[1] | self.pad[0] & 8,
-            _ => self.pad[port],
-        }
-    }
+    const fn held(&self, port: usize) -> u8 { if port == 1 && self.mapper == 105 { self.pad[1] | self.pad[0] & 8 } else { self.pad[port] } }
 
     /// The console tells the devices to note what is pressed.
     const fn device_load(&mut self) {
