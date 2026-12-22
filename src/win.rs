@@ -402,6 +402,8 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
     let mut pause: Option<Pause> = None;
     let mut screen: Box<Screen> = Box::new([0; W * H]);
     let (mut tick, mut combo) = (0u32, false);
+    // Buttons still down since a menu: not for the game until they are released.
+    let mut stale = 0xFF;
     let (mut typed, mut still) = (String::new(), 0);
     w.due = Instant::now();
     let open = loop {
@@ -411,6 +413,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         // Every five seconds.
         if tick % 300 == 0 && !battery.keep(g.n()) { w.say("SAUVEGARDE IMPOSSIBLE"); }
         if let Some(p) = &mut pause {
+            stale = 0xFF;
             w.pad_input();
             let choice = p.update(&w.input, cfg);
             screen.copy_from_slice(&g.n().fb);
@@ -440,6 +443,8 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         let front = GetForegroundWindow() == w.hwnd;
         match w.input.key { Some(0x74) if free(0x74) => save(w, g.n()), Some(0x76) if free(0x76) => load(w, g.n()), _ => {} }
         let b = w.buttons(cfg, 0);
+        stale &= b;
+        let b = b & !stale;
         // Backspace or the left trigger goes back in time, Tab or the right one runs four times faster.
         let held = |k: u16, pull: u8| front && (pull > 100 || free(k) && GetAsyncKeyState(k as i32) < 0);
         let (back, fast) = (held(0x08, w.pad.pull[0]), held(0x09, w.pad.pull[1]));
