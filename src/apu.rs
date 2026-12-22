@@ -46,7 +46,7 @@ impl Apu {
     }
 
     const fn seq_time(&self) -> u64 {
-        self.seq_base + match self.seq { 0 => 7457, 1 => 14913, 2 => 22371, _ => if self.five { 37281 } else { 29829 } }
+        self.seq_base + match self.seq { 0 => 7457, 1 => 14913, 2 => 22371, 3 if self.five => 37281, s => 29825 + s as u64 }
     }
 
     /// Adds an output change at clock `t`, spread over two samples.
@@ -123,11 +123,16 @@ impl Apu {
         self.ch[3].at = at;
     }
 
+    /// The 4-step sequence raises its interrupt on three cycles in a row (steps 3 to 5) and clocks on the middle one.
     const fn clock_sequencer(&mut self) {
-        let half = self.seq & 1 != 0;
-        self.clock_units(half);
+        match (self.seq, self.five) {
+            (0 | 2, _) => self.clock_units(false),
+            (1, _) | (3, true) | (4, false) => self.clock_units(true),
+            _ => {}
+        }
         self.seq += 1;
-        if self.seq == 4 { self.seq = 0; self.seq_base += if self.five { 37282 } else { 29830 }; }
+        if self.five && self.seq == 4 { self.seq = 0; self.seq_base += 37282; }
+        else if self.seq == 6 { self.seq = 0; self.seq_base += 29830; }
     }
 
     /// Envelopes and linear counter; with `half`, lengths and sweeps too.
@@ -179,10 +184,17 @@ impl Apu {
 }
 
 impl Nes {
-    /// True while an audio interrupt may fire: the clock must then be followed closely.
-    pub(crate) const fn apu_watch(&self) -> bool {
-        !self.apu.five && !self.apu.inhibit || self.apu.dmc_ctrl & 0x80 != 0 && self.apu.dmc_left > 0
+    /// Earliest clock at which an audio interrupt may fire.
+    pub(crate) const fn apu_irq_at(&self) -> u64 {
+        let a = &self.apu;
+        let frame = if a.five || a.inhibit { u64::MAX } else { a.seq_base + 29828 };
+        let dmc = if a.dmc_ctrl & 0x80 == 0 || a.dmc_left == 0 { u64::MAX }
+            else { a.dmc_at + (a.dmc_left as u64 - 1) * 8 * DMC[(a.dmc_ctrl & 15) as usize] as u64 };
+        if frame < dmc { frame } else { dmc }
     }
+
+    /// Samples still to be read must come from the bank in place so far.
+    pub(crate) const fn dmc_before_switch(&mut self) { if self.apu.dmc_left > 0 { self.apu_run(); } }
 
     pub(crate) const fn apu_run(&mut self) {
         let to = self.cyc;
@@ -196,7 +208,7 @@ impl Nes {
             self.dmc(end);
             self.apu.now = end;
             if end == seq {
-                if self.apu.seq == 3 && !self.apu.five && !self.apu.inhibit { self.irq |= FRAME_IRQ; }
+                if self.apu.seq >= 3 && !self.apu.five && !self.apu.inhibit { self.irq |= FRAME_IRQ; }
                 self.apu.clock_sequencer();
             }
         }
@@ -302,7 +314,7 @@ impl Nes {
                 self.apu.inhibit = v & 0x40 != 0;
                 if self.apu.inhibit { self.irq &= !FRAME_IRQ; }
                 self.apu.seq = 0;
-                self.apu.seq_base = self.cyc + 2 + (self.cyc & 1);
+                self.apu.seq_base = self.cyc + 3 + (self.cyc & 1);
                 if self.apu.five { self.apu.clock_units(true); }
             }
             _ => {}

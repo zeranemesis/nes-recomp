@@ -32,7 +32,7 @@ impl Nes {
     #[inline(never)]
     pub(crate) const fn mapper_wr(&mut self, a: u16, v: u8) {
         self.sync();
-        if self.apu_watch() { self.apu_run(); }
+        self.dmc_before_switch();
         let b = v as usize;
         match self.mapper {
             1 => {

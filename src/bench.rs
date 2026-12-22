@@ -24,17 +24,20 @@ pub fn run(rom: &'static [u8], blocks: &[Entry], frames: u32, image: Option<&str
         println!("{name}: {fps:.0} images/s, {} entrees sans bloc, son {loud} images, image {:016x}", miss.iter().filter(|m| **m != 0).count(), hash);
         if let (0, Some(p)) = (k, image) { std::fs::write(p, bmp(&n.fb)).expect("image"); }
     }
-    // Side by side, every picture must match.
+    // Side by side, every picture and sound must match.
     let ((mut a, table), (mut b, none)) = (load(rom, blocks).expect("ROM"), load(rom, &[]).expect("ROM"));
     let mut miss = vec![0u16; table.len()];
-    let wrong: Vec<u32> = (0..frames).filter(|&f| {
+    let (mut images, mut sounds) = (0, 0);
+    for f in 0..frames {
         a.pad[0] = demo_pad(f);
         b.pad[0] = a.pad[0];
         a.run_frame(&table, &mut miss);
         b.run_frame(&none, &mut miss);
-        a.fb != b.fb || a.pcm != b.pcm
-    }).collect();
-    println!("images et sons identiques: {}/{frames}, premier ecart {:?}", frames as usize - wrong.len(), wrong.first());
+        images += (a.fb == b.fb) as u32;
+        sounds += (a.pcm[..a.pcm_len] == b.pcm[..b.pcm_len]) as u32;
+    }
+    println!("identiques: {images} images et {sounds} sons sur {frames}");
+    if images != frames || sounds != frames { std::process::exit(1); }
 
     // Same protocol as TetaNES's own benchmark: no input, 120 warm-up frames.
     let (mut n, table) = load(rom, blocks).expect("ROM");

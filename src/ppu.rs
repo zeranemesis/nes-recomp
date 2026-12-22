@@ -32,7 +32,7 @@ const fn ring(to: i32, from: i32) -> i32 { ((to - from + 256) & 511) - 256 }
 impl Nes {
     pub(crate) const fn sync(&mut self) {
         while self.cyc >= self.next {
-            if self.apu_watch() { self.apu_run(); }
+            if self.apu_irq_at() <= self.cyc { self.apu_run(); }
             let on = self.mask & 0x18 != 0;
             match self.ev {
                 240 => {

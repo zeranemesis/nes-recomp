@@ -205,7 +205,7 @@ impl Nes {
     /// Interrupts must land on the exact instruction: just before one may occur, the interpreter takes over.
     pub(crate) const fn set_limit(&mut self) {
         let mmc3 = self.irq_en && (self.irq_cnt <= 1 || self.irq_reload);
-        let soon = self.ev == 240 || self.i == 0 && (mmc3 || self.apu_watch());
+        let soon = self.ev == 240 || self.i == 0 && (mmc3 || self.apu_irq_at() <= self.next + MAX_CYCLES);
         self.limit = if soon { self.next.saturating_sub(MAX_CYCLES) } else { self.next };
     }
 
@@ -231,7 +231,11 @@ impl Nes {
         let f = self.frame;
         let mut fallthrough = 0;
         while self.frame == f {
-            if !self.go() { self.service(); }
+            if !self.go() {
+                self.service();
+                // The frame, and its sound, end here whatever comes next.
+                if self.frame != f { break; }
+            }
             let pc = self.pc;
             if pc >= 0x8000 {
                 let off = self.prg_map[(pc >> 13 & 3) as usize] + (pc & 0x1FFF) as usize;
