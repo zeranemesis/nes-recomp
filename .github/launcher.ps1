@@ -23,6 +23,7 @@ Check 'jeu quitte par le menu' ($null -eq (Child))
 foreach ($k in 90,69,84,65) { Key $k }; Key 13; Key 13; Start-Sleep 3; Shot '5-sans-recompilation'
 Key 27; Key 38; Key 13; Start-Sleep 1
 Check 'retour au lanceur' (!$p.HasExited)
+if ([IO.File]::ReadAllBytes("$roms\zeta.nes")[6] -band 2) { Check 'sauvegarde' (Test-Path "$cfg\sauvegardes\zeta.sav") } else { 'LANCEUR sauvegarde: ce jeu n''a pas de pile' }
 Key 13; Key 40; Key 13; Start-Sleep 1; Shot '6-recompilation'
 foreach ($i in 1..60) { if (Test-Path "$games\target\release\nes-zeta.exe") { break }; Start-Sleep 2 }
 Start-Sleep 3; Shot '7-recompile'
