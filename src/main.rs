@@ -137,11 +137,14 @@ pub struct Piece {
 pub fn pieces(r: &Rom, seeds: &[(usize, u16)]) -> Vec<Piece> {
     let leaders = discover(r, seeds);
     leaders.iter().filter_map(|&(start, pc0)| {
-        let (mut off, mut pc, mut code, mut idle, mut next, mut turn) = (start, pc0, vec![], true, None, 0);
+        let (mut off, mut pc, mut code, mut idle, mut next, mut turn, mut spent) = (start, pc0, vec![], true, None, 0, 0);
         loop {
             // An interrupt may return inside a waiting loop: that must not cut it, or the wait could no longer be skipped.
             if off != start && leaders.contains(&(off, pc)) && !(idle && waits(r.prg, off, pc, pc0)) { break; }
             let Some(i) = decode(r.prg, off, pc) else { break };
+            // `discover` cuts here too, but may have dropped that place for a surer one.
+            spent += cost(i.op);
+            if spent > MAX_CYCLES { break; }
             turn += cycles(i.op);
             // Waiting on RAM that only an interrupt can change: jump to the next event.
             let target = i.nx.wrapping_add(i.arg as u8 as i8 as u16);
