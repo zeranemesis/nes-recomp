@@ -411,3 +411,20 @@ const _: () = {
     n.device = 0x0E;
     assert!(n.rd(0x4017) & 0x1E == 0x16);
 };
+
+// A pure tone: the carrier alone, at 440 Hz, comes back 22 times in a twentieth of a second and reaches full scale.
+const _: () = {
+    let mut f = crate::fm::Fm::NEW;
+    // Instrument 0 with a silent modulator, instant attack, no decay.
+    let set = [(1, 0x21), (2, 0x3F), (4, 0xF0), (5, 0xF0), (6, 0x0F), (7, 0x0F), (0x30, 0), (0x10, 34), (0x20, 0x10 | 4 << 1 | 1)];
+    let mut i = 0;
+    while i < set.len() { f.at = set[i].0; f.write(set[i].1); i += 1; }
+    let (mut last, mut turns, mut top, mut i) = (0, 0, 0, 0);
+    while i < 2486 + 500 {
+        let v = f.sample(false);
+        if i >= 500 { if last < 0 && v >= 0 { turns += 1; } if v > top { top = v; } }
+        last = v;
+        i += 1;
+    }
+    assert!(turns >= 21 && turns <= 23 && top > 1900 && top < 2100);
+};

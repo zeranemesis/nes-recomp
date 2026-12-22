@@ -578,6 +578,7 @@ impl Nes {
         match (a >> 12, hi) {
             (8, _) => self.prg(hi as usize, 1, b & 0x3F),
             (9, false) => self.prg(2, 1, b & 0x3F),
+            (9, true) => self.fm_wr(a & 0x20 != 0, v),
             (r @ 0xA..=0xD, _) => self.chr((r as usize - 0xA) * 2 + hi as usize, 1, b),
             (0xE, false) => self.nt = mirror(v),
             (0xE, true) => self.irq_latch = v,
@@ -585,6 +586,12 @@ impl Nes {
             (0xF, true) => self.vrc_ack(),
             _ => {}
         }
+    }
+
+    /// Chooses a register of the FM chip, or writes to it.
+    pub(crate) const fn fm_wr(&mut self, data: bool, v: u8) {
+        self.apu_run();
+        if data { self.apu.fm.write(v); } else { self.apu.fm.at = v; }
     }
 
     // MMC5. Registers $5100-$513F are kept as written in `m5`.

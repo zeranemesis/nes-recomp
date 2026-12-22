@@ -1,13 +1,12 @@
 //! Sound. Channels are advanced lazily, from one output change to the next, so silence costs nothing.
 //! Mixing is the linear approximation documented by NESdev.
-use crate::Nes;
+use crate::{fm::{Fm, FM_STEP}, Nes};
 
 /// Loudness of Sunsoft's 16 volume steps, 3 dB apart.
 const STEPS_5B: [i32; 16] = [0, 1, 1, 2, 3, 5, 7, 11, 15, 22, 31, 44, 63, 89, 126, 177];
 
 pub const SAMPLE_RATE: u32 = 48000;
-/// Samples per CPU cycle, 24-bit fixed point: American then European console.
-/// American, European, and the Dendy: an American sound chip on a slower clock.
+/// Samples per CPU cycle, 24-bit fixed point: American, European, and the Dendy: an American sound chip on a slower clock.
 const STEP: [u64; 3] = [((SAMPLE_RATE as u64) << 24) / 1_789_773, ((SAMPLE_RATE as u64) << 24) / 1_662_607, ((SAMPLE_RATE as u64) << 24) / 1_773_448];
 const LEN: [u8; 32] = [10,254,20,2,40,4,80,6,160,8,60,10,14,12,26,14,12,16,24,18,48,20,96,22,192,24,72,26,16,28,32,30];
 const NOISE: [[u16; 16]; 2] = [
@@ -25,6 +24,7 @@ const DMC_GAIN: i32 = 87;
 const VRC6_GAIN: i32 = 248;
 const SUNSOFT_GAIN: i32 = 50;
 const NAMCO_GAIN: i32 = 66;
+const FM_GAIN: i32 = 3;
 const FRAME_IRQ: u8 = 2;
 const DMC_IRQ: u8 = 4;
 
@@ -45,6 +45,7 @@ pub(crate) struct Apu {
     namco: [u8; 128], pub(crate) namco_at: u8, pub(crate) namco_mute: bool, namco_next: u64, namco_turn: u8, namco_out: [i32; 8], namco_sum: i32,
     /// Sunsoft 5B registers; the last one is the selected register.
     ym: [u8; 17],
+    pub(crate) fm: Fm,
     /// 1 on European consoles: index of the tables above.
     pal: usize,
     now: u64, seq_base: u64, seq: usize, five: bool, inhibit: bool,
@@ -59,7 +60,7 @@ impl Apu {
     pub const fn new() -> Apu {
         const C: Chan = Chan { at: 0, period: 0, step: 0, len: 0, halt: false, on: false, vol: 0, start: false, div: 0, decay: 0, sweep: 0, sweep_div: 0, sweep_reload: false, out: 0 };
         Apu {
-            ch: [C; 7], namco: [0; 128], namco_at: 0, namco_mute: false, namco_next: 0, namco_turn: 7, namco_out: [0; 8], namco_sum: 0, ym: [0; 17], pal: 0, now: 0, seq_base: 0, seq: 0, five: false, inhibit: false,
+            ch: [C; 7], namco: [0; 128], namco_at: 0, namco_mute: false, namco_next: 0, namco_turn: 7, namco_out: [0; 8], namco_sum: 0, ym: [0; 17], fm: Fm::NEW, pal: 0, now: 0, seq_base: 0, seq: 0, five: false, inhibit: false,
             linear: 0, linear_set: 0, linear_reload: false, lfsr: 1, noise_short: false,
             dmc_at: 0, dmc_ctrl: 0, dmc_addr: 0, dmc_len: 0, dmc_ptr: 0xC000, dmc_left: 0,
             dmc_buf: None, dmc_bits: 8, dmc_shift: 0, dmc_quiet: true, dmc_level: 0, dmc_out: 0,
@@ -224,6 +225,15 @@ impl Apu {
         }
     }
 
+    const fn synth(&mut self, end: u64, ym: bool) {
+        while self.fm.next < end {
+            let (old, v) = (self.fm.sum, self.fm.sample(ym));
+            self.fm.sum = v;
+            self.emit(FM_GAIN, v - old, self.fm.next);
+            self.fm.next += FM_STEP;
+        }
+    }
+
     /// The 4-step sequence raises its interrupt on three cycles in a row (steps 3 to 5) and clocks on the middle one.
     const fn clock_sequencer(&mut self) {
         match (self.seq, self.five) {
@@ -311,6 +321,7 @@ impl Nes {
                 5 => { self.apu.pulse(4, end); self.apu.pulse(5, end); }
                 19 => self.apu.namco163(end),
                 24 | 26 => { self.apu.vrc6(4, end); self.apu.vrc6(5, end); self.apu.vrc6(6, end); }
+                85 | 515 => self.apu.synth(end, self.mapper == 515),
                 69 => { self.apu.sunsoft(0, end); self.apu.sunsoft(1, end); self.apu.sunsoft(2, end); }
                 _ => {}
             }

@@ -5,6 +5,7 @@ mod bench;
 mod cpu;
 mod boards;
 pub mod devices;
+mod fm;
 mod mapper;
 mod ppu;
 mod rare;

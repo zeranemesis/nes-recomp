@@ -64,8 +64,8 @@ impl Nes {
                 self.chr(0, 8, (r1 >> 1 & 0x1C | r2 & 3) as usize * 8);
                 self.nt = side(r0 & 1 != 0);
             }
-            // shortcut: the FM chip and the microphone of the karaoke boards stay silent.
-            515 => if a & 0xE00F == 0x8000 { self.prg(0, 2, (b & 0x7F) * 2); },
+            // shortcut: nobody sings, the microphone always reads as silent.
+            515 => if a < 0x8000 { if a & 14 == 0 { self.fm_wr(a & 1 != 0, v); } } else if a & 0xE00F == 0x8000 { self.prg(0, 2, (b & 0x7F) * 2); },
             517 => self.prg(0, 2, b * 2),
             521 => if a == 0x5020 { self.prg(0, 2, (b & 7) * 2); },
             547 => self.qta_wr(a, v),
