@@ -9,7 +9,8 @@ function Key($k) { [U]::keybd_event($k,0,0,[UIntPtr]::Zero); Start-Sleep -m 60; 
 function Shot($name) { $b = New-Object Drawing.Bitmap 976, 579; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$out-$name.png") }
 function Check($what, $ok) { "LANCEUR ${what}: $(if ($ok) { 'ok' } else { $script:bad++; 'ECHEC' })" }
 function Child { Get-Process nes-nova -ErrorAction SilentlyContinue }
-$p = Start-Process $exe -PassThru; Start-Sleep 3; $p.Refresh(); $h = $p.MainWindowHandle
+$p = Start-Process $exe -PassThru; Start-Sleep 3
+foreach ($i in 1..20) { $p.Refresh(); $h = $p.MainWindowHandle; if ($h -ne 0) { break }; Start-Sleep -m 500 }
 Check 'fenetre' ($h -ne 0)
 [void][U]::MoveWindow($h, 0, 0, 976, 579, $true); [void][U]::SetForegroundWindow($h); Start-Sleep 2; Shot '1-liste'
 foreach ($k in 78,79,86,65) { Key $k }; Start-Sleep 2; Shot '2-recherche'

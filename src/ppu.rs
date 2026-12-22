@@ -285,6 +285,7 @@ impl Nes {
         let mut colors = [[0; 3]; 4];
         let mut i = 0;
         while i < 12 { colors[i / 3][i % 3] = self.pal[i / 3 * 4 + i % 3 + 1] as u64 * ONES; i += 1; }
+        let ram = self.chr.is_empty();
         // The first tile starts 0 to 7 pixels before the margin.
         let start = (first * 8 - cam + m + PAD as i32) as usize;
         let (row8, _) = row.split_at_mut(start).1.as_chunks_mut::<8>();
@@ -310,7 +311,8 @@ impl Nes {
                 } else {
                     p = (tile & 3) as usize;
                     let o = (tile & !15) as usize | fy as usize;
-                    (lo, hi) = if o | 8 < self.chr.len() { (self.chr[o], self.chr[o | 8]) } else { (self.chr_at(o), self.chr_at(o | 8)) };
+                    (lo, hi) = if ram { (self.chr_ram[o & 0x3FFF], self.chr_ram[(o | 8) & 0x3FFF]) }
+                        else if o | 8 < self.chr.len() { (self.chr[o], self.chr[o | 8]) } else { (self.chr_at(o), self.chr_at(o | 8)) };
                 }
                 if lo | hi != 0 {
                     let (lo, hi, c) = (SPREAD[lo as usize], SPREAD[hi as usize], &colors[p]);
