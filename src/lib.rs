@@ -289,7 +289,7 @@ impl Nes {
         if self.cyc < self.next { self.cyc += (self.next - 1 - self.cyc) / len * len; }
     }
 
-    const fn service(&mut self) {
+    pub const fn service(&mut self) {
         self.sync();
         if self.nmi { self.nmi = false; self.interrupt(0xFFFA); }
         else if self.irq != 0 && self.i == 0 { self.interrupt(0xFFFE); }
