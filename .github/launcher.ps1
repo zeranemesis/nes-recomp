@@ -21,6 +21,13 @@ Key 27; Start-Sleep 1; Shot '4-pause'; Key 38; Key 13; Start-Sleep 2
 Check 'jeu quitte par le menu' ($null -eq (Child))
 [void][U]::SetForegroundWindow($h); Start-Sleep 1; Key 27 # clears the search
 foreach ($k in 90,69,84,65) { Key $k }; Key 13; Key 13; Start-Sleep 3; Shot '5-sans-recompilation'
+Key 118; Shot '5a-aucun-etat'; Key 116; Start-Sleep 1; Shot '5b-etat-sauve'
+Check 'etat sauve (F5)' (Test-Path "$cfg\sauvegardes\zeta.etat")
+Start-Sleep 5
+if ([IO.File]::ReadAllBytes("$roms\zeta.nes")[6] -band 2) { Check 'pile ecrite pendant le jeu' (Test-Path "$cfg\sauvegardes\zeta.sav") }
+foreach ($k in 9, 8) { [U]::keybd_event($k,0,0,[UIntPtr]::Zero); Start-Sleep 2; Shot "5c-touche-$k"; [U]::keybd_event($k,0,2,[UIntPtr]::Zero); Start-Sleep -m 200 }
+Key 118; Shot '5d-etat-charge'
+Check 'aucun fichier a moitie ecrit' (!(Test-Path "$cfg\sauvegardes\*.tmp"))
 Key 27; Key 38; Key 13; Start-Sleep 1
 Check 'retour au lanceur' (!$p.HasExited)
 if ([IO.File]::ReadAllBytes("$roms\zeta.nes")[6] -band 2) { Check 'sauvegarde' (Test-Path "$cfg\sauvegardes\zeta.sav") } else { 'LANCEUR sauvegarde: ce jeu n''a pas de pile' }

@@ -28,8 +28,9 @@ const FM_GAIN: i32 = 3;
 const FRAME_IRQ: u8 = 2;
 const DMC_IRQ: u8 = 4;
 
+crate::state::fields!(Chan: at period step len halt on vol start div decay sweep sweep_div sweep_reload out; );
 #[derive(Clone, Copy)]
-struct Chan {
+pub(crate) struct Chan {
     /// Clock of the next timer tick.
     at: u64,
     period: u16, step: u8, len: u8, halt: bool, on: bool,
@@ -38,6 +39,7 @@ struct Chan {
     out: i32,
 }
 
+crate::state::fields!(Apu: ch namco namco_at namco_mute namco_next namco_turn namco_out namco_sum ym fm pal now seq_base seq five inhibit linear linear_set linear_reload lfsr noise_short dmc_at dmc_ctrl dmc_addr dmc_len dmc_ptr dmc_left dmc_buf dmc_bits dmc_shift dmc_quiet dmc_level dmc_out pcm5 pcm5_reads delta first acc low; );
 #[derive(Clone)]
 pub(crate) struct Apu {
     ch: [Chan; 7],

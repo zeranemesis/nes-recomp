@@ -4,11 +4,21 @@ use crate::{Nes, WRAM};
 
 const fn mirror(v: u8) -> [u8; 4] { match v & 3 { 0 => VERTICAL, 1 => HORIZONTAL, 2 => [0; 4], _ => [1; 4] } }
 
+crate::state::fields!(Eeprom: small scl sda out state after bits shift addr; );
 /// Serial memory of Bandai boards: 24C02, or 24C01 (least significant bit first, no chip address).
 #[derive(Clone, Copy)]
 pub(crate) struct Eeprom { small: bool, scl: bool, sda: bool, out: bool, state: Ee, after: Ee, bits: u8, shift: u8, addr: u8 }
 #[derive(Clone, Copy, PartialEq)]
 enum Ee { Idle, Chip, Addr, Write, Read, SendAck, WaitAck }
+impl crate::state::Field for Ee {
+    fn put(&self, out: &mut Vec<u8>) { out.push(*self as u8); }
+    fn take(&mut self, from: &mut &[u8]) -> Option<()> {
+        let mut v = 0u8;
+        v.take(from)?;
+        *self = *[Ee::Idle, Ee::Chip, Ee::Addr, Ee::Write, Ee::Read, Ee::SendAck, Ee::WaitAck].get(v as usize)?;
+        Some(())
+    }
+}
 impl Eeprom { pub(crate) const NEW: Eeprom = Eeprom { small: false, scl: false, sda: false, out: true, state: Ee::Idle, after: Ee::Idle, bits: 0, shift: 0, addr: 0 }; }
 
 impl Nes {

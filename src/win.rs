@@ -1,6 +1,7 @@
 //! Minimal Win32 front end: no dependency, and GDI does the scaling.
 use crate::ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen, DEFAULT_KEYS};
-use crate::{devices, filter::Filter, load, pack::Pack, repair, Entry, Misses, Nes, Table, H, SAMPLE_RATE, W};
+use crate::{devices, filter::Filter, load, pack::Pack, state::Rewind, repair, Entry, Misses, Nes, Table, H, SAMPLE_RATE, W};
+use std::io::Write as _;
 use std::{ffi::c_void, mem::size_of, path::{Path, PathBuf}, ptr::null, sync::mpsc, time::{Duration, Instant}};
 
 type Ptr = *const c_void;
@@ -100,21 +101,23 @@ impl Sound {
 #[derive(Default)]
 struct PadState { packet: u32, buttons: u16, triggers: [u8; 2], lx: i16, ly: i16, rx: i16, ry: i16 }
 type ReadPad = unsafe extern "system" fn(u32, *mut PadState) -> u32;
-/// Xbox-compatible pad, looked up at run time so that the game starts without the DLL.
-struct Pad { read: Option<ReadPad>, wait: [u32; 4] }
+/// Xbox-compatible pad, looked up at run time so that the game starts without the DLL. `pull`: triggers of the first one.
+struct Pad { read: Option<ReadPad>, wait: [u32; 4], pull: [u8; 2] }
 
 impl Pad {
     unsafe fn open() -> Pad {
         let m = LoadLibraryA(b"xinput9_1_0.dll\0".as_ptr());
         let f = if m.is_null() { null() } else { GetProcAddress(m, b"XInputGetState\0".as_ptr()) };
-        Pad { read: if f.is_null() { None } else { Some(std::mem::transmute::<Ptr, ReadPad>(f)) }, wait: [0; 4] }
+        Pad { read: if f.is_null() { None } else { Some(std::mem::transmute::<Ptr, ReadPad>(f)) }, wait: [0; 4], pull: [0; 2] }
     }
     unsafe fn buttons(&mut self, player: usize) -> u8 {
+        if player == 0 { self.pull = [0; 2]; }
         let Some(read) = self.read else { return 0 };
         // Asking for an absent pad is slow: retry every two seconds.
         if self.wait[player] > 0 { self.wait[player] -= 1; return 0; }
         let mut s = PadState::default();
         if read(player as u32, &mut s) != 0 { self.wait[player] = 120; return 0; }
+        if player == 0 { self.pull = s.triggers; }
         let b = |mask: u16, bit: u8| if s.buttons & mask != 0 { bit } else { 0 };
         let axis = |v: i16, lo: u8, hi: u8| if v < -12000 { lo } else if v > 12000 { hi } else { 0 };
         b(0x1000, 1) | b(0x6000, 2) | b(0x20, 4) | b(0x10, 8) | b(1, 16) | b(2, 32) | b(4, 64) | b(8, 128)
@@ -160,14 +163,49 @@ fn config_path() -> PathBuf {
 fn read_config() -> Config { Config::read(&std::fs::read_to_string(config_path()).unwrap_or_default()) }
 fn write_config(c: &Config) {
     let p = config_path();
-    if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
-    if let Err(e) = std::fs::write(&p, c.write()) { eprintln!("Reglages non enregistres ({}): {e}", p.display()); }
+    if let Err(e) = write_whole(&p, c.write().as_bytes()) { eprintln!("Reglages non enregistres ({}): {e}", p.display()); }
+}
+
+/// Replaces a file in one go: a crash or a power cut leaves the old one or the new one, never half of it.
+fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; }
+    let mut new = path.as_os_str().to_owned();
+    new.push(format!(".{}.tmp", std::process::id()));
+    let write = || { let mut f = std::fs::File::create(&new)?; f.write_all(data)?; f.sync_all()?; drop(f); std::fs::rename(&new, path) };
+    write().inspect_err(|_| { let _ = std::fs::remove_file(&new); })
+}
+
+/// Memory kept by the battery of the cartridge, written while playing by a thread of its own.
+struct Battery { path: PathBuf, last: Vec<u8>, job: Option<std::thread::JoinHandle<std::io::Result<()>>>, on: bool }
+impl Battery {
+    /// `on` stays false when a save exists but cannot be read: it must not be replaced.
+    fn open(n: &mut Nes, path: PathBuf, beside: &Path) -> Battery {
+        // Saves used to be kept beside the game.
+        let none = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        let read = std::fs::read(&path).or_else(|e| if none(&e) { std::fs::read(beside) } else { Err(e) });
+        let on = !n.battery || match read { Ok(d) if d.len() <= n.wram.len() => { n.wram[..d.len()].copy_from_slice(&d); true } Err(e) => none(&e), _ => false };
+        Battery { path, last: vec![], job: None, on }
+    }
+    /// Writes the memory if it changed; false if the previous writing failed.
+    fn keep(&mut self, n: &Nes) -> bool {
+        let done = self.job.take().is_none_or(|j| matches!(j.join(), Ok(Ok(()))));
+        if !done { self.last.clear(); }
+        let now = &n.wram[..n.ram_len];
+        if self.on && n.battery && self.last != now {
+            self.last = now.to_vec();
+            let (path, data) = (self.path.clone(), self.last.clone());
+            self.job = Some(std::thread::spawn(move || write_whole(&path, &data)));
+        }
+        done
+    }
 }
 
 /// Saved games belong to the title, whether it was recompiled or not.
-fn save_path(title: &str) -> PathBuf { config_path().with_file_name("sauvegardes").join(format!("{title}.sav")) }
+fn save_path(title: &str, kind: &str) -> PathBuf { config_path().with_file_name("sauvegardes").join(format!("{title}.{kind}")) }
 
-struct Window { hwnd: Ptr, dib: Dib, filter: Filter, kind: u8, sound: Sound, pad: Pad, due: Instant, full: bool, place: [i32; 4], input: Input, held: u8, repeat: u32 }
+struct Window { hwnd: Ptr, dib: Dib, filter: Filter, kind: u8, sound: Sound, pad: Pad, due: Instant, full: bool, place: [i32; 4], input: Input, held: u8, repeat: u32,
+    /// Message shown over the picture, for how many more, and that picture.
+    note: (String, u32), noted: Vec<u32> }
 
 impl Window {
     unsafe fn open(title: &str) -> Window {
@@ -179,7 +217,7 @@ impl Window {
         RegisterClassW(&WndClass { style: 3, proc, cls: 0, wnd: 0, inst: null(), icon: null(), cursor: LoadCursorW(null(), 32512 as Ptr), brush: null(), menu: null(), name: class.as_ptr() });
         let hwnd = CreateWindowExW(0, class.as_ptr(), name.as_ptr(), 0x10CF_0000, 100, 100, 1296, 759, null(), null(), null(), null());
         assert!(!hwnd.is_null(), "fenetre refusee par Windows");
-        Window { hwnd, dib, filter: Filter::default(), kind: 0, sound: Sound::open(), pad: Pad::open(), due: Instant::now(), full: false, place: [0; 4], input: Input::default(), held: 0, repeat: 0 }
+        Window { hwnd, dib, filter: Filter::default(), kind: 0, sound: Sound::open(), pad: Pad::open(), due: Instant::now(), full: false, place: [0; 4], input: Input::default(), held: 0, repeat: 0, note: (String::new(), 0), noted: vec![] }
     }
 
     /// Reads messages into `input`; false once the window is closed.
@@ -213,13 +251,15 @@ impl Window {
         true
     }
 
-    /// Buttons of the console, from the keyboard and the pad.
-    unsafe fn buttons(&mut self, cfg: &Config) -> u8 {
+    fn say(&mut self, t: &str) { self.note = (t.into(), 90); }
+
+    /// Buttons of one of the first two players, from the keyboard and the pad.
+    unsafe fn buttons(&mut self, cfg: &Config, player: usize) -> u8 {
         if GetForegroundWindow() != self.hwnd { return 0; }
-        let mut b = self.pad.buttons(0);
-        for (i, &k) in cfg.keys.iter().enumerate() { if GetAsyncKeyState(k as i32) < 0 { b |= 1 << i; } }
+        let mut b = self.pad.buttons(player);
+        for (i, &k) in cfg.keys[player].iter().enumerate() { if GetAsyncKeyState(k as i32) < 0 { b |= 1 << i; } }
         // Z also stands for B: W and Z trade places between keyboards.
-        if cfg.keys == DEFAULT_KEYS && GetAsyncKeyState(0x5A) < 0 { b |= 2; }
+        if player == 0 && cfg.keys[0] == DEFAULT_KEYS && GetAsyncKeyState(0x5A) < 0 { b |= 2; }
         // Opposite directions at once crash some games.
         for both in [0x30, 0xC0] { if b & both == both { b &= !both; } }
         b
@@ -260,10 +300,18 @@ impl Window {
         let (sw, x, y, w, h) = fit(cw, ch, shape);
         let to = (w as usize, h as usize);
         let p = match game { Some(n) if self.filter.pack.is_some() => self.filter.textures(n, sw as usize, to).expect("textures"), _ => self.filter.apply(self.kind, fb, tint, sw as usize, to) };
+        let mut dots = p.dots;
+        if self.note.1 > 0 {
+            self.note.1 -= 1;
+            self.noted.clear();
+            self.noted.extend_from_slice(dots);
+            ui::stamp(&mut self.noted, p.w, p.left, &self.note.0);
+            dots = &self.noted;
+        }
         (self.dib.w, self.dib.h) = (p.w as i32, -(p.h as i32));
         let dc = GetDC(self.hwnd);
         SetStretchBltMode(dc, 3);
-        StretchDIBits(dc, x, y, w, h, p.left as i32, 0, p.wide as i32, p.h as i32, p.dots.as_ptr().cast(), &self.dib, 0, 0x00CC_0020);
+        StretchDIBits(dc, x, y, w, h, p.left as i32, 0, p.wide as i32, p.h as i32, dots.as_ptr().cast(), &self.dib, 0, 0x00CC_0020);
         for (bx, by, bw, bh) in [(0, 0, x, ch), (x + w, 0, cw - x - w, ch), (0, 0, cw, y), (0, y + h, cw, ch - y - h)] {
             if bw > 0 && bh > 0 { PatBlt(dc, bx, by, bw, bh, 0x42); }
         }
@@ -324,11 +372,16 @@ impl Drop for Loaded {
 
 /// Plays until the user leaves; false if the window was closed.
 unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, beside: &Path, from_launcher: bool) -> bool {
-    let sav = save_path(title);
-    if g.n().battery {
-        // Saves used to be kept beside the game.
-        if let Ok(d) = std::fs::read(&sav).or_else(|_| std::fs::read(beside)) { let n = g.n(); if d.len() <= n.wram.len() { n.wram[..d.len()].copy_from_slice(&d); } }
-    }
+    let mut battery = Battery::open(g.n(), save_path(title, "sav"), beside);
+    if !battery.on { w.say("SAUVEGARDE ILLISIBLE, NON REMPLACEE"); }
+    let (mut past, mut count) = (Rewind::default(), 0u32);
+    let states = save_path(title, "etat");
+    let save = |w: &mut Window, n: &Nes| w.say(match write_whole(&states, &n.state()) { Ok(()) => "ETAT SAUVE", Err(_) => "ETAT NON SAUVE" });
+    let load = |w: &mut Window, n: &mut Nes| w.say(match std::fs::read(&states) {
+        Ok(d) => n.restore(&d).err().unwrap_or("ETAT CHARGE"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "AUCUN ETAT SAUVE",
+        Err(_) => "ETAT ILLISIBLE",
+    });
     // A texture pack goes beside the settings: textures\<name of the game>\hires.txt.
     let dir = config_path().with_file_name("textures").join(title);
     // Names come from the pack: none may lead out of its folder.
@@ -351,6 +404,8 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         if !w.poll(cfg) { break false; }
         let shape = if cfg.wide { Shape::Adaptive } else { Shape::Original };
         tick = tick.wrapping_add(1);
+        // Every five seconds.
+        if tick % 300 == 0 && !battery.keep(g.n()) { w.say("SAUVEGARDE IMPOSSIBLE"); }
         if let Some(p) = &mut pause {
             w.pad_input();
             let choice = p.update(&w.input, cfg);
@@ -361,6 +416,8 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
             match choice {
                 Choice::Stay => {}
                 Choice::Resume => pause = None,
+                Choice::Save => { save(w, g.n()); pause = None; }
+                Choice::Load => { load(w, g.n()); pause = None; }
                 Choice::Reset => {
                     // What the battery keeps survives the reset button.
                     let mut fresh = start.clone();
@@ -373,14 +430,24 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
             if pause.is_none() { write_config(cfg); }
             continue;
         }
-        let b = w.buttons(cfg);
+        // Keys the game uses are left to it, on the consoles with a keyboard first of all.
+        let typed_on = devices::keys(g.n().device);
+        let free = |k: u16| !typed_on.contains(&(k as u8)) && !cfg.keys.iter().flatten().any(|&u| u == k);
+        let front = GetForegroundWindow() == w.hwnd;
+        match w.input.key { Some(0x74) if free(0x74) => save(w, g.n()), Some(0x76) if free(0x76) => load(w, g.n()), _ => {} }
+        let b = w.buttons(cfg, 0);
+        // Backspace or the left trigger goes back in time, Tab or the right one runs four times faster.
+        let held = |k: u16, pull: u8| front && (pull > 100 || free(k) && GetAsyncKeyState(k as i32) < 0);
+        let (back, fast) = (held(0x08, w.pad.pull[0]), held(0x09, w.pad.pull[1]));
+        // The second player leaves the keyboard to the games that have one.
+        let second = if typed_on.is_empty() { w.buttons(cfg, 1) } else { w.pad.buttons(1) };
         // Escape, or Select and Start together on the pad.
         let both = w.held & 12 == 12;
         w.held = w.pad.buttons(0);
         if w.input.back || w.held & 12 == 12 && !both && !combo { pause = Some(Pause::new(from_launcher)); }
         combo = both;
         let four = matches!(g.n().device, 2 | 3);
-        g.n().pad = [b, w.pad.buttons(1), if four { w.pad.buttons(2) } else { 0 }, if four { w.pad.buttons(3) } else { 0 }];
+        g.n().pad = [b, second, if four { w.pad.buttons(2) } else { 0 }, if four { w.pad.buttons(3) } else { 0 }];
         if g.n().device > devices::PADS {
             (g.n().aim, g.n().trigger) = w.mouse(shape);
             let here = GetForegroundWindow() == w.hwnd;
@@ -397,21 +464,25 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         }
         g.n().boost = ui::SPEEDS[cfg.speed as usize].1;
         g.n().note_lines(w.filter.pack.as_mut().filter(|_| cfg.textures).map(|p| &mut *p.lines));
-        g.frame();
+        // Three times faster than it was played.
+        if back && tick % 2 == 0 { past.back(g.n()); }
+        for _ in 0..if fast && !back { 4 } else { 1 } {
+            g.frame();
+            count += 1;
+            if !back && count % Rewind::EVERY == 0 { past.push(g.n()); }
+        }
         let n = g.n();
         n.note_lines(None);
-        w.sound.play(&n.pcm[..n.pcm_len], cfg.volume);
+        if !fast && !back { w.sound.play(&n.pcm[..n.pcm_len], cfg.volume); }
         w.show(&n.fb, &n.tint, shape, cfg.textures.then_some(&*n));
         let period = if n.pal50 { Duration::from_nanos(19_997_194) } else { TICK }; // 50.007 Hz in Europe
         w.wait(period);
     };
     w.filter.pack = None;
     cfg.pack = "OUI";
-    let n = g.n();
-    if n.battery {
-        if let Some(d) = sav.parent() { let _ = std::fs::create_dir_all(d); }
-        if let Err(e) = std::fs::write(&sav, &n.wram[..n.ram_len]) { eprintln!("Sauvegarde impossible ({}): {e}", sav.display()); }
-    }
+    // The second call waits for the first, and tries again if it failed.
+    battery.keep(g.n());
+    if !battery.keep(g.n()) && !battery.keep(g.n()) { eprintln!("Sauvegarde impossible ({})", battery.path.display()); }
     write_config(cfg);
     open
 }
@@ -459,7 +530,7 @@ pub fn launcher(tools: Tools) {
         g
     };
     let games = scan(&cfg);
-    if cfg.keys.contains(&0) { cfg.keys = DEFAULT_KEYS; }
+    if cfg.keys[0].contains(&0) { cfg.keys[0] = DEFAULT_KEYS; }
     let mut l = Launcher::new(cfg, games);
     let (jobs, inbox) = mpsc::channel();
     let (outbox, news) = mpsc::channel();
@@ -495,7 +566,8 @@ pub fn launcher(tools: Tools) {
                                 while matches!(child.try_wait(), Ok(None)) { if !w.poll(&mut l.cfg) { break; } std::thread::sleep(Duration::from_millis(50)); }
                                 // The game may have changed the shared settings.
                                 let c = read_config();
-                                (l.cfg.full, l.cfg.wide, l.cfg.filter, l.cfg.speed, l.cfg.textures, l.cfg.volume, l.cfg.keys) = (c.full, c.wide, c.filter, c.speed, c.textures, c.volume, c.keys);
+                                let old = std::mem::take(&mut l.cfg);
+                                l.cfg = Config { dir: old.dir, favorites: old.favorites, recents: old.recents, ..c };
                                 ShowWindow(w.hwnd, 5);
                                 SetForegroundWindow(w.hwnd);
                                 w.due = Instant::now();

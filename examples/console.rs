@@ -144,6 +144,23 @@ pub extern "C" fn missed() -> *const u8 { unsafe { SIDES[1].miss.rom.as_ptr() } 
 /// Instructions run: in blocks, then see `Nes::steps`.
 #[no_mangle]
 pub extern "C" fn share(which: usize) -> f64 { unsafe { if which == 0 { NATIVE as f64 } else { SIDES[1].n.steps[which - 1] as f64 } } }
+static mut PAST: Option<nes_recomp::state::Rewind> = None;
+static mut STATE: Vec<u8> = vec![];
+/// 0 saves the interpreted console, 1 puts that state in both, 2 notes it for going back, 3 goes back, 4 forgets. Size of the state, or -1.
+#[no_mangle]
+pub extern "C" fn state(what: u32) -> i32 {
+    unsafe {
+        let past = PAST.get_or_insert_with(Default::default);
+        match what {
+            0 => STATE = SIDES[0].n.state(),
+            1 => for s in SIDES.iter_mut() { if let Err(e) = s.n.restore(&STATE) { ERROR = e.into(); return -1; } },
+            2 => past.push(&SIDES[0].n),
+            3 => past.back(&mut SIDES[0].n),
+            _ => *past = Default::default(),
+        }
+        STATE.len() as i32
+    }
+}
 /// Reads the memory as the processor would, for investigations.
 #[no_mangle]
 pub extern "C" fn peek(a: u32) -> u8 { unsafe { SIDES[0].n.rd(a as u16) } }

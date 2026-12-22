@@ -62,9 +62,11 @@ const SINE: [u16; 256] = {
 };
 const _: () = assert!(EXP[1] == 3 && EXP[255] == 1018 && SINE[0] == 2137 && SINE[1] == 1731 && SINE[255] == 0);
 
+crate::state::fields!(Slot: state level on phase out; );
 #[derive(Clone, Copy)]
-struct Slot { state: u8, level: i32, on: bool, phase: u32, out: [i32; 2] }
+pub(crate) struct Slot { state: u8, level: i32, on: bool, phase: u32, out: [i32; 2] }
 
+crate::state::fields!(Fm: reg at slot count noise next sum; );
 #[derive(Clone)]
 pub(crate) struct Fm {
     reg: [u8; 0x40], pub(crate) at: u8,

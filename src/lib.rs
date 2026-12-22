@@ -14,6 +14,7 @@ mod png;
 mod mapper;
 mod ppu;
 mod rare;
+pub mod state;
 mod unlicensed;
 // Evaluated by `cargo check` and debug builds only: they would slow down every game build.
 #[cfg(debug_assertions)]
@@ -42,6 +43,7 @@ pub type Block = fn(&mut Nes);
 /// (PRG offset, CPU address, longest time in cycles, code)
 pub type Entry = (u32, u16, u8, Block);
 
+crate::state::fields!(Band: start sx sy wy world scrolled left; );
 /// Consecutive lines sharing one horizontal scroll: playfield, status bar, parallax layer...
 #[derive(Clone, Copy)]
 struct Band {
@@ -60,6 +62,7 @@ const WRAM: usize = 0x10000;
 /// Largest cartridge RAM for patterns.
 const CHR_RAM: usize = 0x10000;
 
+crate::state::fields!(Nes: a x y sp pc nr zr c v i d cyc next limit ev_at timer_at timer_every low sub wide_regs m5 m5_line m5_status m5_mul chr_b count count_from count_mask counting nt_from chr_off ee steps nmi irq late_at sei_at apu ram wram wmap ram_len chr_ram prg_map chr_map nt mapper four battery mr msel mshift mlast irq_latch irq_cnt irq_reload irq_en a12 vram pal oam ctrl mask status oam_addr buf va ta fx line_fx latch ev frame_start frame tags rows cur cur_n old old_n epoch hit_x pad shift strobe device tint aim trigger keys code serial device_row device_half device_out pal50 dendy boost extra hold unheard seen_at seen open uneven on_line oam_new tall tiles cells cells_for cells_stale; prg chr lines fb pcm pcm_len);
 #[derive(Clone)]
 pub struct Nes {
     pub a: u8, pub x: u8, pub y: u8, pub sp: u8, pub pc: u16,

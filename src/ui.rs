@@ -74,6 +74,8 @@ pub struct Input {
 }
 
 pub const DEFAULT_KEYS: [u16; 8] = [0x58, 0x57, 0x10, 0x0D, 0x26, 0x28, 0x25, 0x27];
+/// Second player: IJKL, G, F, T and Y, at the same place on French and English keyboards.
+pub const DEFAULT_KEYS_2: [u16; 8] = [0x47, 0x46, 0x54, 0x59, 0x49, 0x4B, 0x4A, 0x4C];
 const BUTTONS: [&str; 8] = ["A", "B", "SELECT", "START", "HAUT", "BAS", "GAUCHE", "DROITE"];
 
 fn key_name(k: u16) -> String {
@@ -97,11 +99,12 @@ pub struct Config {
     pub textures: bool, pub pack: &'static str,
     /// 0 to 10.
     pub volume: u8,
-    pub keys: [u16; 8],
+    /// Of both players.
+    pub keys: [[u16; 8]; 2],
     pub favorites: Vec<String>, pub recents: Vec<String>,
 }
 impl Default for Config {
-    fn default() -> Config { Config { dir: PathBuf::new(), full: false, wide: true, filter: 1, speed: 0, textures: true, pack: "OUI", volume: 10, keys: DEFAULT_KEYS, favorites: vec![], recents: vec![] } }
+    fn default() -> Config { Config { dir: PathBuf::new(), full: false, wide: true, filter: 1, speed: 0, textures: true, pack: "OUI", volume: 10, keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], favorites: vec![], recents: vec![] } }
 }
 impl Config {
     pub fn read(t: &str) -> Config {
@@ -115,9 +118,9 @@ impl Config {
                 "vitesse" => c.speed = v.parse().ok().filter(|&f| (f as usize) < SPEEDS.len()).unwrap_or(0),
                 "textures" => c.textures = v == "1",
                 "volume" => c.volume = v.parse().unwrap_or(10).min(10),
-                "touches" => {
-                    let k: Vec<u16> = v.split(' ').filter_map(|k| k.parse().ok()).collect();
-                    if let Ok(k) = k.try_into() { c.keys = k; }
+                "touches" | "touches2" => {
+                    let list: Vec<u16> = v.split(' ').filter_map(|k| k.parse().ok()).collect();
+                    if let Ok(list) = list.try_into() { c.keys[(k == "touches2") as usize] = list; }
                 }
                 "favori" => c.favorites.push(v.into()),
                 "recent" => c.recents.push(v.into()),
@@ -127,8 +130,8 @@ impl Config {
         c
     }
     pub fn write(&self) -> String {
-        let keys: Vec<String> = self.keys.iter().map(u16::to_string).collect();
-        let mut t = format!("dossier={}\nplein_ecran={}\nlarge={}\nfiltre={}\nvitesse={}\ntextures={}\nvolume={}\ntouches={}\n", self.dir.display(), self.full as u8, self.wide as u8, self.filter, self.speed, self.textures as u8, self.volume, keys.join(" "));
+        let keys = self.keys.map(|k| k.map(|k| k.to_string()).join(" "));
+        let mut t = format!("dossier={}\nplein_ecran={}\nlarge={}\nfiltre={}\nvitesse={}\ntextures={}\nvolume={}\ntouches={}\ntouches2={}\n", self.dir.display(), self.full as u8, self.wide as u8, self.filter, self.speed, self.textures as u8, self.volume, keys[0], keys[1]);
         for f in &self.favorites { t += &format!("favori={f}\n"); }
         for r in &self.recents { t += &format!("recent={r}\n"); }
         t
@@ -142,9 +145,9 @@ fn step(at: usize, n: usize, i: &Input) -> usize {
 
 /// Settings shared by the launcher and the pause menu.
 #[derive(Clone, Copy, PartialEq)]
-enum Page { Settings, Keys }
+enum Page { Settings, Keys(usize) }
 struct Settings { page: Page, at: usize, waiting: bool }
-const SETTINGS: usize = 7;
+const SETTINGS: usize = 8;
 /// Slowdowns, and the empty lines added to each picture against them (262 = twice the time).
 pub const SPEEDS: [(&str, u64); 3] = [("D'ORIGINE", 0), ("REDUITS", 131), ("SUPPRIMES", 262)];
 /// `at`, one step further or back among `n`.
@@ -154,13 +157,13 @@ impl Settings {
     fn new() -> Settings { Settings { page: Page::Settings, at: 0, waiting: false } }
     /// True once left.
     fn update(&mut self, i: &Input, c: &mut Config) -> bool {
-        if self.page == Page::Keys {
+        if let Page::Keys(player) = self.page {
             if self.waiting {
-                match i.key { Some(0x1B) => self.waiting = false, Some(k) => { c.keys[self.at] = k; self.waiting = false; } None => {} }
+                match i.key { Some(0x1B) => self.waiting = false, Some(k) => { c.keys[player][self.at] = k; self.waiting = false; } None => {} }
                 return false;
             }
-            if i.back { self.page = Page::Settings; self.at = SETTINGS - 1; return false; }
-            if i.ok { if self.at == 8 { c.keys = DEFAULT_KEYS; } else { self.waiting = true; } }
+            if i.back { self.page = Page::Settings; self.at = SETTINGS - 2 + player; return false; }
+            if i.ok { if self.at == 8 { c.keys[player] = [DEFAULT_KEYS, DEFAULT_KEYS_2][player]; } else { self.waiting = true; } }
             self.at = step(self.at, 9, i);
             return false;
         }
@@ -174,23 +177,35 @@ impl Settings {
                 3 => c.filter = turn(c.filter, NAMES.len(), less),
                 4 => c.textures = !c.textures,
                 5 => c.speed = turn(c.speed, SPEEDS.len(), less),
-                _ => if i.ok { self.page = Page::Keys; self.at = 0; return false; },
+                _ => if i.ok { self.page = Page::Keys(self.at + 2 - SETTINGS); self.at = 0; return false; },
             }
         }
         self.at = step(self.at, SETTINGS, i);
         false
     }
     fn draw(&self, s: &mut Screen, c: &Config, tick: u32) {
-        let lines: Vec<(String, String)> = if self.page == Page::Settings {
-            vec![("PLEIN ECRAN".into(), if c.full { "OUI" } else { "NON" }.into()), ("VOLUME".into(), format!("{}/10", c.volume)),
+        let lines: Vec<(String, String)> = match self.page {
+            Page::Settings => vec![("PLEIN ECRAN".into(), if c.full { "OUI" } else { "NON" }.into()), ("VOLUME".into(), format!("{}/10", c.volume)),
                 ("IMAGE".into(), if c.wide { "16:9 ADAPTATIF" } else { "4:3 D'ORIGINE" }.into()),
                 ("FILTRE".into(), NAMES[c.filter as usize].into()), ("TEXTURES HD".into(), if c.textures { c.pack } else { "NON" }.into()),
-                ("RALENTISSEMENTS".into(), SPEEDS[c.speed as usize].0.into()), ("TOUCHES".into(), "...".into())]
-        } else {
-            (0..8).map(|b| (BUTTONS[b].into(), if self.waiting && b == self.at { "APPUYEZ...".into() } else { key_name(c.keys[b]) }))
-                .chain([("REMETTRE A ZERO".to_string(), String::new())]).collect()
+                ("RALENTISSEMENTS".into(), SPEEDS[c.speed as usize].0.into()), ("TOUCHES JOUEUR 1".into(), "...".into()), ("TOUCHES JOUEUR 2".into(), "...".into())],
+            Page::Keys(player) => (0..8).map(|b| (BUTTONS[b].into(), if self.waiting && b == self.at { "APPUYEZ...".into() } else { key_name(c.keys[player][b]) }))
+                .chain([("REMETTRE A ZERO".to_string(), String::new())]).collect(),
         };
-        menu(s, if self.page == Page::Settings { "REGLAGES" } else { "TOUCHES DU CLAVIER" }, &lines, self.at, tick);
+        menu(s, match self.page { Page::Settings => "REGLAGES", Page::Keys(0) => "TOUCHES DU JOUEUR 1", _ => "TOUCHES DU JOUEUR 2" }, &lines, self.at, tick);
+    }
+}
+
+/// Writes a message at the bottom left of a finished picture, `w` dots wide.
+pub fn stamp(dots: &mut [u32], w: usize, left: usize, t: &str) {
+    let h = dots.len() / w;
+    let size = (h / H).max(1);
+    for (y, row) in dots.chunks_exact_mut(w).enumerate().skip(h - 20 * size).take(12 * size) {
+        for (x, o) in row[left..].iter_mut().skip(8 * size).take((t.chars().count() * 8 + 4) * size).enumerate() {
+            let (gx, gy) = ((x / size).wrapping_sub(2), ((y + 20 * size - h) / size).wrapping_sub(2));
+            let on = gy < 8 && t.chars().nth(gx / 8).is_some_and(|c| FONT[(fold(c) as usize).wrapping_sub(32).min(66)] >> (63 - gx % 8 - gy * 8) & 1 != 0);
+            *o = if on { 0xFF_FFFF } else { 0 };
+        }
     }
 }
 
@@ -211,7 +226,7 @@ fn menu(s: &mut Screen, title: &str, lines: &[(String, String)], at: usize, tick
 }
 
 #[derive(PartialEq, Debug)]
-pub enum Choice { Stay, Resume, Reset, Quit }
+pub enum Choice { Stay, Resume, Save, Load, Reset, Quit }
 /// Menu shown over a paused game.
 pub struct Pause { at: usize, settings: Option<Settings>, from_launcher: bool }
 impl Pause {
@@ -219,8 +234,8 @@ impl Pause {
     pub fn update(&mut self, i: &Input, c: &mut Config) -> Choice {
         if let Some(p) = &mut self.settings { if p.update(i, c) { self.settings = None; } return Choice::Stay; }
         if i.back { return Choice::Resume; }
-        if i.ok { match self.at { 0 => return Choice::Resume, 1 => return Choice::Reset, 2 => self.settings = Some(Settings::new()), _ => return Choice::Quit } }
-        self.at = step(self.at, 4, i);
+        if i.ok { match self.at { 0 => return Choice::Resume, 1 => return Choice::Save, 2 => return Choice::Load, 3 => return Choice::Reset, 4 => self.settings = Some(Settings::new()), _ => return Choice::Quit } }
+        self.at = step(self.at, 6, i);
         Choice::Stay
     }
     pub fn draw(&self, s: &mut Screen, c: &Config, title: &str, tick: u32) {
@@ -228,8 +243,9 @@ impl Pause {
         for p in s.iter_mut() { *p = if *p >= 0x10 { *p - 0x10 } else { BLACK }; }
         if let Some(p) = &self.settings { return p.draw(s, c, tick); }
         let quit = if self.from_launcher { "RETOUR AU LANCEUR" } else { "QUITTER" };
-        let lines: Vec<_> = ["REPRENDRE", "RECOMMENCER", "REGLAGES", quit].iter().map(|l| (l.to_string(), String::new())).collect();
+        let lines: Vec<_> = [("REPRENDRE", ""), ("SAUVER L'ETAT", "F5"), ("CHARGER L'ETAT", "F7"), ("RECOMMENCER", ""), ("REGLAGES", ""), (quit, "")].iter().map(|l| (l.0.to_string(), l.1.to_string())).collect();
         menu(s, title, &lines, self.at, tick);
+        for (k, t) in ["EN JEU, TENIR LA TOUCHE:", "TAB: AVANCE RAPIDE", "RETOUR: REVENIR EN ARRIERE"].iter().enumerate() { text(s, M as i32 + 20, 190 + k as i32 * 12, t, CREAM); }
     }
 }
 
@@ -462,14 +478,15 @@ mod tests {
         let mut c = Config { dir: "C:\\Jeux = NES".into(), ..Config::default() };
         let mut p = Pause::new(false);
         let mut press = |f: fn(&mut Input)| { let mut i = Input::default(); f(&mut i); p.update(&i, &mut c) };
-        press(|i| i.down = true); press(|i| i.down = true); press(|i| i.ok = true); // settings
+        press(|i| i.up = true); press(|i| i.up = true); press(|i| i.ok = true); // settings
         press(|i| i.ok = true); // full screen
         press(|i| i.down = true); press(|i| i.left = true); // volume
-        press(|i| i.up = true); press(|i| i.up = true); press(|i| i.ok = true); // keys
+        for _ in 0..3 { press(|i| i.up = true); } press(|i| i.ok = true); // keys of the first player
         press(|i| i.ok = true); press(|i| i.key = Some(0x51)); // A = Q
         press(|i| i.back = true); press(|i| i.back = true);
         assert_eq!(press(|i| i.back = true), Choice::Resume);
-        assert!(c.full && c.volume == 9 && c.keys[0] == 0x51 && c.keys[1] == DEFAULT_KEYS[1]);
+        assert!(c.full && c.volume == 9 && c.keys[0][0] == 0x51 && c.keys[0][1..] == DEFAULT_KEYS[1..] && c.keys[1] == DEFAULT_KEYS_2);
+        c.keys[1][0] = 0x52;
         assert_eq!(Config::read(&c.write()), c);
     }
 
