@@ -236,6 +236,12 @@ impl Battery {
 /// Saved games belong to the title, whether it was recompiled or not.
 fn save_path(title: &str, kind: &str) -> PathBuf { config_path().with_file_name("sauvegardes").join(format!("{title}.{kind}")) }
 
+fn state_path(title: &str, slot: usize) -> PathBuf { save_path(title, &if slot == 0 { "etat".into() } else { format!("etat{}", slot + 1) }) }
+/// The state saved last.
+fn latest(title: &str) -> Option<usize> {
+    (0..ui::SLOTS).filter_map(|k| Some((std::fs::metadata(state_path(title, k)).ok()?.modified().ok()?, k))).max().map(|m| m.1)
+}
+
 /// Cheat codes of a game, one per line.
 fn cheats_path(title: &str) -> PathBuf { config_path().with_file_name("triches").join(format!("{title}.txt")) }
 
@@ -436,13 +442,28 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
     let mut battery = Battery::open(g.n(), save_path(title, "sav"), beside);
     if !battery.on { w.say("SAUVEGARDE ILLISIBLE, NON REMPLACEE"); }
     let (mut past, mut count) = (Rewind::default(), 0u32);
-    let states = save_path(title, "etat");
-    let save = |w: &mut Window, n: &Nes| w.say(match write_whole(&states, &n.state()) { Ok(()) => "ETAT SAUVE", Err(_) => "ETAT NON SAUVE" });
-    let load = |w: &mut Window, n: &mut Nes| w.say(match std::fs::read(&states) {
-        Ok(d) => n.restore(&d).err().unwrap_or("ETAT CHARGE"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "AUCUN ETAT SAUVE",
-        Err(_) => "ETAT ILLISIBLE",
+    let mut slot = latest(title).unwrap_or(0);
+    let save = |w: &mut Window, n: &Nes, k: usize| w.say(&format!("ETAT {} {}", k + 1, match write_whole(&state_path(title, k), &n.state()) { Ok(()) => "SAUVE", Err(_) => "NON SAUVE" }));
+    let load = |w: &mut Window, n: &mut Nes, k: usize| w.say(&match std::fs::read(state_path(title, k)) {
+        Ok(d) => n.restore(&d).err().map_or(format!("ETAT {} CHARGE", k + 1), String::from),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => format!("AUCUN ETAT {}", k + 1),
+        Err(_) => "ETAT ILLISIBLE".into(),
     });
+    // The settings of this game replace the shared ones, which come back at the end.
+    let mut shared = cfg.clone();
+    let own = config_path().with_file_name("jeux").join(format!("{title}.txt"));
+    let mut had = false;
+    if let Ok(t) = std::fs::read_to_string(&own) { cfg.apply(&t); had = true; }
+    cfg.own = Some(had);
+    let keep = |cfg: &Config, shared: &Config| {
+        let mut c = Config { own: None, ..cfg.clone() };
+        if cfg.own == Some(true) {
+            if let Err(e) = write_whole(&own, cfg.look().as_bytes()) { eprintln!("Reglages du jeu non enregistres ({}): {e}", own.display()); }
+            c.apply(&shared.look());
+        } else { let _ = std::fs::remove_file(&own); }
+        write_config(&c);
+        c
+    };
     // A texture pack goes beside the settings: textures\<name of the game>\hires.txt.
     let dir = config_path().with_file_name("textures").join(title);
     // Names come from the pack: none may lead out of its folder.
@@ -463,8 +484,12 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         g.cheated = Some(prg);
     }
     let start = Box::new(g.n().clone());
-    if resume { load(w, g.n()); }
+    if resume { load(w, g.n(), slot); }
     let mut pause: Option<Pause> = None;
+    // Picture of a state, for the menu; console that plays a little ahead.
+    let mut seen: Option<(usize, Option<Box<Screen>>)> = None;
+    let mut ahead: Option<Box<Nes>> = None;
+    let mut was_front = false;
     let mut screen: Box<Screen> = Box::new([0; W * H]);
     let (mut tick, mut combo) = (0u32, false);
     // Buttons still down since a menu: not for the game until they are released.
@@ -481,15 +506,25 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
             stale = 0xFF;
             w.pad_input(&cfg.pad);
             let choice = p.update(&w.input, cfg);
+            slot = p.slot;
+            // Without settings of its own any more, the game takes the shared ones again.
+            if cfg.own == Some(false) { if had { cfg.apply(&shared.look()); } else { shared = cfg.clone(); } }
+            had = cfg.own == Some(true);
+            if seen.as_ref().is_none_or(|s| s.0 != slot) {
+                let mut n = start.clone();
+                let ok = std::fs::read(state_path(title, slot)).is_ok_and(|d| n.restore(&d).is_ok());
+                if ok { n.run_frame(&g.table, &mut g.miss); }
+                seen = Some((slot, ok.then(|| Box::new(n.fb))));
+            }
             screen.copy_from_slice(&g.n().fb);
-            p.draw(&mut screen, cfg, title, tick);
+            p.draw(&mut screen, cfg, title, tick, seen.as_ref().and_then(|s| s.1.as_deref()));
             w.show(&screen, &g.n().tint, shape, None);
             w.wait(TICK);
             match choice {
                 Choice::Stay => {}
                 Choice::Resume => pause = None,
-                Choice::Save => { save(w, g.n()); pause = None; }
-                Choice::Load => { load(w, g.n()); pause = None; }
+                Choice::Save => { save(w, g.n(), slot); pause = None; }
+                Choice::Load => { load(w, g.n(), slot); pause = None; }
                 Choice::Reset => {
                     // What the battery keeps survives the reset button.
                     let mut fresh = start.clone();
@@ -499,14 +534,20 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
                 }
                 Choice::Quit => break true,
             }
-            if pause.is_none() { write_config(cfg); }
+            if pause.is_none() { keep(cfg, &shared); seen = None; }
             continue;
         }
         // Keys the game uses are left to it, on the consoles with a keyboard first of all.
         let typed_on = devices::keys(g.n().device);
         let free = |k: u16| !typed_on.contains(&(k as u8)) && !cfg.keys.iter().flatten().any(|&u| u == k);
         let front = GetForegroundWindow() == w.hwnd;
-        match w.input.key { Some(0x74) if free(0x74) => save(w, g.n()), Some(0x76) if free(0x76) => load(w, g.n()),
+        if was_front && !front && cfg.rest { pause = Some(Pause::new(from_launcher, slot)); }
+        was_front = front;
+        match w.input.key { Some(0x74) if free(0x74) => save(w, g.n(), slot), Some(0x76) if free(0x76) => load(w, g.n(), slot),
+            Some(0x75) if free(0x75) => {
+                slot = (slot + 1) % ui::SLOTS;
+                w.say(&format!("EMPLACEMENT {}: {}", slot + 1, if state_path(title, slot).is_file() { "OCCUPE" } else { "VIDE" }));
+            }
             Some(0x78) if free(0x78) => {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
                 let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
@@ -524,7 +565,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         // Escape, or Select and Start together on the pad.
         let both = w.held & 12 == 12;
         w.held = w.pad.buttons(0, &cfg.pad);
-        if w.input.back || w.held & 12 == 12 && !both && !combo { pause = Some(Pause::new(from_launcher)); }
+        if w.input.back || w.held & 12 == 12 && !both && !combo { pause = Some(Pause::new(from_launcher, slot)); }
         combo = both;
         let four = matches!(g.n().device, 2 | 3);
         g.n().pad = [b, second, if four { w.pad.buttons(2, &cfg.pad) } else { 0 }, if four { w.pad.buttons(3, &cfg.pad) } else { 0 }];
@@ -552,11 +593,22 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
             count += 1;
             if !back && count % Rewind::EVERY == 0 { past.push(g.n()); }
         }
-        let n = g.n();
+        let n = g.n.as_mut().expect("console");
         n.note_lines(None);
         if !fast && !back { w.sound.play(&n.pcm[..n.pcm_len], cfg.volume); }
-        w.show(&n.fb, &n.tint, shape, cfg.textures.then_some(&*n));
-        let period = if n.pal50 { Duration::from_nanos(19_997_194) } else { TICK }; // 50.007 Hz in Europe
+        let pal50 = n.pal50;
+        // What these buttons will show in a moment is shown now; the game itself goes on at its own pace.
+        let mut shown = &*n;
+        if cfg.ahead > 0 && !fast && !back {
+            let a = ahead.get_or_insert_with(|| start.clone());
+            a.as_mut().clone_from(n);
+            a.note_lines(w.filter.pack.as_mut().filter(|_| cfg.textures).map(|p| &mut *p.lines));
+            for _ in 0..cfg.ahead { codes.hold(a); a.run_frame(&g.table, &mut g.miss); }
+            a.note_lines(None);
+            shown = a;
+        }
+        w.show(&shown.fb, &shown.tint, shape, cfg.textures.then_some(shown));
+        let period = if pal50 { Duration::from_nanos(19_997_194) } else { TICK }; // 50.007 Hz in Europe
         w.wait(period);
     };
     w.filter.pack = None;
@@ -564,7 +616,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
     // The second call waits for the first, and tries again if it failed.
     battery.keep(g.n());
     if !battery.keep(g.n()) && !battery.keep(g.n()) { eprintln!("Sauvegarde impossible ({})", battery.path.display()); }
-    write_config(cfg);
+    *cfg = keep(cfg, &shared);
     open
 }
 
@@ -726,7 +778,7 @@ pub fn launcher(tools: Tools) {
                 l.status = format!("RECOMPILATION{} {} {}", ".".repeat(l.tick as usize / 20 % 4), short(p), if waiting.len() > 1 { format!("(+{})", waiting.len() - 1) } else { String::new() });
             }
             if l.still % 30 == 0 { if let Some(g) = l.selected_mut() {
-                g.state = save_path(&g.name, "etat").is_file();
+                g.state = latest(&g.name).is_some();
                 g.pack = config_path().with_file_name("textures").join(&g.name).join("hires.txt").is_file();
             } }
             // Half a second on the same game starts its preview.
@@ -735,7 +787,7 @@ pub fn launcher(tools: Tools) {
             if let (None, Some(p), true) = (&preview, chosen, l.still > 30) {
                 let mut g = Loaded::open(&p);
                 // Where the player left, if there is a state.
-                resumed = g.as_mut().is_ok_and(|g| std::fs::read(save_path(&short(&p), "etat")).is_ok_and(|d| g.n().restore(&d).is_ok()));
+                resumed = g.as_mut().is_ok_and(|g| latest(&short(&p)).and_then(|k| std::fs::read(state_path(&short(&p), k)).ok()).is_some_and(|d| g.n().restore(&d).is_ok()));
                 preview = Some((p, g));
             }
             let tick = l.still;

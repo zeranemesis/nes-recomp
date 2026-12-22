@@ -1,6 +1,7 @@
 # Eight games at once, each in its own 16:9 window.
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type 'using System; using System.Runtime.InteropServices; public class U { [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h,int x,int y,int w,int g,bool r); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern void keybd_event(byte k,byte s,uint f,UIntPtr e); }'
+$cfg = "$env:APPDATA\nes-recomp"; New-Item -ItemType Directory -Force $cfg | Out-Null; [IO.File]::WriteAllText("$cfg\reglages.txt", "pause=0`n") # behind other windows, the games go on
 $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
 $w = [math]::Floor($screen.Width / 3); $h = [math]::Floor($w * 9 / 16) + 24
 $ps = 'nova','stallar','roborun','fixers','epicki','snake','tennis','flappy' | ForEach-Object { Start-Process "games\target\release\nes-$_.exe" -PassThru }

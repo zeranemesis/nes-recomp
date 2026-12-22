@@ -25,6 +25,14 @@ foreach ($k in 90,69,84,65) { Key $k }; Key 13; Key 13; Start-Sleep 3; Shot '5-s
 Key 118; Shot '5a-aucun-etat'; Key 116; Start-Sleep 1; Shot '5b-etat-sauve'
 Key 120; Start-Sleep 1; Shot '5b2-capture'; Check 'capture (F9)' (Test-Path "$env:USERPROFILE\Pictures\nes-recomp\zeta *.png")
 Check 'etat sauve (F5)' (Test-Path "$cfg\sauvegardes\zeta.etat")
+Key 117; Key 116; Start-Sleep 1; Check 'deuxieme etat (F6)' (Test-Path "$cfg\sauvegardes\zeta.etat2")
+Key 27; Key 40; Shot '5b3-etats'
+# Settings of this game only: the last line, then the colours.
+Key 40; Key 40; Key 40; Key 13; Key 38; Key 13; foreach ($i in 1..5) { Key 40 }; Key 39; Shot '5b4-reglages-a-part'; Key 27; Key 27; Start-Sleep 1
+$t = [IO.File]::ReadAllText("$cfg\reglages.txt"); $own = "$cfg\jeux\zeta.txt"
+Check 'reglages a part' ((Test-Path $own) -and [IO.File]::ReadAllText($own).Contains('palette=1') -and $t.Contains('palette=0'))
+$other = Start-Process notepad -PassThru; Start-Sleep 3; [void][U]::SetForegroundWindow($other.MainWindowHandle); Start-Sleep 1; Stop-Process $other.Id; Start-Sleep 1
+[void][U]::SetForegroundWindow($h); Start-Sleep 1; Shot '5b5-pause-seule'; Key 27
 Start-Sleep 5
 if ([IO.File]::ReadAllBytes("$roms\zeta.nes")[6] -band 2) { Check 'pile ecrite pendant le jeu' (Test-Path "$cfg\sauvegardes\zeta.sav") }
 foreach ($k in 9, 8) { [U]::keybd_event($k,0,0,[UIntPtr]::Zero); Start-Sleep 2; Shot "5c-touche-$k"; [U]::keybd_event($k,0,2,[UIntPtr]::Zero); Start-Sleep -m 200 }
@@ -44,7 +52,7 @@ $z = Get-Process nes-zeta -ErrorAction SilentlyContinue; Check 'reprise du jeu r
 if ($z) { [void][U]::MoveWindow($z.MainWindowHandle, 0, 0, 976, 579, $true); [void][U]::SetForegroundWindow($z.MainWindowHandle); Start-Sleep 1; Shot '8-reprise-recompile'; [void]$z.CloseMainWindow(); [void]$z.WaitForExit(5000); Start-Sleep 1 }
 # The site is only asked what it has: nothing is downloaded.
 [void][U]::SetForegroundWindow($h); Start-Sleep 1; Key 27; foreach ($k in 83,85,80,69,82) { Key $k }; Key 13; Shot '9-actions'; Key 40; Key 40; Key 40; Key 13; Start-Sleep 8; Shot '9a-mods'; Key 13; Start-Sleep 8; Shot '9b-fichiers'; Key 27
-Key 9; Shot '9c-reglages'; foreach ($i in 1..9) { Key 40 }; Key 13; Shot '9d-manette'; Key 27; Key 27
+Key 9; Shot '9c-reglages'; foreach ($i in 1..11) { Key 40 }; Key 13; Shot '9d-manette'; Key 27; Key 27
 [void]$p.CloseMainWindow(); Check 'fermeture' ($p.WaitForExit(5000))
 $t = [IO.File]::ReadAllText("$cfg\reglages.txt"); Check 'reglages gardes' ($t.Contains('recent=zeta') -and $t.Contains($roms))
 exit $bad

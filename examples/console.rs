@@ -230,9 +230,9 @@ pub extern "C" fn interface(which: u32) -> *const u8 {
     let press = |l: &mut Launcher, f: fn(&mut Input)| { let mut i = Input::default(); f(&mut i); l.update(&i); };
     if which == 5 {
         out.copy_from_slice(game);
-        let mut p = Pause::new(true);
+        let mut p = Pause::new(true, 0);
         p.update(&Input { down: true, ..Default::default() }, &mut cfg);
-        p.draw(out, &cfg, names.lines().next().unwrap_or(""), 5);
+        p.draw(out, &cfg, names.lines().next().unwrap_or(""), 5, None);
         return out.as_ptr();
     }
     let mut l = Launcher::new(cfg, games);

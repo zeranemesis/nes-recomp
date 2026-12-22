@@ -116,14 +116,25 @@ pub struct Config {
     pub pad: [u32; 4],
     /// Number in `filter::PALETTES`.
     pub palette: u8,
+    /// Pictures computed ahead, to answer the buttons sooner: 0 to 2.
+    pub ahead: u8,
+    /// Pause when another window comes to the front.
+    pub rest: bool,
+    /// In a game: whether it has settings of its own. Never written.
+    pub own: Option<bool>,
     pub favorites: Vec<String>, pub recents: Vec<String>,
 }
 impl Default for Config {
-    fn default() -> Config { Config { dir: PathBuf::new(), full: false, wide: true, filter: 1, speed: 0, textures: true, pack: "OUI", volume: 10, keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], pad: DEFAULT_PAD, palette: 0, favorites: vec![], recents: vec![] } }
+    fn default() -> Config { Config { dir: PathBuf::new(), full: false, wide: true, filter: 1, speed: 0, textures: true, pack: "OUI", volume: 10, keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], pad: DEFAULT_PAD, palette: 0, ahead: 0, rest: true, own: None, favorites: vec![], recents: vec![] } }
 }
 impl Config {
-    pub fn read(t: &str) -> Config {
-        let mut c = Config::default();
+    pub fn read(t: &str) -> Config { let mut c = Config::default(); c.apply(t); c }
+    /// What a game may keep for itself.
+    pub fn look(&self) -> String {
+        format!("large={}\nfiltre={}\nvitesse={}\ntextures={}\npalette={}\navance={}\n", self.wide as u8, self.filter, self.speed, self.textures as u8, self.palette, self.ahead)
+    }
+    pub fn apply(&mut self, t: &str) {
+        let c = self;
         for (k, v) in t.lines().filter_map(|l| l.split_once('=')) {
             match k {
                 "dossier" => c.dir = v.into(),
@@ -139,17 +150,18 @@ impl Config {
                 }
                 "manette" => if let Ok(l) = v.split(' ').filter_map(|k| k.parse().ok()).collect::<Vec<u32>>().try_into() { c.pad = l; },
                 "palette" => c.palette = v.parse().ok().filter(|&f| (f as usize) < PALETTES.len()).unwrap_or(0),
+                "avance" => c.ahead = v.parse().ok().filter(|&f| (f as usize) < AHEAD.len()).unwrap_or(0),
+                "pause" => c.rest = v == "1",
                 "favori" => c.favorites.push(v.into()),
                 "recent" => c.recents.push(v.into()),
                 _ => {}
             }
         }
-        c
     }
     pub fn write(&self) -> String {
         let keys = self.keys.map(|k| k.map(|k| k.to_string()).join(" "));
         let mut t = format!("dossier={}\nplein_ecran={}\nlarge={}\nfiltre={}\nvitesse={}\ntextures={}\nvolume={}\ntouches={}\ntouches2={}\n", self.dir.display(), self.full as u8, self.wide as u8, self.filter, self.speed, self.textures as u8, self.volume, keys[0], keys[1]);
-        t += &format!("manette={}\npalette={}\n", self.pad.map(|k| k.to_string()).join(" "), self.palette);
+        t += &format!("manette={}\npalette={}\navance={}\npause={}\n", self.pad.map(|k| k.to_string()).join(" "), self.palette, self.ahead, self.rest as u8);
         for f in &self.favorites { t += &format!("favori={f}\n"); }
         for r in &self.recents { t += &format!("recent={r}\n"); }
         t
@@ -165,11 +177,14 @@ fn step(at: usize, n: usize, i: &Input) -> usize {
 #[derive(Clone, Copy, PartialEq)]
 enum Page { Settings, Keys(usize), Pad, Help }
 struct Settings { page: Page, at: usize, waiting: bool }
-const SETTINGS: usize = 11;
+const SETTINGS: usize = 13;
 /// Line of the keys of the first player; the second one, the pad and the help follow.
-const KEYS: usize = 7;
+const KEYS: usize = 9;
+const AHEAD: [&str; 3] = ["D'ORIGINE", "+1 IMAGE", "+2 IMAGES"];
+/// Saved states of a game.
+pub const SLOTS: usize = 4;
 /// The other keys, on the keyboard and on the pad.
-const HELP: [(&str, &str); 10] = [("MENU", "ECHAP"), ("PLEIN ECRAN", "F11"), ("SAUVER L'ETAT", "F5"), ("CHARGER L'ETAT", "F7"), ("CAPTURE D'ECRAN", "F9"), ("AVANCE RAPIDE", "TENIR TAB"),
+const HELP: [(&str, &str); 11] = [("MENU", "ECHAP"), ("PLEIN ECRAN", "F11"), ("SAUVER L'ETAT", "F5"), ("CHARGER L'ETAT", "F7"), ("AUTRE EMPLACEMENT", "F6"), ("CAPTURE D'ECRAN", "F9"), ("AVANCE RAPIDE", "TENIR TAB"),
     ("REVENIR", "TENIR RETOUR ARR."), ("MANETTE: MENU", "SEL.+START"), ("  RAPIDE", "GACHETTE DROITE"), ("  REVENIR", "GACHETTE GAUCHE")];
 /// Slowdowns, and the empty lines added to each picture against them (262 = twice the time).
 pub const SPEEDS: [(&str, u64); 3] = [("D'ORIGINE", 0), ("REDUITS", 131), ("SUPPRIMES", 262)];
@@ -218,19 +233,24 @@ impl Settings {
                 4 => c.palette = turn(c.palette, PALETTES.len(), less),
                 5 => c.textures = !c.textures,
                 6 => c.speed = turn(c.speed, SPEEDS.len(), less),
-                10 => { if i.ok { self.page = Page::Help; } return false; }
+                7 => c.ahead = turn(c.ahead, AHEAD.len(), less),
+                8 => c.rest = !c.rest,
+                12 => { if i.ok { self.page = Page::Help; } return false; }
+                SETTINGS => c.own = c.own.map(|o| !o),
                 k => if i.ok { self.page = if k == KEYS + 2 { Page::Pad } else { Page::Keys(k - KEYS) }; self.at = 0; return false; },
             }
         }
-        self.at = step(self.at, SETTINGS, i);
+        self.at = step(self.at, SETTINGS + c.own.is_some() as usize, i);
         false
     }
     fn draw(&self, s: &mut Screen, c: &Config, tick: u32) {
         let lines: Vec<(String, String)> = match self.page {
-            Page::Settings => vec![("PLEIN ECRAN".into(), if c.full { "OUI" } else { "NON" }.into()), ("VOLUME".into(), format!("{}/10", c.volume)),
+            Page::Settings => [("PLEIN ECRAN".into(), if c.full { "OUI" } else { "NON" }.into()), ("VOLUME".into(), format!("{}/10", c.volume)),
                 ("IMAGE".into(), if c.wide { "16:9 ADAPTATIF" } else { "4:3 D'ORIGINE" }.into()),
                 ("FILTRE".into(), NAMES[c.filter as usize].into()), ("COULEURS".into(), PALETTES[c.palette as usize].into()), ("TEXTURES HD".into(), if c.textures { c.pack } else { "NON" }.into()),
-                ("RALENTISSEMENTS".into(), SPEEDS[c.speed as usize].0.into()), ("TOUCHES JOUEUR 1".into(), "...".into()), ("TOUCHES JOUEUR 2".into(), "...".into()), ("MANETTE".into(), "...".into()), ("AUTRES COMMANDES".into(), "...".into())],
+                ("RALENTISSEMENTS".into(), SPEEDS[c.speed as usize].0.into()),
+                ("REPONSE".into(), AHEAD[c.ahead as usize].into()), ("PAUSE HORS FENETRE".into(), if c.rest { "OUI" } else { "NON" }.into()), ("TOUCHES JOUEUR 1".into(), "...".into()), ("TOUCHES JOUEUR 2".into(), "...".into()), ("MANETTE".into(), "...".into()), ("AUTRES COMMANDES".into(), "...".into())].into_iter()
+                .chain(c.own.map(|o| ("REGLAGES A PART".into(), if o { "OUI" } else { "NON" }.into()))).collect(),
             Page::Help => HELP.iter().map(|l| (l.0.into(), l.1.into())).collect(),
             Page::Pad => (0..4).map(|b| (BUTTONS[b].into(), if self.waiting && b == self.at { "APPUYEZ...".into() } else { pad_name(c.pad[b]) }))
                 .chain([("REMETTRE A ZERO".to_string(), String::new())]).collect(),
@@ -256,13 +276,14 @@ pub fn stamp(dots: &mut [u32], w: usize, left: usize, t: &str) {
 
 /// Centred window of at most 240 pixels: it also fits 4:3 pictures.
 fn menu(s: &mut Screen, title: &str, lines: &[(String, String)], at: usize, tick: u32) {
-    let h = 40 + lines.len() as i32 * 14;
+    let high = if lines.len() > 11 { 12 } else { 14 };
+    let h = 40 + lines.len() as i32 * high;
     let (x, y) = (M as i32 + 8, (H as i32 - h) / 2);
     window(s, x, y, 240, h);
     let title = fitted(title, 26, Some(tick));
     text(s, W as i32 / 2 - title.chars().count() as i32 * 4, y + 10, &title, GOLD);
     for (k, (name, value)) in lines.iter().enumerate() {
-        let (ly, on) = (y + 28 + k as i32 * 14, k == at);
+        let (ly, on) = (y + 28 + k as i32 * high, k == at);
         if on && tick / 16 % 4 != 3 { glyph(s, x + 10, ly, ARROW, RED, 1); }
         let c = if on { WHITE } else { GREY };
         text(s, x + 22, ly, name, c);
@@ -273,23 +294,30 @@ fn menu(s: &mut Screen, title: &str, lines: &[(String, String)], at: usize, tick
 #[derive(PartialEq, Debug)]
 pub enum Choice { Stay, Resume, Save, Load, Reset, Quit }
 /// Menu shown over a paused game.
-pub struct Pause { at: usize, settings: Option<Settings>, from_launcher: bool }
+pub struct Pause { at: usize, pub slot: usize, settings: Option<Settings>, from_launcher: bool }
 impl Pause {
-    pub fn new(from_launcher: bool) -> Pause { Pause { at: 0, settings: None, from_launcher } }
+    pub fn new(from_launcher: bool, slot: usize) -> Pause { Pause { at: 0, slot, settings: None, from_launcher } }
     pub fn update(&mut self, i: &Input, c: &mut Config) -> Choice {
         if let Some(p) = &mut self.settings { if p.update(i, c) { self.settings = None; } return Choice::Stay; }
         if i.back { return Choice::Resume; }
         if i.ok { match self.at { 0 => return Choice::Resume, 1 => return Choice::Save, 2 => return Choice::Load, 3 => return Choice::Reset, 4 => self.settings = Some(Settings::new()), _ => return Choice::Quit } }
+        if matches!(self.at, 1 | 2) && i.left != i.right { self.slot = turn(self.slot as u8, SLOTS, i.left) as usize; }
         self.at = step(self.at, 6, i);
         Choice::Stay
     }
-    pub fn draw(&self, s: &mut Screen, c: &Config, title: &str, tick: u32) {
+    /// `state`: picture of the chosen state.
+    pub fn draw(&self, s: &mut Screen, c: &Config, title: &str, tick: u32, state: Option<&Screen>) {
         // Darkens the picture: one palette row down.
         for p in s.iter_mut() { *p = if *p >= 0x10 { *p - 0x10 } else { BLACK }; }
         if let Some(p) = &self.settings { return p.draw(s, c, tick); }
         let quit = if self.from_launcher { "RETOUR AU LANCEUR" } else { "QUITTER" };
-        let lines: Vec<_> = [("REPRENDRE", ""), ("SAUVER L'ETAT", "F5"), ("CHARGER L'ETAT", "F7"), ("RECOMMENCER", ""), ("REGLAGES", ""), (quit, "")].iter().map(|l| (l.0.to_string(), l.1.to_string())).collect();
+        let lines: Vec<_> = ["REPRENDRE", &format!("SAUVER L'ETAT <{}>", self.slot + 1), &format!("CHARGER L'ETAT <{}>", self.slot + 1), "RECOMMENCER", "REGLAGES", quit].iter().map(|l| (l.to_string(), String::new())).collect();
         menu(s, title, &lines, self.at, tick);
+        // The middle of the picture, one pixel in four each way.
+        let (x, y) = (M + 170, 84);
+        rect(s, x as i32 - 1, y as i32 - 1, 66, 62, GOLD);
+        for v in 0..60 { for u in 0..64 { s[(y + v) * W + x + u] = state.map_or(BLACK, |p| p[(v * 4 + 1) * W + M + u * 4 + 1]); } }
+        if state.is_none() { text(s, x as i32 + 16, y as i32 + 26, "VIDE", GREY); }
         for (k, t) in ["EN JEU, TENIR LA TOUCHE:", "TAB: AVANCE RAPIDE", "RETOUR: REVENIR EN ARRIERE"].iter().enumerate() { text(s, M as i32 + 20, 190 + k as i32 * 12, t, CREAM); }
     }
 }
@@ -620,7 +648,7 @@ mod tests {
     #[test]
     fn settings_survive_a_restart() {
         let mut c = Config { dir: "C:\\Jeux = NES".into(), ..Config::default() };
-        let mut p = Pause::new(false);
+        let mut p = Pause::new(false, 0);
         let mut press = |f: fn(&mut Input)| { let mut i = Input::default(); f(&mut i); p.update(&i, &mut c) };
         press(|i| i.up = true); press(|i| i.up = true); press(|i| i.ok = true); // settings
         press(|i| i.ok = true); // full screen
@@ -635,8 +663,18 @@ mod tests {
         let mut s = Settings { page: Page::Pad, at: 1, waiting: true };
         s.update(&Input { pad: 0x8000, back: true, ..Default::default() }, &mut c);
         assert!(!s.waiting && c.pad[1] == 1 << 16 | 1 << 18 | 0x8000 && pad_name(c.pad[1]) == "Y / N1 N3");
-        c.palette = 2;
+        (c.palette, c.ahead, c.rest) = (2, 1, false);
         assert_eq!(Config::read(&c.write()), c);
+        // The settings of a game replace its own share only.
+        let mut game = Config { volume: 3, ..Config::default() };
+        game.apply(&c.look());
+        assert!(game.palette == 2 && game.ahead == 1 && game.volume == 3 && game.rest);
+        // Left goes round the four states.
+        let mut p = Pause::new(false, 0);
+        p.update(&Input { down: true, ..Default::default() }, &mut c);
+        p.update(&Input { left: true, ..Default::default() }, &mut c);
+        assert_eq!((p.slot, p.update(&Input { ok: true, ..Default::default() }, &mut c)), (3, Choice::Save));
+        p.draw(&mut [0; W * H], &c, "JEU", 0, None);
     }
 
     #[test]

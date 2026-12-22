@@ -50,6 +50,10 @@ pub fn run(rom: &'static [u8], blocks: &[Entry], frames: u32, image: Option<&str
     let (mut f, t) = (crate::filter::Filter::default(), Instant::now());
     for k in 0..60 { std::hint::black_box(f.apply(1, &n.fb, &[k & 1; H], 426, (1920, 1080)).dots); }
     println!("lissee en 1080p: {:.2} ms/image", t.elapsed().as_secs_f64() * 1000.0 / 60.0);
+    // One picture ahead: the console copied, then played.
+    let (mut a, t) = (n.clone(), Instant::now());
+    for _ in 0..600 { a.as_mut().clone_from(&n); a.run_frame(&table, &mut miss); }
+    println!("image d'avance: {:.4} ms/image", t.elapsed().as_secs_f64() * 1000.0 / 600.0);
 }
 
 fn bmp(fb: &[u8]) -> Vec<u8> {
