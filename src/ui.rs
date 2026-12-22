@@ -387,6 +387,7 @@ impl Launcher {
 
     /// What the site answered; too late if the player went elsewhere.
     pub fn found(&mut self, rom: &Path, answer: Result<Found, String>) {
+        self.still = 0;
         let waiting = matches!(&self.view, View::Mods { rom: r, list, .. } if r == rom && list.is_empty());
         match answer {
             Ok(Found::Done) => self.status = "TEXTURES HD INSTALLEES".into(),
@@ -399,7 +400,7 @@ impl Launcher {
 
     pub fn update(&mut self, i: &Input) -> Order {
         self.tick = self.tick.wrapping_add(1);
-        self.still = self.still.saturating_add(1);
+        self.still = if i.up || i.down || i.page_up || i.page_down || i.ok { 0 } else { self.still.saturating_add(1) };
         match &mut self.view {
             View::Settings(p) => {
                 // The launcher adds the folder below the shared settings.
@@ -543,9 +544,9 @@ impl Launcher {
             }
             View::Mods { mod_name, list, at, .. } => {
                 let from = at.saturating_sub(4).min(list.len().saturating_sub(10));
-                let mut lines: Vec<_> = list.iter().enumerate().skip(from).take(10).map(|(k, l)| (fitted(&l.0, 25, (k == *at).then_some(self.tick)), String::new())).collect();
+                let mut lines: Vec<_> = list.iter().enumerate().skip(from).take(10).map(|(k, l)| (fitted(&l.0, 25, (k == *at).then_some(self.still)), String::new())).collect();
                 if lines.is_empty() { lines.push(("UN INSTANT...".into(), String::new())); }
-                menu(s, &mod_name.as_ref().map_or("MODS DE GAMEBANANA".into(), |n| format!("TELECHARGER: {n}")), &lines, at - from, self.tick);
+                menu(s, &mod_name.as_ref().map_or("MODS DE GAMEBANANA".into(), |n| format!("TELECHARGER: {n}")), &lines, at - from, self.still);
             }
             View::Folder { path, list, at } => {
                 let from = at.saturating_sub(4).min(list.len().saturating_sub(10));
