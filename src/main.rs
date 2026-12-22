@@ -319,9 +319,9 @@ fn build(out: &Path, path: &Path) -> Result<String, String> {
     }).collect();
     let misses: String = lines.iter().map(|l| format!("{l}\n")).collect();
     let played: &'static [u8] = rom.clone().leak();
-    // shortcut: about a minute of play in each way, the rest comes from `misses.txt`.
+    // shortcut: three minutes of play in each way, the rest comes from `misses.txt`.
     std::thread::scope(|s| {
-        let runs: Vec<_> = (0..4).map(|way| std::thread::Builder::new().stack_size(16 << 20).spawn_scoped(s, move || explore(played, way, 3600))).collect();
+        let runs: Vec<_> = (0..4).map(|way| std::thread::Builder::new().stack_size(16 << 20).spawn_scoped(s, move || explore(played, way, 10800))).collect();
         for t in runs.into_iter().flatten() {
             let met = t.join().unwrap_or_default();
             seeds.extend(missed(&met.rom));
