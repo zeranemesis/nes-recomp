@@ -114,7 +114,12 @@ fn discover(r: &Rom, seeds: &[(usize, u16)]) -> BTreeSet<(usize, u16)> {
         let mut spent = 0;
         loop {
             if off != start && leaders.contains(&(off, pc)) { break; }
-            let Some(i) = decode(r.prg, off, pc, odd) else { break };
+            let Some(i) = decode(r.prg, off, pc, odd) else {
+                // The interpreter runs an instruction astride two banks, then the code goes on.
+                let (op, left) = (r.prg[off], 0x2000 - (off & 0x1FFF));
+                if official(op) && !ends(op) && len(op) as usize > left { add(&mut todo, &mut guesses, sure, Some((off, pc)), pc.wrapping_add(len(op) as u16)); }
+                break
+            };
             spent += cost(i.op);
             if spent > MAX_CYCLES { if sure { &mut todo } else { &mut guesses }.push((off, pc)); break; }
             let here = Some((off, pc));
@@ -372,6 +377,10 @@ mod tests {
         let all = pieces(&r, &[(0x20, 0x8020)], &Loose::new());
         assert_eq!(all.iter().find(|p| p.pc == 0x8020).unwrap().code.len(), 3);
         assert!(decode(&[0x12], 0, 0, true).is_none());
+        // LDA $1234 astride two banks: the code goes on behind it.
+        let mut wide = prg.clone();
+        wide[0x1FFE..0x2002].copy_from_slice(&[0xAD, 0x34, 0x12, 0x60]);
+        assert!(discover(&Rom { prg: &wide, ..r }, &[(0x1FFE, 0x9FFE)]).contains(&(0x2001, 0xA001)));
         let (code, n) = generate(&r, "t", &[], &Loose::new());
         assert_eq!(n, 4);
         assert!(!code.contains("idle"));

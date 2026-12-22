@@ -453,7 +453,7 @@ impl Nes {
     pub fn run_frame(&mut self, table: &Table, miss: &mut Misses) {
         let f = self.frame;
         // The last frame stopped anywhere, which is no block start either.
-        let mut fallthrough = self.pc;
+        let (mut fallthrough, mut place_after) = (self.pc, None);
         while self.frame == f {
             if !self.go() {
                 self.service();
@@ -483,13 +483,17 @@ impl Nes {
                         why = 1 + ram as usize;
                     } else { why = 0; }
                     // Next to an event, the interpreter walks through the middle of a block.
-                    if block.is_none() && pc != fallthrough {
+                    // The same address in another bank is new code all the same.
+                    if block.is_none() && (pc != fallthrough || place_after.is_some_and(|p| p != off)) {
                         if ram { miss.note(pc, self.memory(pc)); } else { miss.rom[off] |= 1 << (pc >> 13 & 3); }
                     }
                 }
             }
             self.steps[why] += 1;
             fallthrough = self.step();
+            // Not after a jump, nor the return of an interrupt.
+            let len = fallthrough.wrapping_sub(pc) as usize;
+            place_after = if len <= 3 { Some(off + len) } else { None };
         }
         self.mix();
     }
