@@ -37,6 +37,7 @@ struct Chan {
     out: i32,
 }
 
+#[derive(Clone)]
 pub(crate) struct Apu {
     ch: [Chan; 7],
     /// Namco 163: its memory holds the waves and the state of up to eight channels.

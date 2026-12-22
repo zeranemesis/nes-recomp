@@ -9,8 +9,11 @@ mod ppu;
 // Evaluated by `cargo check` and debug builds only: they would slow down every game build.
 #[cfg(debug_assertions)]
 mod selftest;
+pub mod ui;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+pub use win::{launcher, Tools};
 
 pub use apu::SAMPLE_RATE;
 pub use cpu::{cycles, len, mode, official, REL};
@@ -44,6 +47,7 @@ const SEEN: usize = 512 * 64;
 /// Largest cartridge RAM.
 const WRAM: usize = 0x10000;
 
+#[derive(Clone)]
 pub struct Nes {
     pub a: u8, pub x: u8, pub y: u8, pub sp: u8, pub pc: u16,
     nr: u8, zr: u8, c: u8, v: u8, i: u8, d: u8,

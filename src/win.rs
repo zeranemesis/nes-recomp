@@ -1,6 +1,7 @@
 //! Minimal Win32 front end: no dependency, and GDI does the scaling.
-use crate::{load, Entry, COLORS, H, SAMPLE_RATE, W};
-use std::{ffi::c_void, mem::size_of, ptr::null, time::{Duration, Instant}};
+use crate::ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen, DEFAULT_KEYS};
+use crate::{load, Entry, Nes, Table, COLORS, H, SAMPLE_RATE, W};
+use std::{ffi::c_void, mem::size_of, path::{Path, PathBuf}, ptr::null, sync::mpsc, time::{Duration, Instant}};
 
 type Ptr = *const c_void;
 #[repr(C)]
@@ -19,6 +20,15 @@ extern "system" {
     fn PostQuitMessage(c: i32);
     fn PeekMessageW(m: *mut Msg, h: Ptr, a: u32, b: u32, r: u32) -> i32;
     fn DispatchMessageW(m: *const Msg) -> isize;
+    fn TranslateMessage(m: *const Msg) -> i32;
+    fn DestroyWindow(h: Ptr) -> i32;
+    fn ShowWindow(h: Ptr, how: i32) -> i32;
+    fn SetForegroundWindow(h: Ptr) -> i32;
+    fn SetWindowLongW(h: Ptr, i: i32, v: i32) -> i32;
+    fn SetWindowPos(h: Ptr, after: Ptr, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
+    fn GetWindowRect(h: Ptr, r: *mut [i32; 4]) -> i32;
+    fn MonitorFromWindow(h: Ptr, flags: u32) -> Ptr;
+    fn GetMonitorInfoW(m: Ptr, i: *mut Monitor) -> i32;
     fn GetClientRect(h: Ptr, r: *mut [i32; 4]) -> i32;
     fn GetDC(h: Ptr) -> Ptr;
     fn ReleaseDC(h: Ptr, dc: Ptr) -> i32;
@@ -44,7 +54,10 @@ extern "system" {
 extern "system" {
     fn LoadLibraryA(name: *const u8) -> Ptr;
     fn GetProcAddress(m: Ptr, name: *const u8) -> Ptr;
+    fn FreeConsole() -> i32;
 }
+#[repr(C)]
+struct Monitor { size: u32, full: [i32; 4], work: [i32; 4], flags: u32 }
 
 #[repr(C)]
 struct WaveFormat { tag: u16, channels: u16, rate: u32, bytes: u32, align: u16, bits: u16, extra: u16 }
@@ -65,7 +78,7 @@ impl Sound {
         for h in s.hdr.iter_mut() { waveOutPrepareHeader(s.out, h, size_of::<WaveHdr>() as u32); }
         s
     }
-    unsafe fn play(&mut self, pcm: &[i16]) {
+    unsafe fn play(&mut self, pcm: &[i16], volume: u8) {
         const QUEUED: u32 = 16;
         if self.out.is_null() { return; }
         // Nothing left playing: put some silence ahead so that small delays stay inaudible.
@@ -73,7 +86,7 @@ impl Sound {
         for k in 0..=silence {
             let i = self.turn;
             if self.hdr[i].flags & QUEUED != 0 { return; }
-            if k < silence { self.pcm[i] = [0; 1024]; } else { self.pcm[i][..pcm.len()].copy_from_slice(pcm); }
+            if k < silence { self.pcm[i] = [0; 1024]; } else { for (o, s) in self.pcm[i].iter_mut().zip(pcm) { *o = (*s as i32 * volume as i32 / 10) as i16; } }
             self.hdr[i].len = pcm.len() as u32 * 2;
             waveOutWrite(self.out, &mut self.hdr[i], size_of::<WaveHdr>() as u32);
             self.turn = (i + 1) % BUFFERS;
@@ -112,86 +125,372 @@ extern "system" fn proc(h: Ptr, m: u32, w: usize, l: isize) -> isize {
     unsafe { DefWindowProcW(h, m, w, l) }
 }
 
+/// How much of the picture to show: the original 4:3, as much as the window allows, or all of it.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape { Original, Adaptive, Whole }
+
 /// (source width, destination x, y, width, height): the view widens with the window, from 256 up to 16:9.
-const fn fit(cw: i32, ch: i32) -> (i32, i32, i32, i32, i32) {
+const fn fit(cw: i32, ch: i32, shape: Shape) -> (i32, i32, i32, i32, i32) {
     let want = 240 * cw / ch;
+    // Original pixels were a little wide: 256 of them fill a 4:3 screen.
+    if matches!(shape, Shape::Original) || matches!(shape, Shape::Whole) && want < 426 {
+        let (sw, a, b) = if matches!(shape, Shape::Original) { (256, 4, 3) } else { (426, 16, 9) };
+        let (dw, dh) = if cw * b > ch * a { (ch * a / b, ch) } else { (cw, cw * b / a) };
+        return (sw, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+    }
     let sw = if want < 256 { 256 } else if want > 426 { 426 } else { want & !1 };
     let (dw, dh) = if want < 256 { (cw, cw * 240 / 256) } else if want > 427 { (ch * 16 / 9, ch) } else { (cw, ch) };
     (sw, (cw - dw) / 2, (ch - dh) / 2, dw, dh)
 }
 const _: () = {
-    assert!(matches!(fit(1920, 1080), (426, 0, 0, 1920, 1080)));
-    assert!(matches!(fit(1024, 768), (320, 0, 0, 1024, 768)));
-    assert!(matches!(fit(3440, 1440), (426, 440, 0, 2560, 1440)));
-    assert!(matches!(fit(600, 1200), (256, 0, 319, 600, 562)));
+    assert!(matches!(fit(1920, 1080, Shape::Adaptive), (426, 0, 0, 1920, 1080)));
+    assert!(matches!(fit(1024, 768, Shape::Adaptive), (320, 0, 0, 1024, 768)));
+    assert!(matches!(fit(3440, 1440, Shape::Adaptive), (426, 440, 0, 2560, 1440)));
+    assert!(matches!(fit(600, 1200, Shape::Adaptive), (256, 0, 319, 600, 562)));
+    assert!(matches!(fit(1920, 1080, Shape::Original), (256, 240, 0, 1440, 1080)));
+    assert!(matches!(fit(1024, 768, Shape::Whole), (426, 0, 96, 1024, 576)));
 };
 
-pub fn run(rom: &'static [u8], blocks: &[Entry], title: &str) {
-    let (mut n, table) = load(rom, blocks).expect("ROM");
-    let mut miss = vec![0u16; table.len()];
+/// Settings are shared by the launcher and every game.
+fn config_path() -> PathBuf {
+    match std::env::var_os("APPDATA") { Some(d) => Path::new(&d).join("nes-recomp").join("reglages.txt"), None => "nes-recomp.txt".into() }
+}
+fn read_config() -> Config { Config::read(&std::fs::read_to_string(config_path()).unwrap_or_default()) }
+fn write_config(c: &Config) {
+    let p = config_path();
+    if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
+    if let Err(e) = std::fs::write(&p, c.write()) { eprintln!("Reglages non enregistres ({}): {e}", p.display()); }
+}
 
-    let exe = std::env::current_exe().expect("chemin du jeu");
-    let sav = exe.with_extension("sav");
-    if n.battery {
-        if let Ok(d) = std::fs::read(&sav) { if d.len() == n.wram.len() { n.wram.copy_from_slice(&d); } }
-    }
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (class, name) = (wide("nes-recomp"), wide(title));
-    let mut dib = Dib { size: 40, w: W as i32, h: -(H as i32), planes: 1, bits: 8, comp: 0, image: 0, xp: 0, yp: 0, used: 64, important: 0, colors: COLORS };
-    dib.image = (W * H) as u32;
+/// Saved games belong to the title, whether it was recompiled or not.
+fn save_path(title: &str) -> PathBuf { config_path().with_file_name("sauvegardes").join(format!("{title}.sav")) }
 
-    unsafe {
+struct Window { hwnd: Ptr, dib: Dib, sound: Sound, pad: Pad, due: Instant, full: bool, place: [i32; 4], input: Input, held: u8, repeat: u32 }
+
+impl Window {
+    unsafe fn open(title: &str) -> Window {
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (class, name) = (wide("nes-recomp"), wide(title));
+        let dib = Dib { size: 40, w: W as i32, h: -(H as i32), planes: 1, bits: 8, comp: 0, image: (W * H) as u32, xp: 0, yp: 0, used: 64, important: 0, colors: COLORS };
         SetProcessDPIAware();
         timeBeginPeriod(1);
         RegisterClassW(&WndClass { style: 3, proc, cls: 0, wnd: 0, inst: null(), icon: null(), cursor: LoadCursorW(null(), 32512 as Ptr), brush: null(), menu: null(), name: class.as_ptr() });
         let hwnd = CreateWindowExW(0, class.as_ptr(), name.as_ptr(), 0x10CF_0000, 100, 100, 1296, 759, null(), null(), null(), null());
         assert!(!hwnd.is_null(), "fenetre refusee par Windows");
-        let (mut sound, mut pad) = (Sound::open(), Pad::open());
-        let period = Duration::from_nanos(if n.pal50 { 19_997_194 } else { 16_639_267 }); // 50.007 or 60.0988 Hz
-        let mut due = Instant::now();
-        let mut m: Msg = std::mem::zeroed();
-        'game: loop {
-            while PeekMessageW(&mut m, null(), 0, 0, 1) != 0 {
-                if m.msg == 0x12 { break 'game; } // WM_QUIT
-                DispatchMessageW(&m);
-            }
-            n.pad[0] = 0;
-            if GetForegroundWindow() == hwnd {
-                n.pad[0] = pad.buttons();
-                // A=X, B=W or Z, Select=Shift, Start=Enter, arrows
-                for (keys, bit) in [([0x58, 0], 1), ([0x57, 0x5A], 2), ([0x10, 0], 4), ([0x0D, 0], 8), ([0x26, 0], 16), ([0x28, 0], 32), ([0x25, 0], 64), ([0x27, 0], 128)] {
-                    if keys.iter().any(|&k| k != 0 && GetAsyncKeyState(k) < 0) { n.pad[0] |= bit; }
-                }
-            }
-            // Opposite directions at once crash some games.
-            for both in [0x30, 0xC0] { if n.pad[0] & both == both { n.pad[0] &= !both; } }
-            n.run_frame(&table, &mut miss);
-            sound.play(&n.pcm[..n.pcm_len]);
+        Window { hwnd, dib, sound: Sound::open(), pad: Pad::open(), due: Instant::now(), full: false, place: [0; 4], input: Input::default(), held: 0, repeat: 0 }
+    }
 
-            let mut rc = [0; 4];
-            GetClientRect(hwnd, &mut rc);
-            let (cw, ch) = (rc[2], rc[3]);
-            if cw > 0 && ch > 0 {
-                let (sw, x, y, w, h) = fit(cw, ch);
-                let dc = GetDC(hwnd);
-                SetStretchBltMode(dc, 3);
-                StretchDIBits(dc, x, y, w, h, (W as i32 - sw) / 2, 0, sw, H as i32, n.fb.as_ptr().cast(), &dib, 0, 0x00CC_0020);
-                for (bx, by, bw, bh) in [(0, 0, x, ch), (x + w, 0, cw - x - w, ch), (0, 0, cw, y), (0, y + h, cw, ch - y - h)] {
-                    if bw > 0 && bh > 0 { PatBlt(dc, bx, by, bw, bh, 0x42); }
+    /// Reads messages into `input`; false once the window is closed.
+    unsafe fn poll(&mut self, cfg: &mut Config) -> bool {
+        self.input = Input::default();
+        let mut m: Msg = std::mem::zeroed();
+        while PeekMessageW(&mut m, null(), 0, 0, 1) != 0 {
+            let i = &mut self.input;
+            match m.msg {
+                0x12 => return false, // WM_QUIT
+                0x100 | 0x104 => { // WM_KEYDOWN, WM_SYSKEYDOWN
+                    // Bit 30: the key was already down.
+                    if m.l & 1 << 30 == 0 { i.key = Some(m.w as u16); }
+                    match m.w {
+                        0x26 => i.up = true, 0x28 => i.down = true, 0x25 => i.left = true, 0x27 => i.right = true,
+                        0x0D if m.msg == 0x104 => cfg.full = !cfg.full, // Alt+Enter
+                        0x0D => i.ok |= m.l & 1 << 30 == 0, 0x1B => i.back |= m.l & 1 << 30 == 0,
+                        0x7A => cfg.full = !cfg.full, // F11
+                        0x09 => i.menu = true, 0x21 => i.page_up = true, 0x22 => i.page_down = true, 0x08 => i.erase = true,
+                        _ => {}
+                    }
                 }
-                ReleaseDC(hwnd, dc);
+                0x102 => if let Some(c) = char::from_u32(m.w as u32) { if !c.is_control() { i.text.push(c); } },
+                _ => {}
             }
-            due += period;
-            match due.checked_duration_since(Instant::now()) {
-                Some(d) => std::thread::sleep(d),
-                None => due = Instant::now(),
-            }
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        if cfg.full != self.full { self.set_full(cfg.full); }
+        true
+    }
+
+    /// Buttons of the console, from the keyboard and the pad.
+    unsafe fn buttons(&mut self, cfg: &Config) -> u8 {
+        if GetForegroundWindow() != self.hwnd { return 0; }
+        let mut b = self.pad.buttons();
+        for (i, &k) in cfg.keys.iter().enumerate() { if GetAsyncKeyState(k as i32) < 0 { b |= 1 << i; } }
+        // Z also stands for B: W and Z trade places between keyboards.
+        if cfg.keys == DEFAULT_KEYS && GetAsyncKeyState(0x5A) < 0 { b |= 2; }
+        // Opposite directions at once crash some games.
+        for both in [0x30, 0xC0] { if b & both == both { b &= !both; } }
+        b
+    }
+
+    /// The pad drives the menus too, repeating while a direction is held.
+    unsafe fn pad_input(&mut self) {
+        let b = if GetForegroundWindow() == self.hwnd { self.pad.buttons() } else { 0 };
+        self.repeat = if b != 0 && b == self.held { self.repeat + 1 } else { 0 };
+        let new = b & !self.held | if self.repeat > 20 && self.repeat % 4 == 0 { b & 0xF0 } else { 0 };
+        self.held = b;
+        let i = &mut self.input;
+        i.ok |= new & 9 != 0; i.back |= new & 2 != 0; i.menu |= new & 4 != 0;
+        i.up |= new & 16 != 0; i.down |= new & 32 != 0; i.left |= new & 64 != 0; i.right |= new & 128 != 0;
+    }
+
+    unsafe fn set_full(&mut self, on: bool) {
+        self.full = on;
+        if on {
+            GetWindowRect(self.hwnd, &mut self.place);
+            let mut m = Monitor { size: size_of::<Monitor>() as u32, full: [0; 4], work: [0; 4], flags: 0 };
+            GetMonitorInfoW(MonitorFromWindow(self.hwnd, 2), &mut m);
+            SetWindowLongW(self.hwnd, -16, 0x9000_0000u32 as i32);
+            SetWindowPos(self.hwnd, null(), m.full[0], m.full[1], m.full[2] - m.full[0], m.full[3] - m.full[1], 0x20);
+        } else {
+            let p = self.place;
+            SetWindowLongW(self.hwnd, -16, 0x10CF_0000);
+            SetWindowPos(self.hwnd, null(), p[0], p[1], p[2] - p[0], p[3] - p[1], 0x20);
         }
     }
-    if n.battery {
-        if let Err(e) = std::fs::write(&sav, n.wram) { eprintln!("Sauvegarde impossible ({}): {e}", sav.display()); }
+
+    unsafe fn show(&self, fb: &Screen, shape: Shape) {
+        let mut rc = [0; 4];
+        GetClientRect(self.hwnd, &mut rc);
+        let (cw, ch) = (rc[2], rc[3]);
+        if cw <= 0 || ch <= 0 { return; }
+        let (sw, x, y, w, h) = fit(cw, ch, shape);
+        let dc = GetDC(self.hwnd);
+        SetStretchBltMode(dc, 3);
+        StretchDIBits(dc, x, y, w, h, (W as i32 - sw) / 2, 0, sw, H as i32, fb.as_ptr().cast(), &self.dib, 0, 0x00CC_0020);
+        for (bx, by, bw, bh) in [(0, 0, x, ch), (x + w, 0, cw - x - w, ch), (0, 0, cw, y), (0, y + h, cw, ch - y - h)] {
+            if bw > 0 && bh > 0 { PatBlt(dc, bx, by, bw, bh, 0x42); }
+        }
+        ReleaseDC(self.hwnd, dc);
     }
-    // Code reached without a block: feed it back to the recompiler to get it compiled too.
-    let list: String = miss.iter().enumerate().filter(|m| *m.1 != 0).map(|(o, pc)| format!("{o:x} {pc:x}\n")).collect();
-    if let Err(e) = std::fs::write(exe.with_extension("misses.txt"), list) { eprintln!("misses.txt: {e}"); }
+
+    fn wait(&mut self, period: Duration) {
+        self.due += period;
+        match self.due.checked_duration_since(Instant::now()) {
+            Some(d) => std::thread::sleep(d),
+            None => self.due = Instant::now(),
+        }
+    }
+}
+
+const TICK: Duration = Duration::from_nanos(16_639_267); // 60.0988 Hz
+
+/// A console and its cartridge. ROMs read from disk are given back once done.
+struct Loaded { n: Option<Box<Nes>>, table: Table, miss: Vec<u16>, rom: &'static [u8], owned: bool }
+impl Loaded {
+    fn new(rom: &'static [u8], blocks: &[Entry], owned: bool) -> Result<Loaded, String> {
+        let mut l = Loaded { n: None, table: vec![], miss: vec![], rom, owned };
+        let (n, table) = load(rom, blocks)?;
+        l.miss = vec![0; table.len()];
+        (l.n, l.table) = (Some(n), table);
+        Ok(l)
+    }
+    fn open(path: &Path) -> Result<Loaded, String> {
+        let rom = std::fs::read(path).map_err(|e| format!("LECTURE IMPOSSIBLE\n{e}"))?;
+        if let Some(why) = ui::refusal(&rom) { return Err(why); }
+        Loaded::new(Box::leak(rom.into_boxed_slice()), &[], true)
+    }
+    fn n(&mut self) -> &mut Nes { self.n.as_mut().expect("console") }
+    fn frame(&mut self) { self.n.as_mut().expect("console").run_frame(&self.table, &mut self.miss); }
+    /// Code reached without a block, for the recompiler.
+    fn misses(&self) -> String {
+        self.miss.iter().enumerate().filter(|m| *m.1 != 0).map(|(o, pc)| format!("{o:x} {pc:x}\n")).collect()
+    }
+}
+impl Drop for Loaded {
+    fn drop(&mut self) {
+        self.n = None;
+        // Sound: the only borrower, the console, is gone, and `owned` ROMs come from `Box::leak`.
+        if self.owned { unsafe { drop(Box::from_raw(self.rom as *const [u8] as *mut [u8])); } }
+    }
+}
+
+/// Plays until the user leaves; false if the window was closed.
+unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, beside: &Path, from_launcher: bool) -> bool {
+    let sav = save_path(title);
+    if g.n().battery {
+        // Saves used to be kept beside the game.
+        if let Ok(d) = std::fs::read(&sav).or_else(|_| std::fs::read(beside)) { let n = g.n(); if d.len() <= n.wram.len() { n.wram[..d.len()].copy_from_slice(&d); } }
+    }
+    let start = Box::new(g.n().clone());
+    let mut pause: Option<Pause> = None;
+    let mut screen: Box<Screen> = Box::new([0; W * H]);
+    let (mut tick, mut combo) = (0u32, false);
+    w.due = Instant::now();
+    let open = loop {
+        if !w.poll(cfg) { break false; }
+        let shape = if cfg.wide { Shape::Adaptive } else { Shape::Original };
+        tick = tick.wrapping_add(1);
+        if let Some(p) = &mut pause {
+            w.pad_input();
+            let choice = p.update(&w.input, cfg);
+            screen.copy_from_slice(&g.n().fb);
+            p.draw(&mut screen, cfg, title, tick);
+            w.show(&screen, shape);
+            w.wait(TICK);
+            match choice {
+                Choice::Stay => {}
+                Choice::Resume => pause = None,
+                Choice::Reset => {
+                    // What the battery keeps survives the reset button.
+                    let mut fresh = start.clone();
+                    fresh.wram.copy_from_slice(&g.n().wram);
+                    g.n = Some(fresh);
+                    pause = None;
+                }
+                Choice::Quit => break true,
+            }
+            if pause.is_none() { write_config(cfg); }
+            continue;
+        }
+        let b = w.buttons(cfg);
+        // Escape, or Select and Start together on the pad.
+        let both = w.held & 12 == 12;
+        w.held = w.pad.buttons();
+        if w.input.back || w.held & 12 == 12 && !both && !combo { pause = Some(Pause::new(from_launcher)); }
+        combo = both;
+        g.n().pad[0] = b;
+        g.frame();
+        let n = g.n();
+        w.sound.play(&n.pcm[..n.pcm_len], cfg.volume);
+        w.show(&n.fb, shape);
+        let period = if n.pal50 { Duration::from_nanos(19_997_194) } else { TICK }; // 50.007 Hz in Europe
+        w.wait(period);
+    };
+    let n = g.n();
+    if n.battery {
+        if let Some(d) = sav.parent() { let _ = std::fs::create_dir_all(d); }
+        if let Err(e) = std::fs::write(&sav, &n.wram[..n.ram_len]) { eprintln!("Sauvegarde impossible ({}): {e}", sav.display()); }
+    }
+    write_config(cfg);
+    open
+}
+
+pub fn run(rom: &'static [u8], blocks: &[Entry], title: &str) {
+    let mut g = Loaded::new(rom, blocks, false).expect("ROM");
+    let exe = std::env::current_exe().expect("chemin du jeu");
+    let mut cfg = read_config();
+    unsafe {
+        let mut w = Window::open(title);
+        play(&mut w, &mut cfg, &mut g, title, &exe.with_extension("sav"), false);
+    }
+    // Feeds the recompiler: `nes-recomp` reads this file at the next build.
+    if let Err(e) = std::fs::write(exe.with_extension("misses.txt"), g.misses()) { eprintln!("misses.txt: {e}"); }
+}
+
+/// What the launcher needs from the recompiler: the crate name of a game, and how to generate it.
+pub struct Tools { pub out: PathBuf, pub name: fn(&Path) -> String, pub build: fn(&Path, &Path) -> Result<String, String> }
+
+impl Tools {
+    fn exe(&self, rom: &Path) -> PathBuf { self.out.join("target/release").join(format!("{}.exe", (self.name)(rom))) }
+}
+
+/// Generates and compiles one game after the other, away from the window.
+fn compiler(tools: &Tools, jobs: mpsc::Receiver<PathBuf>, news: mpsc::Sender<(PathBuf, Result<String, String>)>) {
+    use std::os::windows::process::CommandExt;
+    for rom in jobs {
+        let done = (tools.build)(&tools.out, &rom).and_then(|_| {
+            let run = std::process::Command::new("cargo").args(["build", "--release", "-p", &(tools.name)(&rom)]).current_dir(&tools.out)
+                .creation_flags(0x0800_0000) // no console window
+                .output().map_err(|_| "RUST N'EST PAS INSTALLE: LE JEU MARCHE QUAND MEME, SANS RECOMPILATION".to_string())?;
+            if run.status.success() { return Ok("RECOMPILE".into()); }
+            let log = String::from_utf8_lossy(&run.stderr).into_owned();
+            Err(log.lines().find(|l| l.starts_with("error")).unwrap_or("ECHEC DE LA COMPILATION").to_string())
+        });
+        if news.send((rom, done)).is_err() { return; }
+    }
+}
+
+pub fn launcher(tools: Tools) {
+    let mut cfg = read_config();
+    let scan = |cfg: &Config| -> Vec<Game> {
+        let mut g = ui::scan(&cfg.dir);
+        for g in &mut g { g.recompiled = tools.exe(&g.path).is_file(); }
+        g
+    };
+    let games = scan(&cfg);
+    if cfg.keys.contains(&0) { cfg.keys = DEFAULT_KEYS; }
+    let mut l = Launcher::new(cfg, games);
+    let (jobs, inbox) = mpsc::channel();
+    let (outbox, news) = mpsc::channel();
+    let mut waiting: Vec<PathBuf> = vec![];
+    let short = |p: &Path| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    std::thread::scope(|s| unsafe {
+        let tools = &tools;
+        s.spawn(move || compiler(tools, inbox, outbox));
+        FreeConsole();
+        let mut w = Window::open("NES RECOMP");
+        let mut screen: Box<Screen> = Box::new([0; W * H]);
+        let mut preview: Option<(PathBuf, Result<Loaded, String>)> = None;
+        while w.poll(&mut l.cfg) {
+            w.pad_input();
+            let input = std::mem::take(&mut w.input);
+            match l.update(&input) {
+                Order::Nothing => {}
+                Order::Quit => break,
+                Order::Rescan => { l.games = scan(&l.cfg); l.filter(); l.status.clear(); write_config(&l.cfg); }
+                Order::Recompile(p) => {
+                    if !waiting.contains(&p) { waiting.push(p.clone()); let _ = jobs.send(p); }
+                }
+                Order::Play(p) => {
+                    preview = None;
+                    write_config(&l.cfg);
+                    let exe = tools.exe(&p);
+                    if exe.is_file() {
+                        match std::process::Command::new(&exe).spawn() {
+                            Ok(mut child) => {
+                                ShowWindow(w.hwnd, 0);
+                                while matches!(child.try_wait(), Ok(None)) { if !w.poll(&mut l.cfg) { break; } std::thread::sleep(Duration::from_millis(50)); }
+                                // The game may have changed the shared settings.
+                                let c = read_config();
+                                (l.cfg.full, l.cfg.wide, l.cfg.volume, l.cfg.keys) = (c.full, c.wide, c.volume, c.keys);
+                                ShowWindow(w.hwnd, 5);
+                                SetForegroundWindow(w.hwnd);
+                                w.due = Instant::now();
+                            }
+                            Err(e) => l.status = format!("LANCEMENT IMPOSSIBLE: {e}"),
+                        }
+                    } else {
+                        // Not recompiled yet: the interpreter plays it at full speed all the same.
+                        match Loaded::open(&p) {
+                            Ok(mut g) => {
+                                let open = play(&mut w, &mut l.cfg, &mut g, &short(&p), &p.with_extension("sav"), true);
+                                let dir = tools.out.join((tools.name)(&p));
+                                let _ = std::fs::create_dir_all(&dir);
+                                let _ = std::fs::write(dir.join("vus.txt"), g.misses());
+                                if !open { break; }
+                            }
+                            Err(why) => l.status = why.replace('\n', ": "),
+                        }
+                    }
+                    l.filter();
+                }
+            }
+            while let Ok((p, r)) = news.try_recv() {
+                waiting.retain(|q| *q != p);
+                if r.is_ok() { for g in l.games.iter_mut().filter(|g| g.path == p) { g.recompiled = true; } }
+                l.status = format!("{}: {}", short(&p), r.unwrap_or_else(|e| e));
+            }
+            if let Some(p) = waiting.first() {
+                l.status = format!("RECOMPILATION{} {} {}", ".".repeat(l.tick as usize / 20 % 4), short(p), if waiting.len() > 1 { format!("(+{})", waiting.len() - 1) } else { String::new() });
+            }
+            // Half a second on the same game starts its preview.
+            let chosen = l.selected().map(|g| g.path.clone());
+            if preview.as_ref().map(|p| &p.0) != chosen.as_ref() { preview = None; }
+            if let (None, Some(p), true) = (&preview, chosen, l.still > 30) { let g = Loaded::open(&p); preview = Some((p, g)); }
+            let tick = l.still;
+            let shown = match &mut preview {
+                Some((_, Ok(g))) => { g.n().pad[0] = if tick % 128 < 4 { 8 } else { 0 }; g.frame(); Ok(&g.n().fb) }
+                Some((_, Err(why))) => Err(why.as_str()),
+                None => Err("..."),
+            };
+            l.draw(&mut screen, shown.map(|f| &*f));
+            w.show(&screen, Shape::Whole);
+            w.wait(TICK);
+        }
+        drop(jobs);
+        write_config(&l.cfg);
+        DestroyWindow(w.hwnd);
+        // A compilation under way is left unfinished.
+        std::process::exit(0);
+    });
 }

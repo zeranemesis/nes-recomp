@@ -1,6 +1,6 @@
 //! nes-recomp <dossier_sortie> <jeu.nes>... : one Rust crate per game, in one workspace so that they share the runtime build.
 use nes_recomp::{cycles, len, mode, official, parse, Rom, MAX_CYCLES, REL};
-use std::{collections::BTreeMap, fmt::Write, fs, path::Path, process::ExitCode};
+use std::{collections::{BTreeMap, BTreeSet}, fmt::Write, fs, path::Path, process::ExitCode};
 
 const MAX_BLOCK: usize = 32;
 
@@ -143,7 +143,7 @@ pub fn pieces(r: &Rom, seeds: &[(usize, u16)]) -> Vec<Piece> {
 }
 
 fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)]) -> (String, usize) {
-    let mut s = String::from("// Genere par nes-recomp, ne pas modifier.\nuse nes_recomp::{Entry, Nes as N};\n");
+    let mut s = String::from("// Genere par nes-recomp, ne pas modifier.\n#![windows_subsystem = \"windows\"]\nuse nes_recomp::{Entry, Nes as N};\n");
     let mut table = String::new();
     let pieces = pieces(r, seeds);
     for Piece { start, pc, code, next } in &pieces {
@@ -165,24 +165,50 @@ fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)]) -> (String, usize) {
     (s, pieces.len())
 }
 
+/// Crate of a game. Long titles are cut, with a checksum, to stay within the path length of Windows.
+fn crate_name(path: &Path) -> String {
+    let title = path.file_stem().unwrap_or_default().to_string_lossy();
+    let mut name: String = title.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    if name.len() > 56 {
+        let sum = title.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+        name.truncate(47);
+        write!(name, "-{sum:08x}").unwrap();
+    }
+    format!("nes-{name}")
+}
+
+/// Workspace shared by the games.
+fn workspace(root: &Path) -> std::io::Result<()> {
+    let workspace = "[workspace]\nmembers = [\"nes-*\"]\nresolver = \"2\"\n\n[profile.release]\nopt-level = 3\ncodegen-units = 1\nlto = \"fat\"\npanic = \"abort\"\n";
+    // No DLL to install: the C runtime goes into the game. Baseline CPU on purpose, so that it runs on every PC.
+    let config = "[target.'cfg(target_env = \"msvc\")']\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n";
+    fs::create_dir_all(root.join(".cargo"))?;
+    fs::write(root.join("Cargo.toml"), workspace)?;
+    fs::write(root.join(".cargo/config.toml"), config)
+}
+
 fn build(out: &Path, path: &Path) -> Result<String, String> {
+    workspace(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut rom = fs::read(path).map_err(|e| e.to_string())?;
     let title = path.file_stem().ok_or("nom de fichier")?.to_string_lossy();
     // Few headers tell European games apart, but file names do.
     if ["(E)", "(Europe", "(PAL", "(Germany", "(France", "(Spain", "(Italy", "(Sweden", "(Australia"].iter().any(|k| title.contains(k))
         && rom.len() > 16 && rom[7] & 0x0C != 8 { rom[9] |= 1; }
     let r = parse(&rom)?;
-    let mut name: String = title.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    name.insert_str(0, "nes-");
+    let name = crate_name(path);
     let dir = out.join(&name);
-    let seeds: Vec<_> = fs::read_to_string(dir.join("misses.txt")).unwrap_or_default().lines().filter_map(|l| {
+    // Code met while playing: during earlier builds, in the launcher, and in the last recompiled game.
+    let known = [dir.join("misses.txt"), dir.join("vus.txt"), out.join("target/release").join(format!("{name}.misses.txt"))];
+    let lines: BTreeSet<String> = known.iter().flat_map(|f| fs::read_to_string(f).unwrap_or_default().lines().map(String::from).collect::<Vec<_>>()).collect();
+    let seeds: Vec<_> = lines.iter().filter_map(|l| {
         let (o, p) = l.split_once(' ')?;
         Some((usize::from_str_radix(o, 16).ok()?, u16::from_str_radix(p, 16).ok()?))
     }).collect();
+    let misses: String = lines.iter().map(|l| format!("{l}\n")).collect();
     let (code, count) = generate(&r, &title, &seeds);
     let manifest = format!("[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nnes-recomp = {{ path = {:?} }}\n", env!("CARGO_MANIFEST_DIR"));
     fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
-    for (f, d) in [("rom.nes", &rom[..]), ("Cargo.toml", manifest.as_bytes()), ("src/main.rs", code.as_bytes())] {
+    for (f, d) in [("rom.nes", &rom[..]), ("Cargo.toml", manifest.as_bytes()), ("src/main.rs", code.as_bytes()), ("misses.txt", misses.as_bytes())] {
         fs::write(dir.join(f), d).map_err(|e| format!("{f}: {e}"))?;
     }
     Ok(format!("{count} blocs -> {}", dir.display()))
@@ -190,18 +216,15 @@ fn build(out: &Path, path: &Path) -> Result<String, String> {
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(windows)]
+    if args.is_empty() {
+        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("games");
+        nes_recomp::with_room(|| nes_recomp::launcher(nes_recomp::Tools { out, name: crate_name, build }));
+        return ExitCode::SUCCESS;
+    }
     let [out, roms @ ..] = &args[..] else { eprintln!("usage: nes-recomp <dossier_sortie> <jeu.nes>..."); return ExitCode::FAILURE };
     let mut failed = roms.is_empty();
-    let workspace = "[workspace]\nmembers = [\"nes-*\"]\nresolver = \"2\"\n\n[profile.release]\nopt-level = 3\ncodegen-units = 1\nlto = \"fat\"\npanic = \"abort\"\n";
-    // No DLL to install: the C runtime goes into the game. Baseline CPU on purpose, so that it runs on every PC.
-    let config = "[target.'cfg(target_env = \"msvc\")']\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n";
-    let root = Path::new(out);
-    if let Err(e) = fs::create_dir_all(root.join(".cargo"))
-        .and_then(|_| fs::write(root.join("Cargo.toml"), workspace))
-        .and_then(|_| fs::write(root.join(".cargo/config.toml"), config)) {
-        eprintln!("ECHEC  {}: {e}", out.to_string_lossy());
-        return ExitCode::FAILURE;
-    }
+
     for p in roms {
         match build(Path::new(out), Path::new(p)) {
             Ok(m) => println!("OK     {}: {m}", p.to_string_lossy()),

@@ -80,3 +80,35 @@ pub extern "C" fn error() -> *const u8 { unsafe { ERROR.as_ptr() } }
 pub extern "C" fn error_len() -> usize { unsafe { ERROR.len() } }
 
 fn main() {}
+
+/// Draws a screen of the interface over the running game: 0 launcher, 1 its action box, 2 settings, 3 keys, 4 folders, 5 pause menu.
+#[no_mangle]
+pub extern "C" fn interface(which: u32) -> *const u8 {
+    use nes_recomp::{ui::*, H, W};
+    static mut OUT: Screen = [0; W * H];
+    let names = unsafe { String::from_utf8_lossy(&ROM).into_owned() };
+    let games = names.lines().enumerate().map(|(k, n)| Game { name: n.into(), path: n.into(), recompiled: k % 4 == 0 }).collect();
+    let mut cfg = Config::default();
+    cfg.favorites = names.lines().skip(2).step_by(5).map(String::from).collect();
+    let out = unsafe { &mut OUT };
+    let game = unsafe { &SIDES[0].n.fb };
+    let press = |l: &mut Launcher, f: fn(&mut Input)| { let mut i = Input::default(); f(&mut i); l.update(&i); };
+    if which == 5 {
+        out.copy_from_slice(game);
+        let mut p = Pause::new(true);
+        p.update(&Input { down: true, ..Default::default() }, &mut cfg);
+        p.draw(out, &cfg, names.lines().next().unwrap_or(""), 5);
+        return out.as_ptr();
+    }
+    let mut l = Launcher::new(cfg, games);
+    for _ in 0..3 { press(&mut l, |i| i.down = true); }
+    match which {
+        1 => press(&mut l, |i| i.ok = true),
+        2 | 3 | 4 => press(&mut l, |i| i.menu = true),
+        _ => {}
+    }
+    if which == 3 { press(&mut l, |i| i.up = true); press(&mut l, |i| i.ok = true); }
+    if which == 4 { press(&mut l, |i| i.menu = true); }
+    l.draw(out, Ok(game));
+    out.as_ptr()
+}
