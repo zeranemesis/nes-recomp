@@ -1,6 +1,6 @@
 //! Famicom-style interface, drawn with the console's own palette: launcher, pause menu, settings.
 //! Nothing here depends on Windows, so that every screen can be drawn and tested anywhere.
-use crate::{filter::NAMES, parse, H, M, W};
+use crate::{filter::{NAMES, PALETTES}, mods::{Ask, Found}, parse, H, M, W};
 use std::path::{Path, PathBuf};
 
 pub type Screen = [u8; W * H];
@@ -71,12 +71,23 @@ pub struct Input {
     pub text: String,
     /// Last key pressed, as a Windows virtual key.
     pub key: Option<u16>,
+    /// Buttons of the pad just pressed: see `Config::pad`.
+    pub pad: u32,
 }
 
 pub const DEFAULT_KEYS: [u16; 8] = [0x58, 0x57, 0x10, 0x0D, 0x26, 0x28, 0x25, 0x27];
 /// Second player: IJKL, G, F, T and Y, at the same place on French and English keyboards.
 pub const DEFAULT_KEYS_2: [u16; 8] = [0x47, 0x46, 0x54, 0x59, 0x49, 0x4B, 0x4A, 0x4C];
 const BUTTONS: [&str; 8] = ["A", "B", "SELECT", "START", "HAUT", "BAS", "GAUCHE", "DROITE"];
+
+/// A, B, Select and Start. Low half: buttons of an Xbox pad; high half: buttons of any other, here those of a PlayStation.
+pub const DEFAULT_PAD: [u32; 4] = [1 << 17 | 0x1000, 1 << 16 | 1 << 18 | 0x6000, 1 << 24 | 0x20, 1 << 25 | 0x10];
+const XBOX: [(u32, &str); 10] = [(0x1000, "A"), (0x2000, "B"), (0x4000, "X"), (0x8000, "Y"), (0x100, "LB"), (0x200, "RB"), (0x10, "START"), (0x20, "BACK"), (0x40, "L3"), (0x80, "R3")];
+fn pad_name(b: u32) -> String {
+    let xbox: Vec<_> = XBOX.iter().filter(|x| b & x.0 != 0).map(|x| x.1.to_string()).collect();
+    let other: Vec<_> = (0..16).filter(|i| b >> 16 >> i & 1 != 0).map(|i| format!("N{}", i + 1)).collect();
+    format!("{} / {}", xbox.join(" "), other.join(" "))
+}
 
 fn key_name(k: u16) -> String {
     match k {
@@ -101,10 +112,14 @@ pub struct Config {
     pub volume: u8,
     /// Of both players.
     pub keys: [[u16; 8]; 2],
+    /// Buttons that stand for A, B, Select and Start: see `DEFAULT_PAD`.
+    pub pad: [u32; 4],
+    /// Number in `filter::PALETTES`.
+    pub palette: u8,
     pub favorites: Vec<String>, pub recents: Vec<String>,
 }
 impl Default for Config {
-    fn default() -> Config { Config { dir: PathBuf::new(), full: false, wide: true, filter: 1, speed: 0, textures: true, pack: "OUI", volume: 10, keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], favorites: vec![], recents: vec![] } }
+    fn default() -> Config { Config { dir: PathBuf::new(), full: false, wide: true, filter: 1, speed: 0, textures: true, pack: "OUI", volume: 10, keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], pad: DEFAULT_PAD, palette: 0, favorites: vec![], recents: vec![] } }
 }
 impl Config {
     pub fn read(t: &str) -> Config {
@@ -122,6 +137,8 @@ impl Config {
                     let list: Vec<u16> = v.split(' ').filter_map(|k| k.parse().ok()).collect();
                     if let Ok(list) = list.try_into() { c.keys[(k == "touches2") as usize] = list; }
                 }
+                "manette" => if let Ok(l) = v.split(' ').filter_map(|k| k.parse().ok()).collect::<Vec<u32>>().try_into() { c.pad = l; },
+                "palette" => c.palette = v.parse().ok().filter(|&f| (f as usize) < PALETTES.len()).unwrap_or(0),
                 "favori" => c.favorites.push(v.into()),
                 "recent" => c.recents.push(v.into()),
                 _ => {}
@@ -132,6 +149,7 @@ impl Config {
     pub fn write(&self) -> String {
         let keys = self.keys.map(|k| k.map(|k| k.to_string()).join(" "));
         let mut t = format!("dossier={}\nplein_ecran={}\nlarge={}\nfiltre={}\nvitesse={}\ntextures={}\nvolume={}\ntouches={}\ntouches2={}\n", self.dir.display(), self.full as u8, self.wide as u8, self.filter, self.speed, self.textures as u8, self.volume, keys[0], keys[1]);
+        t += &format!("manette={}\npalette={}\n", self.pad.map(|k| k.to_string()).join(" "), self.palette);
         for f in &self.favorites { t += &format!("favori={f}\n"); }
         for r in &self.recents { t += &format!("recent={r}\n"); }
         t
@@ -145,11 +163,13 @@ fn step(at: usize, n: usize, i: &Input) -> usize {
 
 /// Settings shared by the launcher and the pause menu.
 #[derive(Clone, Copy, PartialEq)]
-enum Page { Settings, Keys(usize), Help }
+enum Page { Settings, Keys(usize), Pad, Help }
 struct Settings { page: Page, at: usize, waiting: bool }
-const SETTINGS: usize = 9;
+const SETTINGS: usize = 11;
+/// Line of the keys of the first player; the second one, the pad and the help follow.
+const KEYS: usize = 7;
 /// The other keys, on the keyboard and on the pad.
-const HELP: [(&str, &str); 9] = [("MENU", "ECHAP"), ("PLEIN ECRAN", "F11"), ("SAUVER L'ETAT", "F5"), ("CHARGER L'ETAT", "F7"), ("AVANCE RAPIDE", "TENIR TAB"),
+const HELP: [(&str, &str); 10] = [("MENU", "ECHAP"), ("PLEIN ECRAN", "F11"), ("SAUVER L'ETAT", "F5"), ("CHARGER L'ETAT", "F7"), ("CAPTURE D'ECRAN", "F9"), ("AVANCE RAPIDE", "TENIR TAB"),
     ("REVENIR", "TENIR RETOUR ARR."), ("MANETTE: MENU", "SEL.+START"), ("  RAPIDE", "GACHETTE DROITE"), ("  REVENIR", "GACHETTE GAUCHE")];
 /// Slowdowns, and the empty lines added to each picture against them (262 = twice the time).
 pub const SPEEDS: [(&str, u64); 3] = [("D'ORIGINE", 0), ("REDUITS", 131), ("SUPPRIMES", 262)];
@@ -165,9 +185,25 @@ impl Settings {
                 match i.key { Some(0x1B) => self.waiting = false, Some(k) => { c.keys[player][self.at] = k; self.waiting = false; } None => {} }
                 return false;
             }
-            if i.back { self.page = Page::Settings; self.at = SETTINGS - 3 + player; return false; }
+            if i.back { self.page = Page::Settings; self.at = KEYS + player; return false; }
             if i.ok { if self.at == 8 { c.keys[player] = [DEFAULT_KEYS, DEFAULT_KEYS_2][player]; } else { self.waiting = true; } }
             self.at = step(self.at, 9, i);
+            return false;
+        }
+        if self.page == Page::Pad {
+            if self.waiting {
+                if i.key == Some(0x1B) { self.waiting = false; }
+                else if i.pad != 0 {
+                    // The other kind of pad keeps its own button.
+                    let (new, half) = (1 << i.pad.trailing_zeros(), if i.pad & 0xFFFF != 0 { 0xFFFF } else { 0xFFFF_0000 });
+                    c.pad[self.at] = c.pad[self.at] & !half | new;
+                    self.waiting = false;
+                }
+                return false;
+            }
+            if i.back { self.page = Page::Settings; self.at = KEYS + 2; return false; }
+            if i.ok { if self.at == 4 { c.pad = DEFAULT_PAD; } else { self.waiting = true; } }
+            self.at = step(self.at, 5, i);
             return false;
         }
         if self.page == Page::Help { if i.back || i.ok { self.page = Page::Settings; } return false; }
@@ -179,10 +215,11 @@ impl Settings {
                 1 => c.volume = if less { c.volume.saturating_sub(1) } else if i.ok && c.volume == 10 { 0 } else { (c.volume + 1).min(10) },
                 2 => c.wide = !c.wide,
                 3 => c.filter = turn(c.filter, NAMES.len(), less),
-                4 => c.textures = !c.textures,
-                5 => c.speed = turn(c.speed, SPEEDS.len(), less),
-                8 => { if i.ok { self.page = Page::Help; } return false; }
-                _ => if i.ok { self.page = Page::Keys(self.at + 3 - SETTINGS); self.at = 0; return false; },
+                4 => c.palette = turn(c.palette, PALETTES.len(), less),
+                5 => c.textures = !c.textures,
+                6 => c.speed = turn(c.speed, SPEEDS.len(), less),
+                10 => { if i.ok { self.page = Page::Help; } return false; }
+                k => if i.ok { self.page = if k == KEYS + 2 { Page::Pad } else { Page::Keys(k - KEYS) }; self.at = 0; return false; },
             }
         }
         self.at = step(self.at, SETTINGS, i);
@@ -192,13 +229,15 @@ impl Settings {
         let lines: Vec<(String, String)> = match self.page {
             Page::Settings => vec![("PLEIN ECRAN".into(), if c.full { "OUI" } else { "NON" }.into()), ("VOLUME".into(), format!("{}/10", c.volume)),
                 ("IMAGE".into(), if c.wide { "16:9 ADAPTATIF" } else { "4:3 D'ORIGINE" }.into()),
-                ("FILTRE".into(), NAMES[c.filter as usize].into()), ("TEXTURES HD".into(), if c.textures { c.pack } else { "NON" }.into()),
-                ("RALENTISSEMENTS".into(), SPEEDS[c.speed as usize].0.into()), ("TOUCHES JOUEUR 1".into(), "...".into()), ("TOUCHES JOUEUR 2".into(), "...".into()), ("AUTRES COMMANDES".into(), "...".into())],
+                ("FILTRE".into(), NAMES[c.filter as usize].into()), ("COULEURS".into(), PALETTES[c.palette as usize].into()), ("TEXTURES HD".into(), if c.textures { c.pack } else { "NON" }.into()),
+                ("RALENTISSEMENTS".into(), SPEEDS[c.speed as usize].0.into()), ("TOUCHES JOUEUR 1".into(), "...".into()), ("TOUCHES JOUEUR 2".into(), "...".into()), ("MANETTE".into(), "...".into()), ("AUTRES COMMANDES".into(), "...".into())],
             Page::Help => HELP.iter().map(|l| (l.0.into(), l.1.into())).collect(),
+            Page::Pad => (0..4).map(|b| (BUTTONS[b].into(), if self.waiting && b == self.at { "APPUYEZ...".into() } else { pad_name(c.pad[b]) }))
+                .chain([("REMETTRE A ZERO".to_string(), String::new())]).collect(),
             Page::Keys(player) => (0..8).map(|b| (BUTTONS[b].into(), if self.waiting && b == self.at { "APPUYEZ...".into() } else { key_name(c.keys[player][b]) }))
                 .chain([("REMETTRE A ZERO".to_string(), String::new())]).collect(),
         };
-        menu(s, match self.page { Page::Settings => "REGLAGES", Page::Help => "AUTRES COMMANDES", Page::Keys(0) => "TOUCHES DU JOUEUR 1", _ => "TOUCHES DU JOUEUR 2" }, &lines, if self.page == Page::Help { usize::MAX } else { self.at }, tick);
+        menu(s, match self.page { Page::Settings => "REGLAGES", Page::Help => "AUTRES COMMANDES", Page::Pad => "MANETTE: XBOX / AUTRES", Page::Keys(0) => "TOUCHES DU JOUEUR 1", _ => "TOUCHES DU JOUEUR 2" }, &lines, if self.page == Page::Help { usize::MAX } else { self.at }, tick);
     }
 }
 
@@ -264,12 +303,16 @@ pub struct Game {
     pub state: bool, pub pack: bool,
 }
 #[derive(Clone, Copy)]
-enum Action { Play, Resume, Recompile, Star, Textures }
+enum Action { Play, Resume, Recompile, Star, Mods, Textures, Cheats, All, Stop }
 
-enum View { List, Actions(usize), Settings(Settings), Folder { path: PathBuf, list: Vec<String>, at: usize } }
+enum View { List, Actions(usize), Settings(Settings), Folder { path: PathBuf, list: Vec<String>, at: usize },
+    /// Before recompiling many games.
+    Sure { list: Vec<PathBuf>, yes: bool },
+    /// Mods of a game, then files of a mod if `mod_name` is set. An empty list: the answer is awaited.
+    Mods { rom: PathBuf, mod_name: Option<String>, list: Vec<(String, u64)>, at: usize } }
 #[derive(PartialEq, Debug)]
 /// `Play`: from its saved state or not.
-pub enum Order { Nothing, Play(PathBuf, bool), Textures(PathBuf), Recompile(PathBuf), Rescan, Quit }
+pub enum Order { Nothing, Play(PathBuf, bool), Textures(PathBuf), Recompile(PathBuf), RecompileAll(Vec<PathBuf>), Stop, Cheats(PathBuf), Mods(PathBuf, Ask), Rescan, Quit }
 
 const TABS: [&str; 4] = ["TOUS", "FAVORIS", "RECENTS", "RECOMPILES"];
 const ROWS: usize = 15;
@@ -282,6 +325,8 @@ pub struct Launcher {
     view: View, pub status: String, pub tick: u32,
     /// Ticks since the selection last moved.
     pub still: u32,
+    /// Games waiting to be recompiled.
+    pub busy: usize,
 }
 
 /// Games of a folder, in alphabetical order.
@@ -305,7 +350,7 @@ fn folders(p: &Path) -> Vec<String> {
 
 impl Launcher {
     pub fn new(cfg: Config, games: Vec<Game>) -> Launcher {
-        let mut l = Launcher { cfg, games, shown: vec![], at: 0, tab: 0, search: String::new(), view: View::List, status: String::new(), tick: 0, still: 0 };
+        let mut l = Launcher { cfg, games, shown: vec![], at: 0, tab: 0, search: String::new(), view: View::List, status: String::new(), tick: 0, still: 0, busy: 0 };
         l.filter();
         if l.games.is_empty() { l.browse(); }
         l
@@ -333,8 +378,23 @@ impl Launcher {
         if g.state { l.push((Action::Resume, "REPRENDRE L'ETAT SAUVE")); }
         l.push((Action::Recompile, if g.old { "METTRE A JOUR" } else if g.recompiled { "RECOMPILER A NOUVEAU" } else { "RECOMPILER" }));
         l.push((Action::Star, if self.cfg.favorites.contains(&g.name) { "RETIRER DES FAVORIS" } else { "AJOUTER AUX FAVORIS" }));
+        l.push((Action::Mods, "TEXTURES DE GAMEBANANA"));
         l.push((Action::Textures, "DOSSIER DES TEXTURES HD"));
+        l.push((Action::Cheats, "CODES DE TRICHE"));
+        l.push(if self.busy > 0 { (Action::Stop, "ARRETER DE RECOMPILER") } else { (Action::All, "RECOMPILER TOUTE LA LISTE") });
         l
+    }
+
+    /// What the site answered; too late if the player went elsewhere.
+    pub fn found(&mut self, rom: &Path, answer: Result<Found, String>) {
+        let waiting = matches!(&self.view, View::Mods { rom: r, list, .. } if r == rom && list.is_empty());
+        match answer {
+            Ok(Found::Done) => self.status = "TEXTURES HD INSTALLEES".into(),
+            Err(e) => self.status = e,
+            Ok(Found::Mods(list)) => { if waiting { self.view = View::Mods { rom: rom.into(), mod_name: None, list, at: 0 }; } return; }
+            Ok(Found::Files(name, list)) => { if waiting { self.view = View::Mods { rom: rom.into(), mod_name: Some(name), list, at: 0 }; } return; }
+        }
+        if waiting { self.view = View::List; }
     }
 
     pub fn update(&mut self, i: &Input) -> Order {
@@ -361,6 +421,23 @@ impl Launcher {
                     *at = 0;
                 }
             }
+            View::Sure { list, yes } => {
+                if i.up || i.down { *yes = !*yes; }
+                if i.back || i.ok {
+                    let order = if i.ok && *yes { Order::RecompileAll(std::mem::take(list)) } else { Order::Nothing };
+                    self.view = View::List;
+                    return order;
+                }
+            }
+            View::Mods { rom, mod_name, list, at } => {
+                if i.back { self.view = View::List; return Order::Nothing; }
+                if i.page_down { *at = (*at + 10).min(list.len().saturating_sub(1)); } else if i.page_up { *at = at.saturating_sub(10); } else { *at = step(*at, list.len(), i); }
+                if let (true, Some((name, id))) = (i.ok, list.get(*at).cloned()) {
+                    let ask = if mod_name.is_some() { Ask::Install(id) } else { Ask::Files(id, name) };
+                    list.clear();
+                    return Order::Mods(rom.clone(), ask);
+                }
+            }
             View::Actions(k) => {
                 let k = *k;
                 let Some(g) = self.selected() else { self.view = View::List; return Order::Nothing };
@@ -378,6 +455,13 @@ impl Launcher {
                         }
                         Action::Recompile => return Order::Recompile(path),
                         Action::Textures => return Order::Textures(path),
+                        Action::Cheats => return Order::Cheats(path),
+                        Action::Stop => return Order::Stop,
+                        Action::Mods => { self.view = View::Mods { rom: path.clone(), mod_name: None, list: vec![], at: 0 }; return Order::Mods(path, Ask::Mods); }
+                        Action::All => {
+                            let list: Vec<_> = self.shown.iter().map(|&i| &self.games[i]).filter(|g| !g.recompiled || g.old).map(|g| g.path.clone()).collect();
+                            if list.is_empty() { self.status = "TOUTE LA LISTE EST DEJA RECOMPILEE".into(); } else { self.view = View::Sure { list, yes: false }; }
+                        }
                         Action::Star => {
                             if self.cfg.favorites.contains(&name) { self.cfg.favorites.retain(|n| *n != name); } else { self.cfg.favorites.push(name); }
                             self.filter();
@@ -453,6 +537,16 @@ impl Launcher {
                 let lines: Vec<_> = self.actions(g).iter().map(|l| (l.1.to_string(), String::new())).collect();
                 menu(s, &g.name, &lines, *k, self.tick);
             }
+            View::Sure { list, yes } => {
+                let lines = [("NON".to_string(), String::new()), ("OUI, CELA PEUT DURER".to_string(), String::new())];
+                menu(s, &format!("RECOMPILER {} JEUX ?", list.len()), &lines, *yes as usize, self.tick);
+            }
+            View::Mods { mod_name, list, at, .. } => {
+                let from = at.saturating_sub(4).min(list.len().saturating_sub(10));
+                let mut lines: Vec<_> = list.iter().enumerate().skip(from).take(10).map(|(k, l)| (fitted(&l.0, 25, (k == *at).then_some(self.tick)), String::new())).collect();
+                if lines.is_empty() { lines.push(("UN INSTANT...".into(), String::new())); }
+                menu(s, &mod_name.as_ref().map_or("MODS DE GAMEBANANA".into(), |n| format!("TELECHARGER: {n}")), &lines, at - from, self.tick);
+            }
             View::Folder { path, list, at } => {
                 let from = at.saturating_sub(4).min(list.len().saturating_sub(10));
                 let lines: Vec<_> = list.iter().skip(from).take(10).map(|l| (fitted(l, 25, None), String::new())).collect();
@@ -496,13 +590,30 @@ mod tests {
     #[test]
     fn favorites_and_tabs() {
         let mut l = launcher();
-        for _ in 0..2 { press(&mut l, |i| i.ok = true); for _ in 0..2 { press(&mut l, |i| i.up = true); } press(&mut l, |i| i.ok = true); press(&mut l, |i| i.down = true); }
+        for _ in 0..2 { press(&mut l, |i| i.ok = true); for _ in 0..2 { press(&mut l, |i| i.down = true); } press(&mut l, |i| i.ok = true); press(&mut l, |i| i.down = true); }
         assert_eq!(l.cfg.favorites, ["Contra", "Mega Man"]);
         press(&mut l, |i| i.right = true);
         assert_eq!(l.shown, [0, 1]);
         press(&mut l, |i| i.left = true);
         press(&mut l, |i| i.left = true);
         assert_eq!(l.shown, [3]);
+    }
+
+    #[test]
+    fn whole_list_and_mods() {
+        let mut l = launcher();
+        press(&mut l, |i| i.ok = true); press(&mut l, |i| i.up = true); press(&mut l, |i| i.ok = true);
+        press(&mut l, |i| i.down = true);
+        let Order::RecompileAll(list) = press(&mut l, |i| i.ok = true) else { panic!() };
+        assert_eq!(list.len(), 3); // Zelda is done
+        press(&mut l, |i| i.ok = true); for _ in 0..3 { press(&mut l, |i| i.down = true); }
+        let Order::Mods(rom, Ask::Mods) = press(&mut l, |i| i.ok = true) else { panic!() };
+        l.found(&rom, Ok(Found::Mods(vec![("HD".into(), 5)])));
+        assert_eq!(press(&mut l, |i| i.ok = true), Order::Mods(rom.clone(), Ask::Files(5, "HD".into())));
+        // Left before the answer: nothing opens.
+        press(&mut l, |i| i.back = true);
+        l.found(&rom, Ok(Found::Files("HD".into(), vec![("a.zip".into(), 6)])));
+        assert!(matches!(l.view, View::List));
     }
 
     #[test]
@@ -513,12 +624,17 @@ mod tests {
         press(|i| i.up = true); press(|i| i.up = true); press(|i| i.ok = true); // settings
         press(|i| i.ok = true); // full screen
         press(|i| i.down = true); press(|i| i.left = true); // volume
-        for _ in 0..4 { press(|i| i.up = true); } press(|i| i.ok = true); // keys of the first player
+        for _ in 0..5 { press(|i| i.up = true); } press(|i| i.ok = true); // keys of the first player
         press(|i| i.ok = true); press(|i| i.key = Some(0x51)); // A = Q
         press(|i| i.back = true); press(|i| i.back = true);
         assert_eq!(press(|i| i.back = true), Choice::Resume);
         assert!(c.full && c.volume == 9 && c.keys[0][0] == 0x51 && c.keys[0][1..] == DEFAULT_KEYS[1..] && c.keys[1] == DEFAULT_KEYS_2);
         c.keys[1][0] = 0x52;
+        // Another button for B on an Xbox pad: that of the other pads stays.
+        let mut s = Settings { page: Page::Pad, at: 1, waiting: true };
+        s.update(&Input { pad: 0x8000, back: true, ..Default::default() }, &mut c);
+        assert!(!s.waiting && c.pad[1] == 1 << 16 | 1 << 18 | 0x8000 && pad_name(c.pad[1]) == "Y / N1 N3");
+        c.palette = 2;
         assert_eq!(Config::read(&c.write()), c);
     }
 

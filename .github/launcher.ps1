@@ -5,6 +5,7 @@ Add-Type 'using System; using System.Runtime.InteropServices; public class U { [
 $cfg = "$env:APPDATA\nes-recomp"; New-Item -ItemType Directory -Force $cfg | Out-Null
 [IO.File]::WriteAllText("$cfg\reglages.txt", "dossier=$roms`n")
 $bad = 0
+New-Item -ItemType Directory -Force "$cfg\triches" | Out-Null; [IO.File]::WriteAllText("$cfg\triches\zeta.txt", "# essai`n07F0:00`n")
 function Key($k) { [U]::keybd_event($k,0,0,[UIntPtr]::Zero); Start-Sleep -m 60; [U]::keybd_event($k,0,2,[UIntPtr]::Zero); Start-Sleep -m 160 }
 function Shot($name) { $b = New-Object Drawing.Bitmap 976, 579; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$out-$name.png") }
 function Check($what, $ok) { "LANCEUR ${what}: $(if ($ok) { 'ok' } else { $script:bad++; 'ECHEC' })" }
@@ -22,6 +23,7 @@ Check 'jeu quitte par le menu' ($null -eq (Child))
 [void][U]::SetForegroundWindow($h); Start-Sleep 1; Key 27 # clears the search
 foreach ($k in 90,69,84,65) { Key $k }; Key 13; Key 13; Start-Sleep 3; Shot '5-sans-recompilation'
 Key 118; Shot '5a-aucun-etat'; Key 116; Start-Sleep 1; Shot '5b-etat-sauve'
+Key 120; Start-Sleep 1; Shot '5b2-capture'; Check 'capture (F9)' (Test-Path "$env:USERPROFILE\Pictures\nes-recomp\zeta *.png")
 Check 'etat sauve (F5)' (Test-Path "$cfg\sauvegardes\zeta.etat")
 Start-Sleep 5
 if ([IO.File]::ReadAllBytes("$roms\zeta.nes")[6] -band 2) { Check 'pile ecrite pendant le jeu' (Test-Path "$cfg\sauvegardes\zeta.sav") }
@@ -40,6 +42,9 @@ Check 'recompilation depuis le lanceur' (Test-Path "$games\target\release\nes-ze
 [void][U]::SetForegroundWindow($h); Key 13; Key 40; Key 13; Start-Sleep 3
 $z = Get-Process nes-zeta -ErrorAction SilentlyContinue; Check 'reprise du jeu recompile' ($null -ne $z)
 if ($z) { [void][U]::MoveWindow($z.MainWindowHandle, 0, 0, 976, 579, $true); [void][U]::SetForegroundWindow($z.MainWindowHandle); Start-Sleep 1; Shot '8-reprise-recompile'; [void]$z.CloseMainWindow(); [void]$z.WaitForExit(5000); Start-Sleep 1 }
+# The site is only asked what it has: nothing is downloaded.
+[void][U]::SetForegroundWindow($h); Start-Sleep 1; Key 27; foreach ($k in 83,85,80,69,82) { Key $k }; Key 13; Shot '9-actions'; Key 40; Key 40; Key 40; Key 13; Start-Sleep 8; Shot '9a-mods'; Key 13; Start-Sleep 8; Shot '9b-fichiers'; Key 27
+Key 9; Shot '9c-reglages'; foreach ($i in 1..9) { Key 40 }; Key 13; Shot '9d-manette'; Key 27; Key 27
 [void]$p.CloseMainWindow(); Check 'fermeture' ($p.WaitForExit(5000))
 $t = [IO.File]::ReadAllText("$cfg\reglages.txt"); Check 'reglages gardes' ($t.Contains('recent=zeta') -and $t.Contains($roms))
 exit $bad

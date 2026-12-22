@@ -2,12 +2,23 @@
 use crate::{pack::Pack, Nes, COLORS, H, W};
 
 pub const NAMES: [&str; 3] = ["PIXELS NETS", "LISSE (XBR)", "TELE CATHODIQUE"];
+pub const PALETTES: [&str; 4] = ["D'ORIGINE", "VIVES", "DOUCES", "PALETTE.PAL"];
+/// The colours of a palette; `file`: 64 times red, green and blue, for the last one.
+pub fn palette(which: u8, file: Option<&[u8]>) -> Option<[u32; 64]> {
+    let much = match which { 1 => 135, 2 => 70, 3 => { let f = file?.get(..192)?; return Some(std::array::from_fn(|i| u32::from_be_bytes([0, f[i * 3], f[i * 3 + 1], f[i * 3 + 2]]))); } _ => 100 };
+    // Further from grey, or closer.
+    Some(COLORS.map(|c| {
+        let [_, r, g, b] = c.to_be_bytes().map(|v| v as i32);
+        let grey = (299 * r + 587 * g + 114 * b) / 1000;
+        [r, g, b].iter().fold(0, |s, v| s << 8 | (grey + (v - grey) * much / 100).clamp(0, 255) as u32)
+    }))
+}
 const SMOOTH: u8 = 1;
 const TUBE: u8 = 2;
 
 /// Colours for each emphasis: red, green, blue; the others get darker. The last two columns are never affected.
-fn tinted(tint: usize, c: usize) -> u32 {
-    let v = COLORS[c];
+fn tinted(base: &[u32; 64], tint: usize, c: usize) -> u32 {
+    let v = base[c];
     if tint == 0 || c & 15 > 13 { return v; }
     [16, 8, 0].iter().enumerate().fold(0, |s, (i, &at)| {
         let part = v >> at & 255;
@@ -46,22 +57,24 @@ pub struct Filter {
 }
 
 impl Default for Filter {
-    fn default() -> Filter {
+    fn default() -> Filter { Filter::new(&COLORS) }
+}
+
+impl Filter {
+    pub fn new(base: &[u32; 64]) -> Filter {
         let mut colors = [[0; 64]; 8];
-        for (t, row) in colors.iter_mut().enumerate() { for (c, v) in row.iter_mut().enumerate() { *v = tinted(t, c); } }
+        for (t, row) in colors.iter_mut().enumerate() { for (c, v) in row.iter_mut().enumerate() { *v = tinted(base, t, c); } }
         let yuv = |c: u32| {
             let [b, g, r, _] = c.to_le_bytes().map(|v| v as i32);
             [(299 * r + 587 * g + 114 * b) / 1000, (-169 * r - 331 * g + 500 * b) / 1000, (500 * r - 419 * g - 81 * b) / 1000]
         };
         let apart = (0..4096).map(|i| {
-            let (a, b) = (yuv(COLORS[i >> 6]), yuv(COLORS[i & 63]));
+            let (a, b) = (yuv(base[i >> 6]), yuv(base[i & 63]));
             ((a[0] - b[0]).abs() * 48 + (a[1] - b[1]).abs() * 7 + (a[2] - b[2]).abs() * 6) as u16
         }).collect();
         Filter { pack: None, colors, apart, out: vec![], from: vec![], tint: [0; H], kind: 0, high: 0, fitted: vec![], fit: [0; 4] }
     }
-}
 
-impl Filter {
     #[cfg(test)]
     pub(crate) fn colors(&self) -> &[[u32; 64]; 8] { &self.colors }
     /// The picture of a game that has textures.
@@ -226,5 +239,6 @@ fn filters_keep_the_picture() {
     // Only the lines that changed are drawn again, with the same result.
     fb[100 * W + 200] = 0x16;
     let partial = f.apply(SMOOTH, &fb, &tint, 256, (1024, 768)).dots.to_vec();
+    assert!(palette(0, None) == Some(COLORS) && palette(1, None) != Some(COLORS) && palette(3, None).is_none() && palette(3, Some(&[7; 192])) == Some([0x070707; 64]));
     assert!(partial == Filter::default().apply(SMOOTH, &fb, &tint, 256, (1024, 768)).dots);
 }

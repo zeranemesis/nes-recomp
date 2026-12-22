@@ -6,11 +6,15 @@ mod apu;
 mod bench;
 mod cpu;
 mod boards;
+#[cfg(any(windows, test))]
+mod cheats;
 pub mod devices;
 mod fm;
 pub mod filter;
 pub mod pack;
 mod png;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod mods;
 mod mapper;
 mod ppu;
 mod rare;
@@ -208,6 +212,12 @@ impl Table {
             t.first[off as usize] = Some((pc, time, next, f));
         }
         t
+    }
+    /// Drops the blocks that may hold this byte of the program, now changed: none is longer than 96.
+    pub(crate) fn forget(&mut self, at: usize) {
+        for o in at.saturating_sub(95)..=at { self.first[o] = None; }
+        let end = (at + 96).min(self.inside.len());
+        self.inside[at.saturating_sub(95)..end].fill(None);
     }
     pub fn misses(&self) -> Misses { Misses { rom: vec![0; self.first.len()], ram: BTreeSet::new() } }
 }

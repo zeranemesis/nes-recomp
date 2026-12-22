@@ -135,15 +135,19 @@ fn inflate(d: &[u8], most: usize) -> Option<Vec<u8>> {
     }
 }
 
-/// A picture without compression, for the tests.
-#[cfg(test)]
+/// Check sum of PNG.
+fn crc(d: &[u8]) -> u32 { !d.iter().fold(!0u32, |c, &b| (0..8).fold(c ^ b as u32, |c, _| c >> 1 ^ if c & 1 != 0 { 0xEDB8_8320 } else { 0 })) }
+
+/// A picture without compression.
 pub(crate) fn plain(w: usize, dots: &[u32]) -> Vec<u8> {
     let raw: Vec<u8> = dots.chunks(w).flat_map(|l| [0].into_iter().chain(l.iter().flat_map(|c| { let [a, r, g, b] = c.to_be_bytes(); [r, g, b, a] }))).collect();
     let mut z = vec![0x78, 1];
     let last = raw.chunks(65535).count() - 1;
     for (i, c) in raw.chunks(65535).enumerate() { z.push((i == last) as u8); z.extend((c.len() as u16).to_le_bytes()); z.extend((!c.len() as u16).to_le_bytes()); z.extend(c); }
+    let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), &v| { let a = (a + v as u32) % 65521; (a, (b + a) % 65521) });
+    z.extend((b << 16 | a).to_be_bytes());
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
     let head = [(w as u32).to_be_bytes(), ((dots.len() / w) as u32).to_be_bytes(), [8, 6, 0, 0]].concat();
-    for (name, d) in [(b"IHDR", [&head[..], &[0]].concat()), (b"IDAT", z), (b"IEND", vec![])] { out.extend((d.len() as u32).to_be_bytes()); out.extend(name); out.extend(d); out.extend([0; 4]); }
+    for (name, d) in [(b"IHDR", [&head[..], &[0]].concat()), (b"IDAT", z), (b"IEND", vec![])] { out.extend((d.len() as u32).to_be_bytes()); let from = out.len(); out.extend(name); out.extend(d); let c = crc(&out[from..]); out.extend(c.to_be_bytes()); }
     out
 }

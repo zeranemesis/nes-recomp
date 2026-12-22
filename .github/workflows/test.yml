@@ -64,7 +64,7 @@ jobs:
         if: always()
         shell: powershell
         run: |
-          New-Item -ItemType Directory ../lanceur | Out-Null; Copy-Item ../homebrew/*.nes ../lanceur; Copy-Item ../homebrew/nova.nes ../lanceur/zeta.nes
+          New-Item -ItemType Directory ../lanceur | Out-Null; Copy-Item ../homebrew/*.nes ../lanceur; Copy-Item ../homebrew/nova.nes ../lanceur/zeta.nes; Copy-Item ../homebrew/nova.nes '../lanceur/Super Mario Bros 2.nes'
           .github/launcher.ps1 (Resolve-Path target/release/nes-recomp.exe) (Resolve-Path ../lanceur).Path "$PWD/games" "$PWD/shots/lanceur"
       - name: Planche
         if: always()

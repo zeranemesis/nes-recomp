@@ -149,6 +149,8 @@ impl Pack {
     }
 
     /// The whole picture, `scale` times larger, and the lines that changed.
+    /// Everything is drawn again.
+    pub(crate) fn renew(&mut self) { self.out.clear(); }
     pub fn draw(&mut self, n: &Nes, colors: &[[u32; 64]; 8]) -> (usize, usize, &[u32], [bool; H]) {
         let (s, wide) = (self.scale, W * self.scale);
         let mut out = std::mem::take(&mut self.out);

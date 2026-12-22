@@ -1,7 +1,9 @@
 //! Minimal Win32 front end: no dependency, and GDI does the scaling.
+use crate::{cheats::Cheats, filter, mods};
 use crate::ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen, DEFAULT_KEYS};
-use crate::{devices, filter::Filter, load, pack::Pack, state::Rewind, repair, Entry, Misses, Nes, Table, H, SAMPLE_RATE, W};
+use crate::{devices, filter::Filter, load, pack::Pack, png, state::Rewind, repair, Entry, Misses, Nes, Table, H, SAMPLE_RATE, W};
 use std::io::Write as _;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::{ffi::c_void, mem::size_of, path::{Path, PathBuf}, ptr::null, sync::mpsc, time::{Duration, Instant}};
 
 type Ptr = *const c_void;
@@ -52,6 +54,7 @@ extern "system" {
     fn waveOutOpen(h: *mut Ptr, dev: u32, f: *const WaveFormat, cb: usize, inst: usize, flags: u32) -> u32;
     fn waveOutPrepareHeader(h: Ptr, b: *mut WaveHdr, size: u32) -> u32;
     fn waveOutWrite(h: Ptr, b: *mut WaveHdr, size: u32) -> u32;
+    fn joyGetPosEx(id: u32, s: *mut JoyState) -> u32;
 }
 #[link(name = "kernel32")]
 extern "system" {
@@ -100,28 +103,58 @@ impl Sound {
 #[repr(C)]
 #[derive(Default)]
 struct PadState { packet: u32, buttons: u16, triggers: [u8; 2], lx: i16, ly: i16, rx: i16, ry: i16 }
+/// Any pad known to Windows: position of the axes, buttons, then the cross in hundredths of a degree.
+#[repr(C)]
+#[derive(Default)]
+struct JoyState { size: u32, flags: u32, axes: [u32; 6], buttons: u32, number: u32, cross: u32, reserved: [u32; 2] }
+/// Directions of such a pad, as buttons of the console.
+const fn directions(x: u32, y: u32, cross: u32) -> u8 {
+    let mut b = 0;
+    if x < 0x4000 { b |= 64; } else if x > 0xC000 { b |= 128; }
+    if y < 0x4000 { b |= 16; } else if y > 0xC000 { b |= 32; }
+    if cross < 36000 {
+        if cross <= 4500 || cross >= 31500 { b |= 16; }
+        if cross >= 4500 && cross <= 13500 { b |= 128; }
+        if cross >= 13500 && cross <= 22500 { b |= 32; }
+        if cross >= 22500 && cross <= 31500 { b |= 64; }
+    }
+    b
+}
+const _: () = assert!(directions(0x7FFF, 0x7FFF, 0xFFFF) == 0 && directions(0, 0x7FFF, 0xFFFF) == 64 && directions(0x7FFF, 0x7FFF, 4500) == 144 && directions(0x7FFF, 0xFFFF, 27000) == 96);
 type ReadPad = unsafe extern "system" fn(u32, *mut PadState) -> u32;
-/// Xbox-compatible pad, looked up at run time so that the game starts without the DLL. `pull`: triggers of the first one.
-struct Pad { read: Option<ReadPad>, wait: [u32; 4], pull: [u8; 2] }
+/// Xbox-compatible pads, looked up at run time so that the game starts without the DLL; without any, the other pads.
+/// `pull`: triggers of the first one. `xbox`: those present.
+struct Pad { read: Option<ReadPad>, wait: [u32; 4], xbox: [bool; 4], pull: [u8; 2] }
 
 impl Pad {
     unsafe fn open() -> Pad {
         let m = LoadLibraryA(b"xinput9_1_0.dll\0".as_ptr());
         let f = if m.is_null() { null() } else { GetProcAddress(m, b"XInputGetState\0".as_ptr()) };
-        Pad { read: if f.is_null() { None } else { Some(std::mem::transmute::<Ptr, ReadPad>(f)) }, wait: [0; 4], pull: [0; 2] }
+        Pad { read: if f.is_null() { None } else { Some(std::mem::transmute::<Ptr, ReadPad>(f)) }, wait: [0; 4], xbox: [false; 4], pull: [0; 2] }
     }
-    unsafe fn buttons(&mut self, player: usize) -> u8 {
+    unsafe fn buttons(&mut self, player: usize, map: &[u32; 4]) -> u8 {
+        let (raw, cross) = self.raw(player, map);
+        map.iter().enumerate().fold(cross, |b, (i, m)| if raw & m != 0 { b | 1 << i } else { b })
+    }
+    /// Buttons, numbered as in `ui::DEFAULT_PAD`, and directions.
+    unsafe fn raw(&mut self, player: usize, map: &[u32; 4]) -> (u32, u8) {
         if player == 0 { self.pull = [0; 2]; }
-        let Some(read) = self.read else { return 0 };
         // Asking for an absent pad is slow: retry every two seconds.
-        if self.wait[player] > 0 { self.wait[player] -= 1; return 0; }
+        if self.wait[player] > 0 { self.wait[player] -= 1; return (0, 0); }
         let mut s = PadState::default();
-        if read(player as u32, &mut s) != 0 { self.wait[player] = 120; return 0; }
+        self.xbox[player] = self.read.is_some_and(|read| read(player as u32, &mut s) == 0);
+        if !self.xbox[player] {
+            let mut j = JoyState { size: size_of::<JoyState>() as u32, flags: 0xFF, ..Default::default() };
+            // shortcut: Windows also lists Xbox pads here, so the others wait until none is left; tell them apart if someone mixes both.
+            if self.xbox.contains(&true) || joyGetPosEx(player as u32, &mut j) != 0 { self.wait[player] = 120; return (0, 0); }
+            // Lower triggers of most pads, unless they were given another use.
+            if player == 0 { for k in 0..2 { let b = 1 << (6 + k); if j.buttons & b != 0 && !map.iter().any(|m| m >> 16 & b != 0) { self.pull[k] = 255; } } }
+            return (j.buttons << 16, directions(j.axes[0], j.axes[1], j.cross));
+        }
         if player == 0 { self.pull = s.triggers; }
         let b = |mask: u16, bit: u8| if s.buttons & mask != 0 { bit } else { 0 };
         let axis = |v: i16, lo: u8, hi: u8| if v < -12000 { lo } else if v > 12000 { hi } else { 0 };
-        b(0x1000, 1) | b(0x6000, 2) | b(0x20, 4) | b(0x10, 8) | b(1, 16) | b(2, 32) | b(4, 64) | b(8, 128)
-            | axis(s.lx, 64, 128) | axis(s.ly, 32, 16)
+        (s.buttons as u32 & 0xFFF0, b(1, 16) | b(2, 32) | b(4, 64) | b(8, 128) | axis(s.lx, 64, 128) | axis(s.ly, 32, 16))
     }
 }
 
@@ -203,7 +236,12 @@ impl Battery {
 /// Saved games belong to the title, whether it was recompiled or not.
 fn save_path(title: &str, kind: &str) -> PathBuf { config_path().with_file_name("sauvegardes").join(format!("{title}.{kind}")) }
 
+/// Cheat codes of a game, one per line.
+fn cheats_path(title: &str) -> PathBuf { config_path().with_file_name("triches").join(format!("{title}.txt")) }
+
 struct Window { hwnd: Ptr, dib: Dib, filter: Filter, kind: u8, sound: Sound, pad: Pad, due: Instant, full: bool, place: [i32; 4], input: Input, held: u8, repeat: u32,
+    /// Buttons held on the pad, as numbered there; number of the palette in use; where the next picture is to be saved.
+    raw: u32, palette: u8, shot: Option<PathBuf>,
     /// Message shown over the picture, for how many more, and that picture.
     note: (String, u32), noted: Vec<u32> }
 
@@ -217,7 +255,7 @@ impl Window {
         RegisterClassW(&WndClass { style: 3, proc, cls: 0, wnd: 0, inst: null(), icon: null(), cursor: LoadCursorW(null(), 32512 as Ptr), brush: null(), menu: null(), name: class.as_ptr() });
         let hwnd = CreateWindowExW(0, class.as_ptr(), name.as_ptr(), 0x10CF_0000, 100, 100, 1296, 759, null(), null(), null(), null());
         assert!(!hwnd.is_null(), "fenetre refusee par Windows");
-        Window { hwnd, dib, filter: Filter::default(), kind: 0, sound: Sound::open(), pad: Pad::open(), due: Instant::now(), full: false, place: [0; 4], input: Input::default(), held: 0, repeat: 0, note: (String::new(), 0), noted: vec![] }
+        Window { hwnd, dib, filter: Filter::default(), kind: 0, sound: Sound::open(), pad: Pad::open(), due: Instant::now(), full: false, place: [0; 4], input: Input::default(), held: 0, repeat: 0, raw: 0, palette: 0, shot: None, note: (String::new(), 0), noted: vec![] }
     }
 
     /// Reads messages into `input`; false once the window is closed.
@@ -248,6 +286,17 @@ impl Window {
         }
         if cfg.full != self.full { self.set_full(cfg.full); }
         self.kind = cfg.filter;
+        if cfg.palette != self.palette {
+            self.palette = cfg.palette;
+            // Colours of the player's choice go beside the settings.
+            let file = std::fs::read(config_path().with_file_name("palette.pal")).ok();
+            let colors = filter::palette(cfg.palette, file.as_deref());
+            if colors.is_none() { self.say("PALETTE.PAL ABSENT OU ILLISIBLE"); }
+            let pack = self.filter.pack.take();
+            self.filter = Filter::new(&colors.unwrap_or(crate::COLORS));
+            self.filter.pack = pack;
+            if let Some(p) = &mut self.filter.pack { p.renew(); }
+        }
         true
     }
 
@@ -256,7 +305,7 @@ impl Window {
     /// Buttons of one of the first two players, from the keyboard and the pad.
     unsafe fn buttons(&mut self, cfg: &Config, player: usize) -> u8 {
         if GetForegroundWindow() != self.hwnd { return 0; }
-        let mut b = self.pad.buttons(player);
+        let mut b = self.pad.buttons(player, &cfg.pad);
         for (i, &k) in cfg.keys[player].iter().enumerate() { if GetAsyncKeyState(k as i32) < 0 { b |= 1 << i; } }
         // Z also stands for B: W and Z trade places between keyboards.
         if player == 0 && cfg.keys[0] == DEFAULT_KEYS && GetAsyncKeyState(0x5A) < 0 { b |= 2; }
@@ -266,8 +315,11 @@ impl Window {
     }
 
     /// The pad drives the menus too, repeating while a direction is held.
-    unsafe fn pad_input(&mut self) {
-        let b = if GetForegroundWindow() == self.hwnd { self.pad.buttons(0) } else { 0 };
+    unsafe fn pad_input(&mut self, map: &[u32; 4]) {
+        let (raw, b) = if GetForegroundWindow() == self.hwnd { self.pad.raw(0, map) } else { (0, 0) };
+        let b = map.iter().enumerate().fold(b, |b, (i, m)| if raw & m != 0 { b | 1 << i } else { b });
+        self.input.pad = raw & !self.raw;
+        self.raw = raw;
         self.repeat = if b != 0 && b == self.held { self.repeat + 1 } else { 0 };
         let new = b & !self.held | if self.repeat > 20 && self.repeat % 4 == 0 { b & 0xF0 } else { 0 };
         self.held = b;
@@ -301,6 +353,10 @@ impl Window {
         let to = (w as usize, h as usize);
         let p = match game { Some(n) if self.filter.pack.is_some() => self.filter.textures(n, sw as usize, to).expect("textures"), _ => self.filter.apply(self.kind, fb, tint, sw as usize, to) };
         let mut dots = p.dots;
+        if let Some(path) = self.shot.take() {
+            let seen: Vec<u32> = dots.chunks(p.w).flat_map(|l| l[p.left..p.left + p.wide].iter().map(|c| c | 0xFF00_0000)).collect();
+            self.note = (match write_whole(&path, &png::plain(p.wide, &seen)) { Ok(()) => "CAPTURE DANS IMAGES\\NES-RECOMP", Err(_) => "CAPTURE IMPOSSIBLE" }.into(), 90);
+        }
         if self.note.1 > 0 {
             self.note.1 -= 1;
             self.noted.clear();
@@ -340,10 +396,11 @@ impl Window {
 const TICK: Duration = Duration::from_nanos(16_639_267); // 60.0988 Hz
 
 /// A console and its cartridge. ROMs read from disk are given back once done.
-struct Loaded { n: Option<Box<Nes>>, table: Table, miss: Misses, rom: &'static [u8], owned: bool }
+/// `cheated`: the program changed by codes.
+struct Loaded { n: Option<Box<Nes>>, table: Table, miss: Misses, rom: &'static [u8], owned: bool, cheated: Option<&'static [u8]> }
 impl Loaded {
     fn new(rom: &'static [u8], blocks: &[Entry], owned: bool) -> Result<Loaded, String> {
-        let mut l = Loaded { n: None, table: Table::default(), miss: Misses::default(), rom, owned };
+        let mut l = Loaded { n: None, table: Table::default(), miss: Misses::default(), rom, owned, cheated: None };
         let (n, table) = load(rom, blocks)?;
         l.miss = table.misses();
         (l.n, l.table) = (Some(n), table);
@@ -366,6 +423,7 @@ impl Drop for Loaded {
     fn drop(&mut self) {
         self.n = None;
         // Sound: the only borrower, the console, is gone, and `owned` ROMs come from `Box::leak`.
+        if let Some(p) = self.cheated { unsafe { drop(Box::from_raw(p as *const [u8] as *mut [u8])); } }
         if self.owned { unsafe { drop(Box::from_raw(self.rom as *const [u8] as *mut [u8])); } }
     }
 }
@@ -397,6 +455,13 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
             Err(why) => { cfg.pack = "ILLISIBLE"; let _ = std::fs::write(dir.join("erreur.txt"), why); }
         }
     }
+    let codes = Cheats::read(&std::fs::read_to_string(cheats_path(title)).unwrap_or_default());
+    if codes.bad > 0 { w.say(&format!("{} CODE(S) DE TRICHE ILLISIBLE(S)", codes.bad)); } else if codes.count() > 0 { w.say(&format!("{} CODE(S) DE TRICHE", codes.count())); }
+    if let Some(prg) = codes.rom(g.n.as_ref().expect("console"), &mut g.table) {
+        let prg: &'static [u8] = Box::leak(prg.into_boxed_slice());
+        g.n().prg = prg;
+        g.cheated = Some(prg);
+    }
     let start = Box::new(g.n().clone());
     if resume { load(w, g.n()); }
     let mut pause: Option<Pause> = None;
@@ -414,7 +479,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         if tick % 300 == 0 && !battery.keep(g.n()) { w.say("SAUVEGARDE IMPOSSIBLE"); }
         if let Some(p) = &mut pause {
             stale = 0xFF;
-            w.pad_input();
+            w.pad_input(&cfg.pad);
             let choice = p.update(&w.input, cfg);
             screen.copy_from_slice(&g.n().fb);
             p.draw(&mut screen, cfg, title, tick);
@@ -441,7 +506,13 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         let typed_on = devices::keys(g.n().device);
         let free = |k: u16| !typed_on.contains(&(k as u8)) && !cfg.keys.iter().flatten().any(|&u| u == k);
         let front = GetForegroundWindow() == w.hwnd;
-        match w.input.key { Some(0x74) if free(0x74) => save(w, g.n()), Some(0x76) if free(0x76) => load(w, g.n()), _ => {} }
+        match w.input.key { Some(0x74) if free(0x74) => save(w, g.n()), Some(0x76) if free(0x76) => load(w, g.n()),
+            Some(0x78) if free(0x78) => {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+                let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
+                w.shot = Some(home.join("Pictures").join("nes-recomp").join(format!("{title} {now}.png")));
+            }
+            _ => {} }
         let b = w.buttons(cfg, 0);
         stale &= b;
         let b = b & !stale;
@@ -449,14 +520,14 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         let held = |k: u16, pull: u8| front && (pull > 100 || free(k) && GetAsyncKeyState(k as i32) < 0);
         let (back, fast) = (held(0x08, w.pad.pull[0]), held(0x09, w.pad.pull[1]));
         // The second player leaves the keyboard to the games that have one.
-        let second = if typed_on.is_empty() { w.buttons(cfg, 1) } else { w.pad.buttons(1) };
+        let second = if typed_on.is_empty() { w.buttons(cfg, 1) } else { w.pad.buttons(1, &cfg.pad) };
         // Escape, or Select and Start together on the pad.
         let both = w.held & 12 == 12;
-        w.held = w.pad.buttons(0);
+        w.held = w.pad.buttons(0, &cfg.pad);
         if w.input.back || w.held & 12 == 12 && !both && !combo { pause = Some(Pause::new(from_launcher)); }
         combo = both;
         let four = matches!(g.n().device, 2 | 3);
-        g.n().pad = [b, second, if four { w.pad.buttons(2) } else { 0 }, if four { w.pad.buttons(3) } else { 0 }];
+        g.n().pad = [b, second, if four { w.pad.buttons(2, &cfg.pad) } else { 0 }, if four { w.pad.buttons(3, &cfg.pad) } else { 0 }];
         if g.n().device > devices::PADS {
             (g.n().aim, g.n().trigger) = w.mouse(shape);
             let here = GetForegroundWindow() == w.hwnd;
@@ -476,6 +547,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         // Three times faster than it was played.
         if back && tick % 2 == 0 { past.back(g.n()); }
         for _ in 0..if fast && !back { 4 } else { 1 } {
+            codes.hold(g.n());
             g.frame();
             count += 1;
             if !back && count % Rewind::EVERY == 0 { past.push(g.n()); }
@@ -521,10 +593,14 @@ impl Tools {
     }
 }
 
+/// Counts the times the player stopped the recompilations: older requests are dropped.
+static STOPS: AtomicU32 = AtomicU32::new(0);
+
 /// Generates and compiles one game after the other, away from the window.
-fn compiler(tools: &Tools, jobs: mpsc::Receiver<PathBuf>, news: mpsc::Sender<(PathBuf, Result<String, String>)>) {
+fn compiler(tools: &Tools, jobs: mpsc::Receiver<(u32, PathBuf)>, news: mpsc::Sender<(PathBuf, Result<String, String>)>) {
     use std::os::windows::process::CommandExt;
-    for rom in jobs {
+    for (stops, rom) in jobs {
+        if stops != STOPS.load(Relaxed) { if news.send((rom, Err("ANNULE".into()))).is_err() { return; } continue; }
         let done = (tools.build)(&tools.out, &rom).and_then(|_| {
             let run = std::process::Command::new("cargo").args(["build", "--release", "-p", &(tools.name)(&rom)]).current_dir(&tools.out)
                 .creation_flags(0x0800_0000) // no console window
@@ -553,25 +629,44 @@ pub fn launcher(tools: Tools) {
     let mut l = Launcher::new(cfg, games);
     let (jobs, inbox) = mpsc::channel();
     let (outbox, news) = mpsc::channel();
+    let ((asks, asked), (answers, answered)) = (mpsc::channel::<(PathBuf, mods::Ask)>(), mpsc::channel());
     let mut waiting: Vec<PathBuf> = vec![];
     let short = |p: &Path| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     std::thread::scope(|s| unsafe {
         let tools = &tools;
         s.spawn(move || compiler(tools, inbox, outbox));
+        s.spawn(move || for (rom, ask) in asked {
+            let r = mods::answer(&rom, ask, &config_path().with_file_name("textures"));
+            if answers.send((rom, r)).is_err() { return; }
+        });
+        let send = |p: PathBuf| { let _ = jobs.send((STOPS.load(Relaxed), p)); };
         FreeConsole();
         let mut w = Window::open("NES RECOMP");
         let mut screen: Box<Screen> = Box::new([0; W * H]);
         let mut preview: Option<(PathBuf, Result<Loaded, String>)> = None;
         let mut resumed = false;
         while w.poll(&mut l.cfg) {
-            w.pad_input();
+            w.pad_input(&l.cfg.pad);
             let input = std::mem::take(&mut w.input);
             match l.update(&input) {
                 Order::Nothing => {}
                 Order::Quit => break,
                 Order::Rescan => { l.games = scan(&l.cfg); l.filter(); l.status.clear(); write_config(&l.cfg); }
                 Order::Recompile(p) => {
-                    if !waiting.contains(&p) { waiting.push(p.clone()); let _ = jobs.send(p); }
+                    if !waiting.contains(&p) { waiting.push(p.clone()); send(p); }
+                }
+                Order::RecompileAll(list) => for p in list { if !waiting.contains(&p) { waiting.push(p.clone()); send(p); } },
+                // The one under way ends; the others come back cancelled.
+                Order::Stop => { STOPS.fetch_add(1, Relaxed); }
+                Order::Mods(p, ask) => { l.status.clear(); let _ = asks.send((p, ask)); }
+                Order::Cheats(p) => {
+                    let file = cheats_path(&short(&p));
+                    let help = "# UN CODE PAR LIGNE, PUIS ENREGISTREZ ET RELANCEZ LE JEU.\r\n# GAME GENIE: SXIOPO    MEMOIRE: 0075:09    AVEC COMPARAISON: 91D9?CE:AD\r\n# UN ETAT SAUVE AVEC UN CODE GAME GENIE NE SE RECHARGE QU'AVEC CE CODE.\r\n";
+                    let made = if file.exists() { Ok(()) } else { write_whole(&file, help.as_bytes()) };
+                    l.status = match made.and_then(|_| std::process::Command::new("notepad").arg(&file).spawn()) {
+                        Ok(_) => "UN CODE PAR LIGNE DANS LE FICHIER OUVERT".into(),
+                        Err(e) => format!("FICHIER IMPOSSIBLE: {e}"),
+                    };
                 }
                 Order::Textures(p) => {
                     let dir = config_path().with_file_name("textures").join(short(&p));
@@ -586,7 +681,7 @@ pub fn launcher(tools: Tools) {
                     let exe = tools.exe(&p);
                     // One made by an earlier version lacks what is new: play it here, and bring it up to date meanwhile.
                     let (made, old) = tools.made(&p);
-                    if old && !waiting.contains(&p) { waiting.push(p.clone()); let _ = jobs.send(p.clone()); }
+                    if old && !waiting.contains(&p) { waiting.push(p.clone()); send(p.clone()); }
                     if made && !old {
                         // Our console is gone: there is nothing for the game to inherit.
                         let none = std::process::Stdio::null;
@@ -625,6 +720,8 @@ pub fn launcher(tools: Tools) {
                 if r.is_ok() { for g in l.games.iter_mut().filter(|g| g.path == p) { (g.recompiled, g.old) = (true, false); } }
                 l.status = format!("{}: {}", short(&p), r.unwrap_or_else(|e| e));
             }
+            while let Ok((p, r)) = answered.try_recv() { l.found(&p, r); }
+            l.busy = waiting.len();
             if let Some(p) = waiting.first() {
                 l.status = format!("RECOMPILATION{} {} {}", ".".repeat(l.tick as usize / 20 % 4), short(p), if waiting.len() > 1 { format!("(+{})", waiting.len() - 1) } else { String::new() });
             }
