@@ -53,6 +53,8 @@ pub(crate) struct Apu {
     lfsr: u16, noise_short: bool,
     dmc_at: u64, dmc_ctrl: u8, dmc_addr: u8, dmc_len: u8, dmc_ptr: u16, dmc_left: u16,
     dmc_buf: Option<u8>, dmc_bits: u8, dmc_shift: u8, dmc_quiet: bool, dmc_level: u8, dmc_out: i32,
+    /// Samples written to the MMC5, and whether it takes them from the program instead.
+    pcm5: u8, pcm5_reads: bool,
     delta: [i32; 1024], first: u64, acc: i32, low: i32,
 }
 
@@ -63,7 +65,7 @@ impl Apu {
             ch: [C; 7], namco: [0; 128], namco_at: 0, namco_mute: false, namco_next: 0, namco_turn: 7, namco_out: [0; 8], namco_sum: 0, ym: [0; 17], fm: Fm::NEW, pal: 0, now: 0, seq_base: 0, seq: 0, five: false, inhibit: false,
             linear: 0, linear_set: 0, linear_reload: false, lfsr: 1, noise_short: false,
             dmc_at: 0, dmc_ctrl: 0, dmc_addr: 0, dmc_len: 0, dmc_ptr: 0xC000, dmc_left: 0,
-            dmc_buf: None, dmc_bits: 8, dmc_shift: 0, dmc_quiet: true, dmc_level: 0, dmc_out: 0,
+            dmc_buf: None, dmc_bits: 8, dmc_shift: 0, dmc_quiet: true, dmc_level: 0, dmc_out: 0, pcm5: 0, pcm5_reads: false,
             delta: [0; 1024], first: 0, acc: 0, low: 0,
         }
     }
@@ -426,12 +428,18 @@ impl Nes {
     }
     pub(crate) const fn namco_sound_wr(&mut self, v: u8) { self.apu_run(); let i = self.namco_slot(); self.apu.namco[i] = v; }
     pub(crate) const fn namco_sound_rd(&mut self) -> u8 { self.apu_run(); let i = self.namco_slot(); self.apu.namco[i] }
-    // shortcut: the sample channel of the MMC5 is left out, almost no game uses it.
+    // shortcut: samples read by the MMC5 itself are left out, no game is known to use them.
     pub(crate) const fn mmc5_sound(&mut self, a: u16, v: u8) {
         self.apu_run();
         if a == 0x5015 {
             let mut c = 4;
             while c < 6 { self.apu.ch[c].on = v >> (c - 4) & 1 != 0; if !self.apu.ch[c].on { self.apu.ch[c].len = 0; } c += 1; }
+        }
+        if a == 0x5010 { self.apu.pcm5_reads = v & 1 != 0; }
+        // 0 is no sample.
+        if a == 0x5011 && v != 0 && !self.apu.pcm5_reads {
+            self.apu.emit(DMC_GAIN, v as i32 - self.apu.pcm5 as i32, self.cyc);
+            self.apu.pcm5 = v;
         }
         if a < 0x5008 && a & 3 != 1 { self.pulse_wr(4 + (a >> 2 & 1) as usize, a & 3, v); }
     }

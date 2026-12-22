@@ -593,8 +593,7 @@ impl Nes {
         if data { self.apu.fm.write(v); } else { self.apu.fm.at = v; }
     }
 
-    // MMC5. Registers $5100-$513F are kept as written in `m5`.
-    // shortcut: no vertical split, used by a single intro (Uchuu Keibitai SDF).
+    // MMC5. Registers $5100-$5130 are kept as written in `m5`, then $5200-$5202 at its end.
     const fn mmc5_wr(&mut self, a: u16, v: u8) {
         match a {
             0x5000..=0x5015 => self.mmc5_sound(a, v),
@@ -616,6 +615,7 @@ impl Nes {
                     _ => self.mmc5_banks(),
                 }
             }
+            0x5200..=0x5202 => self.m5[(a - 0x5200) as usize + 0x3D] = v,
             0x5203 => { self.m5_line = v; self.set_limit(); }
             0x5204 => {
                 self.irq_en = v & 0x80 != 0;

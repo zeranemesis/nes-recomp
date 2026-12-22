@@ -256,6 +256,7 @@ impl Nes {
                     self.background::<false>(&mut row, &mut opaque, cam, y, place >> 3, band.is_some(), wide);
                 }
                 if split { self.chr_map = sprites; }
+                if self.mapper == 5 && self.m5[0x3D] & 0x80 != 0 && self.m5[4] & 3 < 2 { self.mmc5_split(&mut row, &mut opaque, y); }
             }
             if self.mask & 16 != 0 { self.sprites(&mut row, &opaque, y as i32, wide); }
         }
@@ -338,6 +339,26 @@ impl Nes {
             if plain { put(row, M, back); }
             if self.cells[((cam + 255 >> 3) - first) as usize + 1] == NOTHING { put(row, PAD + M + 256, back); }
             if self.mask & 2 == 0 { if plain { put(row, PAD + M, back); } put(opaque, PAD + M, 0); }
+        }
+    }
+
+    /// MMC5: some columns show another map, with its own scroll and patterns.
+    #[inline(never)]
+    const fn mmc5_split(&self, row: &mut Row, opaque: &mut Row, y: usize) {
+        let mode = self.m5[0x3D];
+        let line = (y + self.m5[0x3E] as usize) % 240;
+        let mut c = 0;
+        while c < 32 {
+            if (c < (mode & 31) as usize) == (mode & 0x40 == 0) {
+                let tile = self.vram[0x800 | line >> 3 << 5 | c] as usize;
+                let p = (self.vram[0xBC0 | line >> 5 << 3 | c >> 2] >> ((line >> 3 & 2) << 1 | c & 2) & 3) as usize * 4;
+                let o = (self.m5[0x3F] as usize * 0x1000 + tile * 16 + (line & 7)) % self.chr_len();
+                let (lo, hi) = (SPREAD[self.chr_at(o) as usize], SPREAD[self.chr_at(o + 8) as usize]);
+                let ink = [self.pal[0] as u64 * ONES, self.pal[p + 1] as u64 * ONES, self.pal[p + 2] as u64 * ONES, self.pal[p + 3] as u64 * ONES];
+                put(row, PAD + M + c * 8, ink[0] & !(lo | hi) | ink[1] & lo & !hi | ink[2] & hi & !lo | ink[3] & lo & hi);
+                put(opaque, PAD + M + c * 8, lo | hi);
+            }
+            c += 1;
         }
     }
 
