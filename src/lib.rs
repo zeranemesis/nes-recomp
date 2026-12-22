@@ -104,7 +104,7 @@ pub struct Nes {
     pub device: u8, pub aim: (i32, i32), pub trigger: bool, pub keys: u128,
     serial: [u32; 2], device_row: u8, device_half: u8, device_out: u8,
     /// European console: slower CPU, 50 pictures per second.
-    pub pal50: bool, dendy: bool, awake: u64,
+    pub pal50: bool, dendy: bool,
     /// Scenery already shown, by world position: `seen_at` tells which place a slot holds.
     seen_at: [u32; SEEN], seen: [u16; SEEN],
     /// The row of tiles being drawn, what it was fetched for, and whether video memory changed since.
@@ -192,8 +192,8 @@ pub fn load(rom: &'static [u8], blocks: &[Entry]) -> Result<(Box<Nes>, Table), S
     if n.ram_len == 0x2000 { n.ram_len = r.ram; }
     n.device = r.device;
     n.region(r.region);
-    // A cold PPU ignores its main registers for about a frame, and some games count on it.
-    n.awake = 29_658;
+    // Minna no Taabou reads a list in RAM before writing it, and hangs unless it finds an end mark, as on a cold console.
+    if r.prg.get(0x24E0..0x24E8) == Some(&[0xAC, 0x02, 0x20, 0xA5, 0x10, 0xD0, 0x05, 0xA9]) { n.ram[0x14] = 0xFF; }
     Ok((n, table))
 }
 
@@ -248,7 +248,7 @@ impl Nes {
             hit_x: ppu::NO_HIT,
             pad: [0; 4], shift: [0; 2], strobe: false, device: devices::PADS, aim: (-99, -99), trigger: false, keys: 0,
             serial: [0; 2], device_row: 0, device_half: 0, device_out: 0,
-            pal50: false, dendy: false, awake: 0, seen_at: [u32::MAX; SEEN], seen: [0; SEEN],
+            pal50: false, dendy: false, seen_at: [u32::MAX; SEEN], seen: [0; SEEN],
             open: [false; 2], uneven: [0; 2], on_line: [0; 240], oam_new: true, tall: false, tiles: [0; 56],
             cells: [0; 56], cells_for: [0; 3], cells_stale: true, fb: [0x0F; W * H],
         };

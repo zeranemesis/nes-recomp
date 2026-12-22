@@ -204,7 +204,6 @@ impl Nes {
         self.sync();
         let w = v as u16;
         match r {
-            0 | 1 | 5 | 6 if self.cyc < self.awake => {}
             0 => {
                 if v & !self.ctrl & self.status & 0x80 != 0 { self.nmi = true; self.late_at = self.cyc; }
                 self.ctrl = v;

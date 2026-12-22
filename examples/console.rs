@@ -98,6 +98,12 @@ pub extern "C" fn peek(a: u32) -> u8 { unsafe { SIDES[0].n.rd(a as u16) } }
 /// A, X, Y and the flags.
 #[no_mangle]
 pub extern "C" fn registers() -> u32 { unsafe { let n = &SIDES[0].n; u32::from_le_bytes([n.a, n.x, n.y, n.flags()]) } }
+/// The functions above look at the interpreted console: exchanges it with the native one.
+#[no_mangle]
+pub extern "C" fn swap() { unsafe { SIDES.swap(0, 1) } }
+/// CPU clock.
+#[no_mangle]
+pub extern "C" fn clock() -> f64 { unsafe { SIDES[0].n.cyc as f64 } }
 /// Runs one instruction.
 #[no_mangle]
 pub extern "C" fn step() -> u32 { unsafe { let n = &mut SIDES[0].n; if !n.go() { n.service(); } n.step(); n.pc as u32 } }
