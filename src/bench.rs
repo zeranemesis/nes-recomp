@@ -20,6 +20,14 @@ pub fn run(rom: &'static [u8], blocks: &[Entry], frames: u32, image: Option<&str
         if let (0, Some(p)) = (k, image) { std::fs::write(p, bmp(&n.fb)).expect("image"); }
     }
     println!("images identiques: {}", hashes[0] == hashes[1]);
+
+    // Same protocol as TetaNES's own benchmark: no input, 120 warm-up frames.
+    let (mut n, table) = load(rom, blocks).expect("ROM");
+    let mut miss = vec![0u16; table.len()];
+    for _ in 0..120 { n.run_frame(&table, &mut miss); }
+    let t = Instant::now();
+    for _ in 0..frames { n.run_frame(&table, &mut miss); }
+    println!("sans touche: {:.4} ms/image", t.elapsed().as_secs_f64() * 1000.0 / frames as f64);
 }
 
 fn bmp(fb: &[u8]) -> Vec<u8> {

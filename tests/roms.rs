@@ -48,13 +48,13 @@ fn verdict(p: &str) -> Result<(), String> {
 
 #[test]
 #[ignore = "needs NES_TEST_ROMS"]
-fn blargg_official_instructions() { assert_eq!(verdict("instr_test-v5/official_only.nes"), Ok(())); }
+fn blargg_all_instructions() { assert_eq!(verdict("instr_test-v5/all_instrs.nes"), Ok(())); }
 
 /// Report only: shows what the PPU and MMC3 timing gets right.
 #[test]
 #[ignore = "needs NES_TEST_ROMS"]
 fn accuracy_report() {
-    for p in ["instr_test-v5/all_instrs.nes", "instr_misc/instr_misc.nes",
+    for p in ["instr_misc/instr_misc.nes",
         "ppu_vbl_nmi/rom_singles/01-vbl_basics.nes", "ppu_vbl_nmi/rom_singles/04-nmi_control.nes",
         "mmc3_test_2/rom_singles/1-clocking.nes", "mmc3_test_2/rom_singles/2-details.nes", "mmc3_test_2/rom_singles/3-A12_clocking.nes",
         "mmc3_test_2/rom_singles/4-scanline_timing.nes", "oam_read/oam_read.nes", "ppu_open_bus/ppu_open_bus.nes"] {

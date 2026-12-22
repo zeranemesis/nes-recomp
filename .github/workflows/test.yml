@@ -27,8 +27,14 @@ jobs:
             wc -c "games/nes-$g/src/main.rs"
             time cargo build --release --manifest-path "games/nes-$g/Cargo.toml"
             exe="games/nes-$g/target/release/nes-$g.exe"; ls -l "$exe"
-            for f in 300 900 1500 3600; do echo "== $g $f"; "$exe" --bench $f "shots/$g-$f.bmp"; done
+            for f in 300 3600; do echo "== $g $f"; "$exe" --bench $f "shots/$g-$f.bmp"; done
           done
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shots, path: shots }
+      - name: Comparaison avec TetaNES
+        if: always()
+        run: |
+          git clone --depth 1 https://github.com/lukexor/tetanes ../tetanes
+          export TETANES_BENCH_ROMS="$(cygpath -m "$PWD/../homebrew")" TETANES_BENCH_FRAMES=3600 TETANES_BENCH_ITERS=3 TETANES_BENCH_NO_AUDIO=1 TETANES_BENCH_NO_OUTPUT=1
+          (cd ../tetanes && cargo bench -p tetanes-core --bench clock_frame 2>&1 | tail -25)

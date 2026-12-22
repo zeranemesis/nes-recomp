@@ -4,6 +4,22 @@ pub(crate) const NO_HIT: u64 = u64::MAX / 2;
 
 const FRAME_DOTS: u64 = 341 * 262;
 
+/// Room for tiles that overlap the edges of a line.
+const PAD: usize = 8;
+type Row = [u8; W + 2 * PAD];
+const ONES: u64 = 0x0101_0101_0101_0101;
+/// Spreads the bits of a pattern byte over eight pixels, leftmost first.
+static SPREAD: [u64; 256] = {
+    let mut t = [0; 256];
+    let mut i = 0;
+    while i < 2048 { t[i / 8] |= ((i / 8 >> (7 - i % 8) & 1) as u64) << (i % 8 * 8); i += 1; }
+    t
+};
+#[inline(always)]
+const fn put(row: &mut Row, i: usize, v: u64) {
+    if let Some(p) = row.split_at_mut(i).1.first_chunk_mut::<8>() { *p = v.to_le_bytes(); }
+}
+
 /// Dot of each PPU event: 240 visible lines, vblank, flag clear, pre-render line.
 // shortcut: whole lines are drawn at dot 257, so register writes in mid-line apply to the whole line.
 pub(crate) const fn ev_dot(ev: u16) -> u64 {
@@ -160,11 +176,11 @@ impl Nes {
 
     const fn line(&mut self, y: usize) {
         self.hit_x = NO_HIT;
-        let mut bg = [0u8; W];
-        let mut sp = [0u8; W];
+        let mut row = [self.pal[0]; W + 2 * PAD];
         // Picture off = a new scene is being loaded: what gets drawn from now on belongs to it.
         if y == 32 && self.cur_n == 0 && self.old_n > 0 { self.old_n = 0; self.new_scene(); }
         if self.mask & 0x18 != 0 {
+            let mut opaque = [0u8; W + 2 * PAD];
             let sx = ((self.va >> 5 & 32 | self.va & 31) << 3) as i32 + self.line_fx as i32;
             let band = self.band(y as i32, sx);
             // A band that never scrolled (status bar, menu) keeps plain margins.
@@ -174,59 +190,60 @@ impl Nes {
                     if self.va >> 12 == 0 || y == 0 { self.rows[(self.va >> 5 & 31) as usize] = (b.world >> 3, b.left); }
                     b.world
                 } else { sx };
-                self.background(&mut bg, cam, y, band.is_some(), wide);
+                self.background(&mut row, &mut opaque, cam, y, band.is_some(), wide);
             }
-            if self.mask & 16 != 0 { self.sprites(&bg, &mut sp, y as i32, wide); }
+            if self.mask & 16 != 0 { self.sprites(&mut row, &opaque, y as i32, wide); }
         }
-        let mut i = 0;
-        while i < W {
-            let s = sp[i];
-            let p = if s & 3 != 0 && (bg[i] == 0 || s & 0x20 == 0) { s & 0x1F } else { bg[i] };
-            self.fb[y * W + i] = self.pal[p as usize];
-            i += 1;
-        }
+        self.fb.split_at_mut(y * W).1.split_at_mut(W).0.copy_from_slice(row.split_at(PAD).1.split_at(W).0);
     }
 
-    const fn background(&mut self, bg: &mut [u8; W], cam: i32, y: usize, near: bool, wide: bool) {
+    /// Draws eight pixels at a time, already coloured: one multiplication per palette entry.
+    const fn background(&mut self, row: &mut Row, opaque: &mut Row, cam: i32, y: usize, near: bool, wide: bool) {
         let m = M as i32;
         let (x0, x1) = if wide { (-m, 256 + m) } else { (0, 256) };
-        let (row, fy) = (self.va >> 5 & 31, self.va >> 12 & 7);
+        let (ty, fy) = ((self.va >> 5 & 31) as usize, self.va >> 12 & 7);
         let table = (self.ctrl as u16 & 0x10) << 8;
+        let v = (self.va >> 10 & 2) as usize;
+        let pages = [self.nt[v] as usize * 0x400, self.nt[v + 1] as usize * 0x400];
+        let mark = near && (fy == 0 || y == 0);
         let mut wc = (cam + x0) >> 3;
         loop {
             let x = wc * 8 - cam;
             if x >= x1 { break; }
-            let col = (wc & 63) as u16;
-            let base = 0x2000 | self.va & 0x800 | (col & 32) << 5;
-            let ti = self.nt_index(base | row << 5 | col & 31);
+            let col = (wc & 31) as usize;
+            let page = pages[(wc >> 5 & 1) as usize];
+            let ti = (page | ty << 5 | col) & 0xFFF;
             let visible = x > -8 && x < 256;
-            if visible && near && (fy == 0 || y == 0) { self.tags[ti] = wc as i16; }
+            if visible && mark { self.tags[ti] = wc as i16; }
             if visible || self.tags[ti] == wc as i16 {
                 let t = table | (self.vram[ti] as u16) << 4 | fy;
-                let (lo, hi) = (self.chr_rd(t), self.chr_rd(t + 8));
-                if lo | hi != 0 {
-                    let at = self.vram[self.nt_index(base | 0x3C0 | row >> 2 << 3 | (col & 31) >> 2)];
-                    let hue = (at >> ((row & 2) << 1 | col & 2) & 3) << 2;
-                    let mut b = 0;
-                    while b < 8 {
-                        let px = x + b;
-                        let c = lo >> (7 - b) & 1 | (hi >> (7 - b) & 1) << 1;
-                        if c != 0 && px >= x0 && px < x1 { bg[(px + m) as usize] = hue | c; }
-                        b += 1;
-                    }
+                let (lo, hi) = (SPREAD[self.chr_rd(t) as usize], SPREAD[self.chr_rd(t + 8) as usize]);
+                let any = lo | hi;
+                if any != 0 {
+                    let at = self.vram[(page | 0x3C0 | ty >> 2 << 3 | col >> 2) & 0xFFF];
+                    let p = ((at >> ((ty & 2) << 1 | col & 2) & 3) << 2) as usize;
+                    let color = (ONES & !any) * self.pal[0] as u64 + (lo & !hi) * self.pal[p + 1] as u64
+                        + (hi & !lo) * self.pal[p + 2] as u64 + (lo & hi) * self.pal[p + 3] as u64;
+                    let i = (x + m + PAD as i32) as usize;
+                    put(row, i, color);
+                    put(opaque, i, any);
                 }
             }
             wc += 1;
         }
-        if self.mask & 2 == 0 && !wide {
-            let mut i = 0;
-            while i < 8 { bg[M + i] = 0; i += 1; }
+        // Tiles overlap the edges of a plain picture by up to 7 pixels.
+        if !wide {
+            let back = self.pal[0] as u64 * ONES;
+            put(row, M, back);
+            put(row, PAD + M + 256, back);
+            if self.mask & 2 == 0 { put(row, PAD + M, back); put(opaque, PAD + M, 0); }
         }
     }
 
-    const fn sprites(&mut self, bg: &[u8; W], sp: &mut [u8; W], y: i32, wide: bool) {
+    const fn sprites(&mut self, row: &mut Row, opaque: &Row, y: i32, wide: bool) {
         let tall = self.ctrl & 0x20 != 0;
         let h = if tall { 16 } else { 8 };
+        let mut taken = [false; W + 2 * PAD];
         let (mut i, mut count, mut first, mut same) = (0, 0, 0, true);
         while i < 64 {
             let o = i * 4;
@@ -237,21 +254,24 @@ impl Nes {
                 if count < 8 { same = same && self.oam[o + 1] == self.oam[first + 1] && self.oam[o + 3] == self.oam[first + 3]; }
                 else { self.status |= 0x20; if same { return; } }
                 count += 1;
-                let (tile, at, x) = (self.oam[o + 1] as u16, self.oam[o + 2], self.oam[o + 3] as i32);
+                let (tile, at, x) = (self.oam[o + 1] as u16, self.oam[o + 2], self.oam[o + 3] as usize);
                 if at & 0x80 != 0 { r = h - 1 - r; }
                 let t = if tall { (tile & 1) << 12 | (tile & 0xFE | (r >> 3) as u16) << 4 }
                     else { (self.ctrl as u16 & 8) << 9 | tile << 4 } | (r & 7) as u16;
                 let (lo, hi) = (self.chr_rd(t), self.chr_rd(t + 8));
                 let mut b = 0;
-                while b < 8 {
+                while b < 8 && lo | hi != 0 {
                     let s = if at & 0x40 != 0 { b } else { 7 - b };
                     let c = lo >> s & 1 | (hi >> s & 1) << 1;
                     let px = x + b;
                     if c != 0 && (px < 256 || wide) && (px >= 8 || self.mask & 4 != 0 || wide) {
-                        let k = px as usize + M;
-                        if i == 0 && bg[k] != 0 && px < 255 && (px as u64) < self.hit_x { self.hit_x = px as u64; }
+                        let k = px + M + PAD;
+                        if i == 0 && opaque[k] != 0 && px < 255 && (px as u64) < self.hit_x { self.hit_x = px as u64; }
                         // Opaque pixels of the lowest OAM entry win, even behind the background.
-                        if sp[k] == 0 { sp[k] = 0x10 | (at & 3) << 2 | c | at & 0x20; }
+                        if !taken[k] {
+                            taken[k] = true;
+                            if opaque[k] == 0 || at & 0x20 == 0 { row[k] = self.pal[(0x10 | (at & 3) << 2 | c) as usize]; }
+                        }
                     }
                     b += 1;
                 }

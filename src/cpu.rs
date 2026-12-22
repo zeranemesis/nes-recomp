@@ -197,8 +197,24 @@ impl Nes {
             0xA2 | 0xA6 | 0xAE | 0xB6 | 0xBE => { self.x = self.load(op, arg); self.nz(self.x); }
             0xC0 | 0xC4 | 0xCC => { let v = self.load(op, arg); self.cmp(self.y, v); }
             0xE0 | 0xE4 | 0xEC => { let v = self.load(op, arg); self.cmp(self.x, v); }
-            // shortcut: ANC/ALR/ARR/AXS and the unstable SHA/TAS opcodes act as NOP, add if a game needs them.
-            0x0B | 0x2B | 0x4B | 0x6B | 0x8B | 0xAB | 0xCB | 0x93 | 0x9B | 0x9F | 0x89 => {}
+            0x0B | 0x2B => { self.alu(1, arg as u8); self.c = self.a >> 7; }
+            0x4B => self.a = self.modify(2, self.a & arg as u8),
+            0x6B => {
+                self.a = self.modify(3, self.a & arg as u8);
+                self.c = self.a >> 6 & 1;
+                self.v = self.c ^ self.a >> 5 & 1;
+            }
+            0xAB => { self.alu(5, arg as u8); self.x = self.a; }
+            0xCB => { let t = self.a & self.x; self.cmp(t, arg as u8); self.x = t.wrapping_sub(arg as u8); }
+            0x9C | 0x9E => {
+                // SHY/SHX: the stored value is ANDed with the high byte, which also corrupts a crossing address.
+                let (r, idx) = if op == 0x9C { (self.y, self.x) } else { (self.x, self.y) };
+                let v = r & ((arg >> 8) as u8).wrapping_add(1);
+                let a = arg.wrapping_add(idx as u16);
+                self.wr(if (a ^ arg) & 0xFF00 != 0 { a & 0xFF | (v as u16) << 8 } else { a }, v);
+            }
+            // shortcut: the unstable XAA/SHA/TAS opcodes act as NOP, add if a game needs them.
+            0x8B | 0x93 | 0x9B | 0x9F | 0x89 => {}
             0xEB => { self.adc(!(arg as u8)); }
             _ if op & 0x1F == 0x10 => {
                 let flag = match op >> 6 { 0 => self.nr >> 7, 1 => self.v, 2 => self.c, _ => (self.zr == 0) as u8 };
