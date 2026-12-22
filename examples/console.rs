@@ -4,19 +4,20 @@
 #[path = "../src/main.rs"]
 mod recompiler;
 
-use nes_recomp::{load, mode, parse, Block, Nes, REL};
+use nes_recomp::{load, mode, parse, Block, Nes, Table, REL};
 use recompiler::{explore, pieces, Piece};
 
-struct Side { n: Box<Nes>, table: Vec<Option<(u16, Block)>>, miss: Vec<u16> }
+struct Side { n: Box<Nes>, table: Table, miss: Vec<u8> }
 static mut ROM: Vec<u8> = Vec::new();
 static mut ERROR: String = String::new();
 static mut SIDES: Vec<Side> = Vec::new();
-static mut CODE: Vec<Option<Piece>> = Vec::new();
+/// By PRG offset, then by 8K window.
+static mut CODE: Vec<[Option<Piece>; 4]> = Vec::new();
 static mut NATIVE: u64 = 0;
 
 /// Same steps as the generated source: see `generate`.
 fn block(n: &mut Nes) {
-    let p = unsafe { CODE[n.code_offset()].as_ref().unwrap() };
+    let p = unsafe { CODE[n.code_offset()][(n.pc >> 13 & 3) as usize].as_ref().unwrap() };
     'turn: loop {
         for (i, wait) in &p.code {
             n.exec(i.op, i.nx, i.arg);
@@ -45,15 +46,15 @@ pub extern "C" fn start(pictures: u32) -> i32 {
         // The runtime wants ROMs that live forever; each worker handles a bounded number of them.
         let rom: &'static [u8] = std::mem::take(&mut ROM).leak();
         let r = match parse(rom) { Ok(r) => r, Err(e) => { ERROR = e; return -1; } };
-        CODE = (0..r.prg.len()).map(|_| None).collect();
+        CODE = (0..r.prg.len()).map(|_| [const { None }; 4]).collect();
         let seeds: Vec<_> = if pictures == 0 { vec![] } else { (0..4).flat_map(|way| explore(rom, way, pictures)).collect() };
         let list = pieces(&r, &seeds);
         let count = list.len() as i32;
         let entries: Vec<_> = list.iter().map(|p| (p.start as u32, p.pc, block as Block)).collect();
-        for p in list { let at = p.start; CODE[at] = Some(p); }
+        for p in list { let at = p.start; let w = (p.pc >> 13 & 3) as usize; CODE[at][w] = Some(p); }
         for blocks in [&[][..], &entries[..]] {
             let (n, table) = load(rom, blocks).unwrap();
-            let miss = vec![0; table.len()];
+            let miss = table.misses();
             SIDES.push(Side { n, table, miss });
         }
         count
@@ -78,9 +79,9 @@ pub extern "C" fn pcm() -> *const i16 { unsafe { SIDES[0].n.pcm.as_ptr() } }
 pub extern "C" fn pcm_len() -> usize { unsafe { SIDES[0].n.pcm_len } }
 #[no_mangle]
 pub extern "C" fn pc() -> u32 { unsafe { SIDES[0].n.pc as u32 } }
-/// Address of the code met without a block, for each PRG offset.
+/// Code met without a block: see `Table::misses`.
 #[no_mangle]
-pub extern "C" fn missed() -> *const u16 { unsafe { SIDES[1].miss.as_ptr() } }
+pub extern "C" fn missed() -> *const u8 { unsafe { SIDES[1].miss.as_ptr() } }
 /// Instructions run: in blocks, then see `Nes::steps`.
 #[no_mangle]
 pub extern "C" fn share(which: usize) -> f64 { unsafe { if which == 0 { NATIVE as f64 } else { SIDES[1].n.steps[which - 1] as f64 } } }

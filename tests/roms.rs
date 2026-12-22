@@ -34,8 +34,8 @@ fn nestest_matches_the_reference_log() {
 /// Runs a ROM reporting through $6000 and returns its verdict.
 fn verdict(p: &str) -> Result<(), String> {
     let mut n = open(p);
-    let size = 0x80000;
-    let (table, mut miss) = (vec![None; size], vec![0; size]);
+    let table = nes_recomp::Table::new(0x80000, &[]);
+    let mut miss = table.misses();
     for _ in 0..3600 {
         n.run_frame(&table, &mut miss);
         if n.wram[1..4] == [0xDE, 0xB0, 0x61] && n.wram[0] < 0x80 {

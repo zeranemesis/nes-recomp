@@ -1,6 +1,6 @@
 //! nes-recomp <dossier_sortie> <jeu.nes>... : one Rust crate per game, in one workspace so that they share the runtime build.
-use nes_recomp::{cycles, len, mode, official, load, parse, Rom, MAX_CYCLES, REL};
-use std::{collections::{BTreeMap, BTreeSet}, fmt::Write, fs, path::Path, process::ExitCode};
+use nes_recomp::{cycles, len, missed, mode, official, load, parse, Rom, MAX_CYCLES, REL};
+use std::{collections::{BTreeSet}, fmt::Write, fs, path::Path, process::ExitCode};
 
 const MAX_BLOCK: usize = 32;
 
@@ -34,22 +34,22 @@ fn may_switch(r: &Rom, i: &Ins) -> bool {
 /// Several games in one cartridge: no bank is fixed.
 fn several(r: &Rom) -> bool { matches!(r.mapper, 15 | 37 | 47 | 62 | 115 | 153 | 178 | 189 | 190 | 225 | 228 | 232) }
 
-/// PRG offsets where `t` may live when reached from `from` (every bank if unknown).
-fn resolve(r: &Rom, from: Option<(usize, u16)>, t: u16) -> Vec<usize> {
-    if t < 0x8000 { return vec![]; }
+/// PRG offsets where `t` may live when reached from `from` (every bank if unknown), and whether that is certain.
+fn resolve(r: &Rom, from: Option<(usize, u16)>, t: u16) -> (Vec<usize>, bool) {
+    if t < 0x8000 { return (vec![], false); }
     let (t, size) = (t as usize, r.prg.len());
-    if r.mapper == 0 || size <= 0x4000 { return vec![(t - 0x8000) % size]; }
+    if r.mapper == 0 || size <= 0x4000 { return (vec![(t - 0x8000) % size], true); }
     let win = match r.mapper {
         1 | 2 | 10 | 16 | 67 | 68 | 70..=73 | 78 | 89 | 92 | 93 | 94 | 97 | 152 | 153 | 155..=157 | 159 | 178 | 180 | 190 | 225 | 228 | 62 | 232 => 0x4000,
         4 | 5 | 9 | 15 | 18 | 19 | 21..=26 | 32 | 33 | 37 | 47 | 48 | 64 | 65 | 69 | 75 | 76 | 80 | 82 | 85 | 88 | 95 | 112 | 115 | 118 | 119 | 151 | 154 | 158 | 189 | 193 | 206 | 207 | 210 | 246 | 250 => 0x2000,
         _ => 0x8000 }.min(size);
     if let Some((off, pc)) = from {
-        if pc as usize / win == t / win { return vec![off - pc as usize % win + t % win]; }
+        if pc as usize / win == t / win { return (vec![off - pc as usize % win + t % win], true); }
     }
-    if matches!(r.mapper, 92 | 180) { if t < 0xC000 { return vec![t - 0x8000]; } }
-    else if r.mapper == 97 { if t < 0xC000 { return vec![size - 0x4000 + t - 0x8000]; } }
-    else if !several(r) && win < 0x8000 && t >= 0x10000 - win { return vec![size - win + t % win]; }
-    (0..size / win).map(|b| b * win + t % win).collect()
+    if matches!(r.mapper, 92 | 180) { if t < 0xC000 { return (vec![t - 0x8000], false); } }
+    else if r.mapper == 97 { if t < 0xC000 { return (vec![size - 0x4000 + t - 0x8000], false); } }
+    else if !several(r) && win < 0x8000 && t >= 0x10000 - win { return (vec![size - win + t % win], from.is_none()); }
+    ((0..size / win).map(|b| b * win + t % win).collect(), false)
 }
 
 /// Reads RAM or an immediate and changes nothing but A and the flags.
@@ -70,14 +70,15 @@ fn plausible(prg: &[u8], mut off: usize) -> bool {
     true
 }
 
-/// Block starts: PRG offset -> CPU address.
-fn discover(r: &Rom, seeds: &[(usize, u16)]) -> BTreeMap<usize, u16> {
-    let mut leaders = BTreeMap::new();
-    let mut todo = vec![];
-    let add = |todo: &mut Vec<(usize, u16)>, from, t: u16| {
-        let c = resolve(r, from, t);
-        let sure = c.len() == 1;
-        todo.extend(c.into_iter().filter(|&o| sure || plausible(r.prg, o)).map(|o| (o, t)));
+/// Block starts: PRG offset, CPU address.
+fn discover(r: &Rom, seeds: &[(usize, u16)]) -> BTreeSet<(usize, u16)> {
+    let mut leaders = BTreeSet::new();
+    // Guesses wait until everything certain is known, and yield to it.
+    let (mut todo, mut guesses) = (seeds.to_vec(), vec![]);
+    let add = |todo: &mut Vec<_>, guesses: &mut Vec<_>, sure: bool, from, t: u16| {
+        let (c, known) = resolve(r, from, t);
+        if known && sure { todo.extend(c.into_iter().map(|o| (o, t))); }
+        else { let one = c.len() == 1; guesses.extend(c.into_iter().filter(|&o| one || plausible(r.prg, o)).map(|o| (o, t))); }
     };
     // Every bank as large as the whole window carries its own vectors.
     let step = if several(r) { 0x10000 } else { 0x8000 };
@@ -86,27 +87,26 @@ fn discover(r: &Rom, seeds: &[(usize, u16)]) -> BTreeMap<usize, u16> {
         let end = r.prg.len() - b * step;
         for v in [6, 4, 2] {
             let t = u16::from_le_bytes([r.prg[end - v], r.prg[end - v + 1]]);
-            add(&mut todo, if banks > 1 { Some((end - 1, 0xFFFF)) } else { None }, t);
+            add(&mut todo, &mut guesses, true, if banks > 1 { Some((end - 1, 0xFFFF)) } else { None }, t);
         }
     }
-    // Code seen running comes first (last in, first out): its addresses are certain, the others guessed.
-    todo.extend_from_slice(seeds);
-    while let Some((start, pc0)) = todo.pop() {
-        if start >= r.prg.len() || leaders.contains_key(&start) { continue; }
-        leaders.insert(start, pc0);
+    loop {
+        let sure = !todo.is_empty();
+        let Some((start, pc0)) = todo.pop().or_else(|| guesses.pop()) else { break };
+        if start >= r.prg.len() || !sure && leaders.range((start, 0)..=(start, 0xFFFF)).next().is_some() || !leaders.insert((start, pc0)) { continue; }
         let (mut off, mut pc) = (start, pc0);
         let mut spent = 0;
         loop {
-            if off != start && leaders.contains_key(&off) { break; }
+            if off != start && leaders.contains(&(off, pc)) { break; }
             let Some(i) = decode(r.prg, off, pc) else { break };
             spent += cost(i.op);
-            if spent > MAX_CYCLES { todo.push((off, pc)); break; }
+            if spent > MAX_CYCLES { if sure { &mut todo } else { &mut guesses }.push((off, pc)); break; }
             let here = Some((off, pc));
-            if mode(i.op) == REL { add(&mut todo, here, i.nx.wrapping_add(i.arg as u8 as i8 as u16)); }
-            if matches!(i.op, 0x20 | 0x4C) { add(&mut todo, here, i.arg); }
+            if mode(i.op) == REL { add(&mut todo, &mut guesses, sure, here, i.nx.wrapping_add(i.arg as u8 as i8 as u16)); }
+            if matches!(i.op, 0x20 | 0x4C) { add(&mut todo, &mut guesses, sure, here, i.arg); }
             off += (i.nx - i.pc) as usize;
             pc = i.nx;
-            if i.op == 0x20 || !ends(i.op) && (may_switch(r, &i) || off & 0x1FFF == 0) { add(&mut todo, here, pc); break; }
+            if i.op == 0x20 || !ends(i.op) && (may_switch(r, &i) || off & 0x1FFF == 0) { add(&mut todo, &mut guesses, sure, here, pc); break; }
             if ends(i.op) { break; }
         }
     }
@@ -123,10 +123,10 @@ pub struct Piece {
 
 pub fn pieces(r: &Rom, seeds: &[(usize, u16)]) -> Vec<Piece> {
     let leaders = discover(r, seeds);
-    leaders.iter().filter_map(|(&start, &pc0)| {
+    leaders.iter().filter_map(|&(start, pc0)| {
         let (mut off, mut pc, mut code, mut idle, mut next, mut turn) = (start, pc0, vec![], true, None, 0);
         loop {
-            if off != start && leaders.contains_key(&off) { break; }
+            if off != start && leaders.contains(&(off, pc)) { break; }
             let Some(i) = decode(r.prg, off, pc) else { break };
             turn += cycles(i.op);
             // Waiting on RAM that only an interrupt can change: jump to the next event.
@@ -160,8 +160,8 @@ fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)]) -> (String, usize) {
             if i.op == 0x4C && i.arg == *pc { write!(body, "if n.go(){{continue}}").unwrap(); }
         }
         if let Some(next) = next { write!(body, "n.pc={next:#x};").unwrap(); }
-        writeln!(s, "fn b{start:x}(n:&mut N){{loop{{{body}return}}}}").unwrap();
-        write!(table, "({start:#x},{pc:#x},b{start:x}),").unwrap();
+        writeln!(s, "fn b{start:x}_{pc:x}(n:&mut N){{loop{{{body}return}}}}").unwrap();
+        write!(table, "({start:#x},{pc:#x},b{start:x}_{pc:x}),").unwrap();
     }
     writeln!(s, "static BLOCKS:&[Entry]=&[{table}];\nfn main(){{nes_recomp::run(include_bytes!(\"../rom.nes\"),BLOCKS,{title:?})}}").unwrap();
     (s, pieces.len())
@@ -171,7 +171,7 @@ fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)]) -> (String, usize) {
 /// Four ways of playing, repeatable: the first one leaves the title and runs right, the others press at random.
 pub fn explore(rom: &'static [u8], way: u32, pictures: u32) -> Vec<(usize, u16)> {
     let Ok((mut n, table)) = load(rom, &[]) else { return vec![] };
-    let mut seen = vec![0u16; table.len()];
+    let mut seen = table.misses();
     let mut dice = way.wrapping_mul(0x9E37_79B9) | 1;
     let mut held = 0;
     for f in 0..pictures {
@@ -187,7 +187,7 @@ pub fn explore(rom: &'static [u8], way: u32, pictures: u32) -> Vec<(usize, u16)>
         n.pad = [held, held];
         n.run_frame(&table, &mut seen);
     }
-    seen.iter().enumerate().filter(|s| *s.1 != 0).map(|(o, &pc)| (o, pc)).collect()
+    missed(&seen).collect()
 }
 
 /// Crate of a game. Long titles are cut, with a checksum, to stay within the path length of Windows.

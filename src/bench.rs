@@ -1,5 +1,5 @@
 //! Windowless run: speed with and without the recompiled blocks, and a screenshot.
-use crate::{load, Entry, COLORS, H, W};
+use crate::{load, missed, Entry, COLORS, H, W};
 use std::time::Instant;
 
 /// Taps Start for a while, then runs right and jumps now and then.
@@ -11,7 +11,7 @@ pub fn run(rom: &'static [u8], blocks: &[Entry], frames: u32, image: Option<&str
 
     for (k, (name, blocks)) in [("recompile", blocks), ("interprete", &[][..])].into_iter().enumerate() {
         let (mut n, table) = load(rom, blocks).expect("ROM");
-        let mut miss = vec![0u16; table.len()];
+        let mut miss = table.misses();
         let t = Instant::now();
         let mut loud = 0;
         for f in 0..frames {
@@ -21,12 +21,12 @@ pub fn run(rom: &'static [u8], blocks: &[Entry], frames: u32, image: Option<&str
         }
         let fps = frames as f64 / t.elapsed().as_secs_f64();
         let hash = n.fb.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3));
-        println!("{name}: {fps:.0} images/s, {} entrees sans bloc, son {loud} images, image {:016x}", miss.iter().filter(|m| **m != 0).count(), hash);
+        println!("{name}: {fps:.0} images/s, {} entrees sans bloc, son {loud} images, image {:016x}", missed(&miss).count(), hash);
         if let (0, Some(p)) = (k, image) { std::fs::write(p, bmp(&n.fb)).expect("image"); }
     }
     // Side by side, every picture and sound must match.
     let ((mut a, table), (mut b, none)) = (load(rom, blocks).expect("ROM"), load(rom, &[]).expect("ROM"));
-    let mut miss = vec![0u16; table.len()];
+    let mut miss = table.misses();
     let (mut images, mut sounds) = (0, 0);
     for f in 0..frames {
         a.pad[0] = demo_pad(f);
@@ -41,7 +41,7 @@ pub fn run(rom: &'static [u8], blocks: &[Entry], frames: u32, image: Option<&str
 
     // Same protocol as TetaNES's own benchmark: no input, 120 warm-up frames.
     let (mut n, table) = load(rom, blocks).expect("ROM");
-    let mut miss = vec![0u16; table.len()];
+    let mut miss = table.misses();
     for _ in 0..120 { n.run_frame(&table, &mut miss); }
     let t = Instant::now();
     for _ in 0..frames { n.run_frame(&table, &mut miss); }
