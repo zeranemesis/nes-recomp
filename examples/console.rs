@@ -89,22 +89,41 @@ pub extern "C" fn touch(key: u32, x: i32, y: i32, press: bool) -> u32 {
 /// A bar code of `digits` figures goes through the reader.
 #[no_mangle]
 pub extern "C" fn swipe(code: f64, digits: usize) -> bool { unsafe { let t = format!("{code:0digits$}"); SIDES.iter_mut().all(|s| s.n.swipe(&t)) } }
-/// The picture through a filter, for a window `high` pixels tall: address, width and height in `SHOWN`.
+/// Empty lines added to each picture.
+#[no_mangle]
+pub extern "C" fn boost(lines: u32) { unsafe { for s in SIDES.iter_mut() { s.n.boost = lines as u64; } } }
+/// The picture through a filter (3 = the texture pack), 16:9 and `high` pixels tall: address, width and height.
 #[no_mangle]
 pub extern "C" fn filter(kind: u8, high: usize) -> *const usize {
     unsafe {
         let n = &SIDES[0].n;
-        let (w, h, dots) = FILTER.get_or_insert_with(Default::default).apply(kind, &n.fb, &n.tint, high);
-        SHOWN = [dots.as_ptr() as usize, w, h];
+        let (f, to) = (FILTER.get_or_insert_with(Default::default), (high * 16 / 9, high));
+        let p = if kind == 3 { f.textures(n, 426, to).expect("pack") } else { f.apply(kind, &n.fb, &n.tint, 426, to) };
+        SHOWN = [p.dots.as_ptr() as usize, p.w, p.h];
         SHOWN.as_ptr()
     }
 }
+/// A file of the pack: its name, a zero, its contents. An empty one: the pack is complete; false if it is refused.
+#[no_mangle]
+pub extern "C" fn pack(len: usize) -> bool {
+    unsafe {
+        if len > 0 { FILES.push(std::mem::take(&mut ROM)); return true; }
+        let files = std::mem::take(&mut FILES);
+        let find = |name: &str| files.iter().find_map(|f| f.strip_prefix(name.as_bytes())?.strip_prefix(&[0]).map(<[u8]>::to_vec));
+        match nes_recomp::pack::Pack::read(find) {
+            Ok(p) => { FILTER.get_or_insert_with(Default::default).pack = Some(p); true }
+            Err(why) => { ERROR = why; false }
+        }
+    }
+}
+static mut FILES: Vec<Vec<u8>> = vec![];
 static mut FILTER: Option<nes_recomp::filter::Filter> = None;
 static mut SHOWN: [usize; 3] = [0; 3];
 /// Runs one picture; 1 = pictures differ, 2 = sounds differ, 3 = both.
 #[no_mangle]
 pub extern "C" fn frame(pad: u8, both: bool) -> i32 {
     unsafe {
+        SIDES[0].n.note_lines(FILTER.as_mut().and_then(|f| f.pack.as_mut()).map(|p| &mut *p.lines));
         for s in SIDES.iter_mut().take(1 + both as usize) { s.n.pad[0] = pad; s.n.run_frame(&s.table, &mut s.miss); }
         let (a, b) = (&SIDES[0].n, &SIDES[1].n);
         if !both { return 0; }

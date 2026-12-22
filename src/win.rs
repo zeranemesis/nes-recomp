@@ -1,6 +1,6 @@
 //! Minimal Win32 front end: no dependency, and GDI does the scaling.
 use crate::ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen, DEFAULT_KEYS};
-use crate::{devices, filter::Filter, load, repair, Entry, Misses, Nes, Table, H, SAMPLE_RATE, W};
+use crate::{devices, filter::Filter, load, pack::Pack, repair, Entry, Misses, Nes, Table, H, SAMPLE_RATE, W};
 use std::{ffi::c_void, mem::size_of, path::{Path, PathBuf}, ptr::null, sync::mpsc, time::{Duration, Instant}};
 
 type Ptr = *const c_void;
@@ -251,18 +251,19 @@ impl Window {
         }
     }
 
-    unsafe fn show(&mut self, fb: &Screen, tint: &[u8; H], shape: Shape) {
+    /// `game`: its console, when its textures may be used.
+    unsafe fn show(&mut self, fb: &Screen, tint: &[u8; H], shape: Shape, game: Option<&Nes>) {
         let mut rc = [0; 4];
         GetClientRect(self.hwnd, &mut rc);
         let (cw, ch) = (rc[2], rc[3]);
         if cw <= 0 || ch <= 0 { return; }
         let (sw, x, y, w, h) = fit(cw, ch, shape);
-        let (fw, fh, dots) = self.filter.apply(self.kind, fb, tint, h as usize);
-        (self.dib.w, self.dib.h) = (fw as i32, -(fh as i32));
-        let k = (fw / W) as i32;
+        let to = (w as usize, h as usize);
+        let p = match game { Some(n) if self.filter.pack.is_some() => self.filter.textures(n, sw as usize, to).expect("textures"), _ => self.filter.apply(self.kind, fb, tint, sw as usize, to) };
+        (self.dib.w, self.dib.h) = (p.w as i32, -(p.h as i32));
         let dc = GetDC(self.hwnd);
         SetStretchBltMode(dc, 3);
-        StretchDIBits(dc, x, y, w, h, (W as i32 - sw) / 2 * k, 0, sw * k, fh as i32, dots.as_ptr().cast(), &self.dib, 0, 0x00CC_0020);
+        StretchDIBits(dc, x, y, w, h, p.left as i32, 0, p.wide as i32, p.h as i32, p.dots.as_ptr().cast(), &self.dib, 0, 0x00CC_0020);
         for (bx, by, bw, bh) in [(0, 0, x, ch), (x + w, 0, cw - x - w, ch), (0, 0, cw, y), (0, y + h, cw, ch - y - h)] {
             if bw > 0 && bh > 0 { PatBlt(dc, bx, by, bw, bh, 0x42); }
         }
@@ -328,6 +329,18 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         // Saves used to be kept beside the game.
         if let Ok(d) = std::fs::read(&sav).or_else(|_| std::fs::read(beside)) { let n = g.n(); if d.len() <= n.wram.len() { n.wram[..d.len()].copy_from_slice(&d); } }
     }
+    // A texture pack goes beside the settings: textures\<name of the game>\hires.txt.
+    let dir = config_path().with_file_name("textures").join(title);
+    // Names come from the pack: none may lead out of its folder.
+    let file = |name: &str| if name.contains("..") || Path::new(name).has_root() || name.contains(':') { None } else { std::fs::read(dir.join(name)).ok() };
+    w.filter.pack = None;
+    cfg.pack = "AUCUN PACK";
+    if dir.join("hires.txt").is_file() {
+        match Pack::read(file) {
+            Ok(p) => { w.filter.pack = Some(p); cfg.pack = "OUI"; }
+            Err(why) => { cfg.pack = "ILLISIBLE"; let _ = std::fs::write(dir.join("erreur.txt"), why); }
+        }
+    }
     let start = Box::new(g.n().clone());
     let mut pause: Option<Pause> = None;
     let mut screen: Box<Screen> = Box::new([0; W * H]);
@@ -343,7 +356,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
             let choice = p.update(&w.input, cfg);
             screen.copy_from_slice(&g.n().fb);
             p.draw(&mut screen, cfg, title, tick);
-            w.show(&screen, &g.n().tint, shape);
+            w.show(&screen, &g.n().tint, shape, None);
             w.wait(TICK);
             match choice {
                 Choice::Stay => {}
@@ -382,13 +395,18 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
             // One second without another digit: the code is complete.
             if still > 60 && !typed.is_empty() { g.n().swipe(&typed); typed.clear(); }
         }
+        g.n().boost = ui::SPEEDS[cfg.speed as usize].1;
+        g.n().note_lines(w.filter.pack.as_mut().filter(|_| cfg.textures).map(|p| &mut *p.lines));
         g.frame();
         let n = g.n();
+        n.note_lines(None);
         w.sound.play(&n.pcm[..n.pcm_len], cfg.volume);
-        w.show(&n.fb, &n.tint, shape);
+        w.show(&n.fb, &n.tint, shape, cfg.textures.then_some(&*n));
         let period = if n.pal50 { Duration::from_nanos(19_997_194) } else { TICK }; // 50.007 Hz in Europe
         w.wait(period);
     };
+    w.filter.pack = None;
+    cfg.pack = "OUI";
     let n = g.n();
     if n.battery {
         if let Some(d) = sav.parent() { let _ = std::fs::create_dir_all(d); }
@@ -477,7 +495,7 @@ pub fn launcher(tools: Tools) {
                                 while matches!(child.try_wait(), Ok(None)) { if !w.poll(&mut l.cfg) { break; } std::thread::sleep(Duration::from_millis(50)); }
                                 // The game may have changed the shared settings.
                                 let c = read_config();
-                                (l.cfg.full, l.cfg.wide, l.cfg.volume, l.cfg.keys) = (c.full, c.wide, c.volume, c.keys);
+                                (l.cfg.full, l.cfg.wide, l.cfg.filter, l.cfg.speed, l.cfg.textures, l.cfg.volume, l.cfg.keys) = (c.full, c.wide, c.filter, c.speed, c.textures, c.volume, c.keys);
                                 ShowWindow(w.hwnd, 5);
                                 SetForegroundWindow(w.hwnd);
                                 w.due = Instant::now();
@@ -519,7 +537,7 @@ pub fn launcher(tools: Tools) {
                 None => Err("..."),
             };
             l.draw(&mut screen, shown.map(|f| &*f));
-            w.show(&screen, &[0; H], Shape::Whole);
+            w.show(&screen, &[0; H], Shape::Whole, None);
             w.wait(TICK);
         }
         drop(jobs);

@@ -1,4 +1,4 @@
-use crate::{Band, Nes, BANDS, M, W, CHR_RAM};
+use crate::{pack::{Line, Sprite}, Band, Nes, BANDS, M, W, CHR_RAM};
 
 pub(crate) const NO_HIT: u64 = u64::MAX / 2;
 
@@ -28,8 +28,8 @@ const LIVE: u16 = 0x1000;
 impl Nes {
     const fn lines(&self) -> u64 { if self.pal50 { 312 } else { 262 } }
     pub(crate) const fn ev_dot(&self, ev: u16) -> u64 {
-        let last = (self.lines() - 1) * 341;
-        match ev { 240 => if self.dendy { 291 * 341 + 1 } else { 241 * 341 + 1 }, 241 => last + 1, 242 => last + 257, l => l as u64 * 341 + 257 }
+        let last = (self.lines() - 1 + self.extra) * 341;
+        match ev { 240 => (self.extra + if self.dendy { 291 } else { 241 }) * 341 + 1, 241 => last + 1, 242 => last + 257, l => l as u64 * 341 + 257 }
     }
     /// First CPU clock at or after a dot: 3 dots per cycle, 3.2 on European consoles.
     pub(crate) const fn clock_at(&self, dot: u64) -> u64 { if self.pal50 && !self.dendy { (dot * 5).div_ceil(16) } else { dot.div_ceil(3) } }
@@ -77,7 +77,14 @@ impl Nes {
                 }
             }
             self.ev += 1;
-            if self.ev == 243 { self.ev = 0; self.frame_start += 341 * self.lines(); }
+            if self.ev == 243 {
+                self.ev = 0;
+                self.frame_start += 341 * (self.lines() + self.extra);
+                self.unheard += self.hold.1;
+                self.extra = self.boost;
+                let begin = self.clock_at(self.frame_start + 240 * 341);
+                self.hold = (begin, self.clock_at(self.frame_start + (240 + self.extra) * 341) - begin);
+            }
             self.set_next();
         }
     }
@@ -155,12 +162,12 @@ impl Nes {
         false
     }
 
-    const fn pal_index(a: u16) -> usize { (if a & 0x13 == 0x10 { a & 0x0F } else { a & 0x1F }) as usize }
+    pub(crate) const fn pal_index(a: u16) -> usize { (if a & 0x13 == 0x10 { a & 0x0F } else { a & 0x1F }) as usize }
 
     pub(crate) const fn chr_rd(&self, a: u16) -> u8 {
         self.chr_at(self.chr_map[(a >> 10 & 7) as usize] + (a & 0x3FF) as usize)
     }
-    const fn chr_at(&self, o: usize) -> u8 { if o < self.chr.len() { self.chr[o] } else { self.chr_ram[(o - self.chr.len()) & (CHR_RAM - 1)] } }
+    pub(crate) const fn chr_at(&self, o: usize) -> u8 { if o < self.chr.len() { self.chr[o] } else { self.chr_ram[(o - self.chr.len()) & (CHR_RAM - 1)] } }
     pub(crate) const fn chr_len(&self) -> usize { if !self.chr.is_empty() { self.chr.len() } else { match self.mapper { 13 => 0x4000, 96 => 0x8000, 168 => 0x10000, _ => 0x2000 } } }
     pub(crate) const fn nt_index(&self, a: u16) -> usize { self.nt[(a >> 10 & 3) as usize] as usize * 0x400 + (a & 0x3FF) as usize }
 
@@ -229,8 +236,16 @@ impl Nes {
         }
     }
 
-    const fn line(&mut self, y: usize) {
+    /// The note to take about line `y`, if any.
+    #[inline(always)]
+    const fn noted(&mut self, y: usize) -> Option<&mut Line> {
+        // Sound: `note_lines` was given 240 lines, and `y` is a visible one.
+        if self.lines.is_null() { None } else { unsafe { Some(&mut *self.lines.add(y)) } }
+    }
+
+    pub(crate) const fn line(&mut self, y: usize) {
         self.hit_x = NO_HIT;
+        if let Some(l) = self.noted(y) { *l = Line::EMPTY; }
         let mut row = [self.pal[0]; W + 2 * PAD];
         // Picture off = a new scene is being loaded: what gets drawn from now on belongs to it.
         if y == 32 && self.cur_n == 0 && self.old_n > 0 { self.old_n = 0; self.new_scene(); }
@@ -257,6 +272,14 @@ impl Nes {
                 }
                 if split { self.chr_map = sprites; }
                 if self.mapper == 5 && self.m5[0x3D] & 0x80 != 0 && self.m5[4] & 3 < 2 { self.mmc5_split(&mut row, &mut opaque, y); }
+            }
+            let (pal, clip) = (self.pal, self.mask & 4 == 0 && !wide);
+            if let Some(l) = self.noted(y) {
+                l.back.copy_from_slice(row.split_at(PAD).1.split_at(W).0);
+                l.solid.copy_from_slice(opaque.split_at(PAD).1.split_at(W).0);
+                l.pal = pal;
+                l.scroll = (sx, sy - y as i32);
+                l.sprite_edges = (if clip { M + 8 } else { M }, if wide { W } else { M + 256 });
             }
             if self.mask & 16 != 0 { self.sprites(&mut row, &opaque, y as i32, wide); }
         }
@@ -300,21 +323,26 @@ impl Nes {
         let start = (first * 8 - cam + m + PAD as i32) as usize;
         let (row8, _) = row.split_at_mut(start).1.as_chunks_mut::<8>();
         let (opaque8, _) = opaque.split_at_mut(start).1.as_chunks_mut::<8>();
+        let row_of_tiles = fy as usize;
+        if let Some(l) = self.noted(y) { l.start = start as i32 - PAD as i32; l.row = row_of_tiles; }
         i = 0;
         while i < row8.len() && i < opaque8.len() && i < 56 {
             let tile = self.tiles[i];
             if tile != u32::MAX {
                 let (mut p, lo, hi);
+                let mut place = tile & !15;
                 if SPECIAL {
                     let cell = self.cells[i];
                     let t = table | (cell & 0xFF) << 4 | fy;
                     p = (tile & 3) as usize;
+                    place = (self.chr_map[(t >> 10 & 7) as usize] + (t & 0x3F0) as usize) as u32;
                     let x = (first + i as i32) * 8 - cam;
                     if extended && cell & LIVE != 0 {
                         // MMC5 extended attributes: one bank and one palette per tile.
                         let e = self.vram[0x800 | ty << 5 | (first + i as i32 & 31) as usize];
                         let o = ((e as usize & 0x3F | (self.m5[0x30] as usize & 3) << 6) * 0x1000 + (t & 0xFFF) as usize) % self.chr_len();
                         (lo, hi) = (self.chr_at(o), self.chr_at(o + 8));
+                        place = o as u32 & !15;
                         p = e as usize >> 6;
                     } else if self.mapper == 547 {
                         let column = first + i as i32;
@@ -330,6 +358,7 @@ impl Nes {
                     (lo, hi) = if ram { (self.chr_ram[o & (CHR_RAM - 1)], self.chr_ram[(o | 8) & (CHR_RAM - 1)]) }
                         else if o | 8 < self.chr.len() { (self.chr[o], self.chr[o | 8]) } else { (self.chr_at(o), self.chr_at(o | 8)) };
                 }
+                if let Some(l) = self.noted(y) { l.tiles[i] = place | p as u32; }
                 if lo | hi != 0 {
                     let (lo, hi, c) = (SPREAD[lo as usize], SPREAD[hi as usize], &colors[p]);
                     row8[i] = (back & !(lo | hi) | c[0] & lo & !hi | c[1] & hi & !lo | c[2] & lo & hi).to_le_bytes();
@@ -341,8 +370,11 @@ impl Nes {
         // Tiles overlap the edges of a plain picture by up to 7 pixels.
         if !wide {
             let plain = self.cells[((cam >> 3) - first) as usize - 1] == NOTHING;
+            let ends = self.cells[((cam + 255 >> 3) - first) as usize + 1] == NOTHING;
             if plain { put(row, M, back); }
-            if self.cells[((cam + 255 >> 3) - first) as usize + 1] == NOTHING { put(row, PAD + M + 256, back); }
+            if ends { put(row, PAD + M + 256, back); }
+            let left = if self.mask & 2 == 0 { M + 8 } else { M };
+            if let Some(l) = self.noted(y) { l.edges = (if plain { left } else { 0 }, if ends { M + 256 } else { W }); }
             if self.mask & 2 == 0 { if plain { put(row, PAD + M, back); } put(opaque, PAD + M, 0); }
         }
     }
@@ -444,6 +476,8 @@ impl Nes {
                     else { (self.ctrl as u16 & 8) << 9 | tile << 4 } | (r & 7) as u16;
                 let (lo, hi) = (self.chr_rd(t), self.chr_rd(t + 8));
                 if matches!(self.mapper, 9 | 10) { self.mmc2_latch(t); }
+                let s = Sprite { tile: (self.chr_map[(t >> 10 & 7) as usize] + (t & 0x3F0) as usize) as u32, row: (r & 7) as u8, x: x as u8, at };
+                if let Some(l) = self.noted(y as usize) { if l.n < 64 { l.sprites[l.n] = s; l.n += 1; } }
                 let mut b = 0;
                 while b < 8 && lo | hi != 0 {
                     let s = if at & 0x40 != 0 { b } else { 7 - b };

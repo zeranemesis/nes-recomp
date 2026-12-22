@@ -308,20 +308,30 @@ impl Apu {
 }
 
 impl Nes {
+    /// Clock of the sound: it stops during the lines added to each picture.
+    pub(crate) const fn heard(&self) -> u64 {
+        let (begin, long) = self.hold;
+        let t = if self.cyc < begin { self.cyc } else if self.cyc < begin + long { begin } else { self.cyc - long };
+        t - self.unheard
+    }
+
     /// Earliest clock at which an audio interrupt may fire.
     pub(crate) const fn apu_irq_at(&self) -> u64 {
         let a = &self.apu;
         let frame = if a.five || a.inhibit { u64::MAX } else { a.seq_base + SEQ[a.pal & 1][3] - 1 };
         let dmc = if a.dmc_ctrl & 0x80 == 0 || a.dmc_left == 0 { u64::MAX }
             else { a.dmc_at + (a.dmc_left as u64 - 1) * 8 * DMC[a.pal & 1][(a.dmc_ctrl & 15) as usize] as u64 };
-        if frame < dmc { frame } else { dmc }
+        let t = if frame < dmc { frame } else { dmc };
+        if t == u64::MAX { return t; }
+        let t = t + self.unheard;
+        if t < self.hold.0 { t } else { t + self.hold.1 }
     }
 
     /// Samples still to be read must come from the bank in place so far.
     pub(crate) const fn dmc_before_switch(&mut self) { if self.apu.dmc_left > 0 { self.apu_run(); } }
 
     pub(crate) const fn apu_run(&mut self) {
-        let to = self.cyc;
+        let to = self.heard();
         while self.apu.now < to {
             let seq = self.apu.seq_time();
             let end = if seq < to { seq } else { to };
@@ -438,7 +448,7 @@ impl Nes {
         if a == 0x5010 { self.apu.pcm5_reads = v & 1 != 0; }
         // 0 is no sample.
         if a == 0x5011 && v != 0 && !self.apu.pcm5_reads {
-            self.apu.emit(DMC_GAIN, v as i32 - self.apu.pcm5 as i32, self.cyc);
+            self.apu.emit(DMC_GAIN, v as i32 - self.apu.pcm5 as i32, self.heard());
             self.apu.pcm5 = v;
         }
         if a < 0x5008 && a & 3 != 1 { self.pulse_wr(4 + (a >> 2 & 1) as usize, a & 3, v); }
@@ -493,7 +503,7 @@ impl Nes {
                 }
             }
             0x4010 => { self.apu.dmc_ctrl = v; if v & 0x80 == 0 { self.irq &= !DMC_IRQ; } }
-            0x4011 => self.dmc_level(v & 0x7F, self.cyc),
+            0x4011 => self.dmc_level(v & 0x7F, self.heard()),
             0x4012 => self.apu.dmc_addr = v,
             0x4013 => self.apu.dmc_len = v,
             0x4015 => {
@@ -512,7 +522,8 @@ impl Nes {
                 self.apu.inhibit = v & 0x40 != 0;
                 if self.apu.inhibit { self.irq &= !FRAME_IRQ; }
                 self.apu.seq = 0;
-                self.apu.seq_base = self.cyc + 3 + (self.cyc & 1);
+                let now = self.heard();
+                self.apu.seq_base = now + 3 + (now & 1);
                 if self.apu.five { self.apu.clock_units(true); }
             }
             _ => {}

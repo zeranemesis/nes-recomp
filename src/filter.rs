@@ -1,5 +1,5 @@
 //! From colour numbers to the picture shown: raw pixels, smooth edges (xBR), or the lines of a tube television.
-use crate::{COLORS, H, W};
+use crate::{pack::Pack, Nes, COLORS, H, W};
 
 pub const NAMES: [&str; 3] = ["PIXELS NETS", "LISSE (XBR)", "TELE CATHODIQUE"];
 const SMOOTH: u8 = 1;
@@ -29,13 +29,20 @@ const fn turned(mut x: i32, mut y: i32, mut turns: usize) -> (i32, i32) {
 const PAD: usize = 2;
 const WIDE: usize = W + 2 * PAD;
 
+/// What to show: a picture, and the part of it that fills the window.
+pub struct Shown<'a> { pub w: usize, pub h: usize, pub left: usize, pub wide: usize, pub dots: &'a [u32] }
+
 pub struct Filter {
+    /// Textures in use.
+    pub pack: Option<Pack>,
     colors: [[u32; 64]; 8],
     /// How different two colours look.
     apart: Vec<u16>,
     out: Vec<u32>,
     /// What `out` was made from: only the lines that changed are worked out again.
     from: Vec<u8>, tint: [u8; H], kind: u8, high: usize,
+    /// `out` at the size of the window, and what it was made for.
+    fitted: Vec<u32>, fit: [usize; 4],
 }
 
 impl Default for Filter {
@@ -50,13 +57,31 @@ impl Default for Filter {
             let (a, b) = (yuv(COLORS[i >> 6]), yuv(COLORS[i & 63]));
             ((a[0] - b[0]).abs() * 48 + (a[1] - b[1]).abs() * 7 + (a[2] - b[2]).abs() * 6) as u16
         }).collect();
-        Filter { colors, apart, out: vec![], from: vec![], tint: [0; H], kind: 0, high: 0 }
+        Filter { pack: None, colors, apart, out: vec![], from: vec![], tint: [0; H], kind: 0, high: 0, fitted: vec![], fit: [0; 4] }
     }
 }
 
 impl Filter {
-    /// Width, height and pixels, for a window whose picture is `high` pixels tall.
-    pub fn apply(&mut self, kind: u8, fb: &[u8; W * H], tint: &[u8; H], high: usize) -> (usize, usize, &[u32]) {
+    #[cfg(test)]
+    pub(crate) fn colors(&self) -> &[[u32; 64]; 8] { &self.colors }
+    /// The picture of a game that has textures.
+    pub fn textures(&mut self, n: &Nes, sw: usize, to: (usize, usize)) -> Option<Shown<'_>> {
+        let (w, h, big) = self.pack.as_mut()?.draw(n, &self.colors);
+        self.fit = [0; 4];
+        Some(fit(big, (w, h), sw, to, &[true; H], &mut self.fitted, &mut self.fit))
+    }
+
+    /// The `sw` middle columns, for a window where the picture takes `to` pixels.
+    pub fn apply(&mut self, kind: u8, fb: &[u8; W * H], tint: &[u8; H], sw: usize, to: (usize, usize)) -> Shown<'_> {
+        let mut changed = [false; H];
+        let (w, h) = self.enlarge(kind, fb, tint, to.1, &mut changed);
+        if self.kind == SMOOTH { return fit(&self.out, (w, h), sw, to, &changed, &mut self.fitted, &mut self.fit); }
+        self.fit = [0; 4];
+        Shown { w, h, left: (W - sw) / 2 * (w / W), wide: sw * (w / W), dots: &self.out }
+    }
+
+    /// Fills `out`, `high` pixels tall if the filter depends on it; gives its size and the lines that changed.
+    fn enlarge(&mut self, kind: u8, fb: &[u8; W * H], tint: &[u8; H], high: usize, changed: &mut [bool; H]) -> (usize, usize) {
         // Too small for lines to be seen.
         let kind = if kind == TUBE && high < 2 * H { 0 } else { kind };
         let high = if kind == TUBE { high } else { 0 };
@@ -75,6 +100,7 @@ impl Filter {
         for y in 0..H {
             let near = y * WIDE..(y + 2 * PAD + 1) * WIDE;
             if !all && self.tint[y] == tint[y] && self.from[near.clone()] == from[near.clone()] { continue; }
+            changed[y] = true;
             let colors = &self.colors[tint[y] as usize & 7];
             let near = &from[near];
             match kind {
@@ -84,7 +110,7 @@ impl Filter {
             }
         }
         (self.out, self.from, self.tint, self.kind, self.high) = (out, from, *tint, kind, high);
-        (w, h, &self.out)
+        (w, h)
     }
 
     /// One line, four times larger. Hyllian's xBR: where a slanted edge passes, its corner takes the colour of the other side.
@@ -143,6 +169,27 @@ impl Filter {
     }
 }
 
+/// Stretches the `sw` middle columns (of 428) without steps, up to 1440 lines: Windows would drop or double some.
+/// Only the lines that changed are done again, unless something else than `last` is asked.
+fn fit<'a>(from: &[u32], (w, h): (usize, usize), sw: usize, (tw, th): (usize, usize), changed: &[bool; H], out: &'a mut Vec<u32>, last: &mut [usize; 4]) -> Shown<'a> {
+    let (tw, th) = if th > 1440 { (tw * 1440 / th, 1440) } else { (tw.max(1), th.max(1)) };
+    let (left, wide) = ((W - sw) / 2 * (w / W), sw * (w / W));
+    let all = *last != [w, sw, tw, th];
+    if all { *last = [w, sw, tw, th]; out.clear(); out.resize(tw * th, 0); }
+    // Where dot `t` of `n` falls among `size`, and how far towards the next one (256ths).
+    let place = |t: usize, n: usize, size: usize| { let p = ((2 * t + 1) * size * 128 / n).saturating_sub(128); (p >> 8, (p & 255) as u32) };
+    let columns: Vec<_> = (0..tw).map(|x| { let (c, k) = place(x, tw, wide); (c, (c + 1).min(wide - 1), k) }).collect();
+    let mut line = vec![0; wide];
+    for (y, to) in out.chunks_exact_mut(tw).enumerate() {
+        let (r, k) = place(y, th, h);
+        let next = (r + 1).min(h - 1);
+        if !all && !changed[r * H / h] && !changed[next * H / h] { continue; }
+        for ((o, &a), &b) in line.iter_mut().zip(&from[r * w + left..][..wide]).zip(&from[next * w + left..][..wide]) { *o = blend(a, b, k); }
+        for (o, &(a, b, k)) in to.iter_mut().zip(&columns) { *o = blend(line[a], line[b], k); }
+    }
+    Shown { w: tw, h: th, left: 0, wide: tw, dots: out }
+}
+
 /// One line of the console on its share of the window: bright in the middle, dark between two, and soft from dot to dot.
 fn tube(near: &[u8], colors: &[u32; 64], y: usize, high: usize, out: &mut [u32]) {
     let line = &near[PAD * WIDE..];
@@ -165,17 +212,17 @@ fn filters_keep_the_picture() {
     // A white slope on black.
     for y in 0..H { for x in 0..y.min(W) { fb[y * W + x] = 0x30; } }
     let mut f = Filter::default();
-    for (kind, high) in [(0, 0), (SMOOTH, 0), (TUBE, 1080), (TUBE, 300)] {
-        let (w, h, out) = f.apply(kind, &fb, &tint, high);
-        assert_eq!(out.len(), w * h);
+    for (kind, high) in [(0, 720), (SMOOTH, 720), (SMOOTH, 1080), (TUBE, 1080), (TUBE, 300)] {
+        let Shown { w, h, left, wide, dots: out } = f.apply(kind, &fb, &tint, 428, (high * 16 / 9, high));
+        assert!(out.len() == w * h && left + wide == w);
         // Black at the top right, and white on the left, at least in the middle of a line.
         assert_eq!(out[w - 1], COLORS[0x0F]);
         assert!(out.chunks(w).any(|l| l[1] > 0xF0F0F0));
     }
-    let soft = f.apply(SMOOTH, &fb, &tint, 0).2.iter().filter(|&&c| c != COLORS[0x0F] && c != COLORS[0x30]).count();
+    let soft = f.apply(SMOOTH, &fb, &tint, 256, (1024, 768)).dots.iter().filter(|&&c| c != COLORS[0x0F] && c != COLORS[0x30]).count();
     assert!(soft > H);
     // Only the lines that changed are drawn again, with the same result.
     fb[100 * W + 200] = 0x16;
-    let partial = f.apply(SMOOTH, &fb, &tint, 0).2.to_vec();
-    assert!(partial == Filter::default().apply(SMOOTH, &fb, &tint, 0).2);
+    let partial = f.apply(SMOOTH, &fb, &tint, 256, (1024, 768)).dots.to_vec();
+    assert!(partial == Filter::default().apply(SMOOTH, &fb, &tint, 256, (1024, 768)).dots);
 }
