@@ -30,6 +30,8 @@ pub const H: usize = 240;
 /// Extra pixels on each side of the original 256.
 pub const M: usize = (W - 256) / 2;
 
+/// Game Master Kid, a cartridge copier: a number no header can give.
+pub const COPIER: u16 = 0xFFFF;
 /// Longest block, in cycles: shorter than a scanline, so that a block never runs past two events.
 pub const MAX_CYCLES: u64 = 100;
 
@@ -143,6 +145,10 @@ pub fn repair(rom: &mut [u8]) {
 }
 
 pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
+    // The only dump without a header that runs: two banks of 8K, recognized by how they start.
+    if rom.len() == 0x4000 && rom[0x24D6..0x24DE] == [0x78, 0xD8, 0xA2, 0, 0x8E, 0, 0x20, 0x8E] {
+        return Ok(Rom { prg: rom, chr: &[], mapper: COPIER, flags: 1, region: 0, device: devices::PADS, ram: 0x2000 });
+    }
     if rom.len() < 16 || &rom[..4] != b"NES\x1a" { return Err("pas un fichier iNES".into()); }
     let nes2 = rom[7] & 0x0C == 8;
     // Old dumping tools wrote their name over the end of the header.

@@ -16,7 +16,7 @@ const INVERT: usize = 6;
 impl Nes {
     /// Boards with registers between $4020 and $5FFF.
     pub(crate) const fn expansion(&self) -> bool {
-        matches!(self.mapper, 5 | 19 | 36 | 79 | 113 | 115 | 116 | 176 | 262 | 512 | 521 | 132 | 133 | 136..=139 | 141 | 143 | 145 | 147 | 150 | 172 | 173 | 178 | 189 | 216 | 240 | 243)
+        matches!(self.mapper, crate::COPIER | 5 | 19 | 36 | 79 | 113 | 115 | 116 | 176 | 262 | 512 | 521 | 132 | 133 | 136..=139 | 141 | 143 | 145 | 147 | 150 | 172 | 173 | 178 | 189 | 216 | 240 | 243)
     }
     /// Those with registers between $6000 and $7FFF.
     pub(crate) const fn low_registers(mapper: u16) -> bool { matches!(mapper, 38 | 41 | 46 | 115 | 137..=139 | 141 | 145 | 150 | 189 | 193 | 243 | 246) }
@@ -39,6 +39,7 @@ impl Nes {
     pub(crate) const fn unlicensed_rd(&mut self, a: u16) -> u8 {
         let open = (a >> 8) as u8;
         match self.mapper {
+            crate::COPIER => self.wram[0x8000 | (a & 0x1FFF) as usize],
             36 | 132 | 136 | 147 | 172 | 173 if a & 0x103 == 0x100 => {
                 let mask = if matches!(self.mapper, 136 | 147 | 172) { 15 } else { 7 };
                 let flip = if self.m5[INVERT] != 0 { 0xFF } else { 0 };

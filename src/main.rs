@@ -1,5 +1,5 @@
 //! nes-recomp <dossier_sortie> <jeu.nes>... : one Rust crate per game, in one workspace so that they share the runtime build.
-use nes_recomp::{cycles, ends, len, missed, mode, official, load, parse, place, repair, Loose, Misses, Rom, MAX_CYCLES, REL};
+use nes_recomp::{COPIER, cycles, ends, len, missed, mode, official, load, parse, place, repair, Loose, Misses, Rom, MAX_CYCLES, REL};
 use std::{collections::{BTreeMap, BTreeSet}, fmt::Write, fs, path::Path, process::ExitCode};
 
 const MAX_BLOCK: usize = 32;
@@ -26,12 +26,12 @@ fn may_switch(r: &Rom, i: &Ins) -> bool {
     // Here loads switch too.
     if r.mapper == 234 && len(i.op) == 3 && i.arg >= 0xFE81 { return true; }
     // Lowest register of the board, minus the reach of an index.
-    let first = match r.mapper { 5 | 19 | 36 | 79 | 113 | 115 | 116 | 176 | 262 | 512 | 521 | 132 | 133 | 136..=139 | 141 | 143 | 145 | 147 | 150 | 172 | 173 | 178 | 189 | 216 | 240 | 243 => 0x4020, 268 | 515 | 547 | 16 | 34 | 37 | 38 | 41 | 46 | 47 | 80 | 82 | 86 | 140 | 193 | 207 | 246 => 0x5F01, _ => 0x7F01 };
+    let first = match r.mapper { COPIER | 5 | 19 | 36 | 79 | 113 | 115 | 116 | 176 | 262 | 512 | 521 | 132 | 133 | 136..=139 | 141 | 143 | 145 | 147 | 150 | 172 | 173 | 178 | 189 | 216 | 240 | 243 => 0x4020, 268 | 515 | 547 | 16 | 34 | 37 | 38 | 41 | 46 | 47 | 80 | 82 | 86 | 140 | 193 | 207 | 246 => 0x5F01, _ => 0x7F01 };
     store && !matches!(r.mapper, 0 | 355 | 553 | 3 | 13 | 87 | 184 | 185) && (len(i.op) == 2 || i.arg >= first)
 }
 
 /// Several games in one cartridge: no bank is fixed.
-fn several(r: &Rom) -> bool { matches!(r.mapper, 105 | 176 | 268 | 389 | 516 | 15 | 37 | 47 | 62 | 115 | 153 | 178 | 189 | 190 | 225 | 228 | 232) }
+fn several(r: &Rom) -> bool { matches!(r.mapper, COPIER | 105 | 176 | 268 | 389 | 516 | 15 | 37 | 47 | 62 | 115 | 153 | 178 | 189 | 190 | 225 | 228 | 232) }
 
 /// PRG offsets where `t` may live when reached from `from` (every bank if unknown), and whether that is certain.
 fn resolve(r: &Rom, from: Option<(usize, u16)>, t: u16) -> (Vec<usize>, bool) {
@@ -40,7 +40,7 @@ fn resolve(r: &Rom, from: Option<(usize, u16)>, t: u16) -> (Vec<usize>, bool) {
     if matches!(r.mapper, 0 | 355) || size <= 0x4000 { return (vec![(t - 0x8000) % size], true); }
     let win = match r.mapper {
         105 | 168 | 188 | 389 | 515 | 517 | 521 | 553 | 1 | 2 | 10 | 16 | 67 | 68 | 70..=73 | 78 | 89 | 92 | 93 | 94 | 97 | 152 | 153 | 155..=157 | 159 | 178 | 180 | 190 | 225 | 228 | 62 | 232 => 0x4000,
-        116 | 176 | 192 | 262 | 268 | 512 | 516 | 547 | 4 | 5 | 9 | 15 | 18 | 19 | 21..=26 | 32 | 33 | 37 | 47 | 48 | 64 | 65 | 69 | 75 | 76 | 80 | 82 | 85 | 88 | 95 | 112 | 115 | 118 | 119 | 151 | 154 | 158 | 189 | 193 | 206 | 207 | 210 | 246 | 250 => 0x2000,
+        COPIER | 116 | 176 | 192 | 262 | 268 | 512 | 516 | 547 | 4 | 5 | 9 | 15 | 18 | 19 | 21..=26 | 32 | 33 | 37 | 47 | 48 | 64 | 65 | 69 | 75 | 76 | 80 | 82 | 85 | 88 | 95 | 112 | 115 | 118 | 119 | 151 | 154 | 158 | 189 | 193 | 206 | 207 | 210 | 246 | 250 => 0x2000,
         _ => 0x8000 }.min(size);
     if let Some((off, pc)) = from {
         if pc as usize / win == t / win { return (vec![off - pc as usize % win + t % win], true); }

@@ -1,6 +1,6 @@
 //! Boards of a few cartridges each: several chips in one, schools, karaoke, tablets. `m5` holds their registers.
 use crate::mapper::{HORIZONTAL, VERTICAL};
-use crate::{Nes, WRAM};
+use crate::{COPIER, Nes, WRAM};
 
 const fn side(horizontal: bool) -> [u8; 4] { if horizontal { HORIZONTAL } else { VERTICAL } }
 
@@ -31,6 +31,8 @@ impl Nes {
             517 => self.prg(2, 2, end - 2),
             521 => self.prg(2, 2, 16),
             547 => { self.wmap = WRAM; self.prg(3, 1, 0x4F); self.qta(); }
+            // Its memory shows where the copied cartridge would be. Its registers read back as written, which is all its menu asks for.
+            COPIER => { self.prg(3, 1, 1); let mut i = 0; while i < 3 { self.prg_map[i] = self.prg.len() + (i + 1) * 0x2000; i += 1; } }
             553 => {
                 // The lower half answers $3A everywhere: that keeps copies out.
                 let mut i = 0x8000;
@@ -69,6 +71,10 @@ impl Nes {
             517 => self.prg(0, 2, b * 2),
             521 => if a == 0x5020 { self.prg(0, 2, (b & 7) * 2); },
             547 => self.qta_wr(a, v),
+            COPIER => {
+                if a < 0xE000 { self.wram[if a < 0x6000 { 0x8000 } else { (a as usize >> 13) * 0x2000 - 0x6000 } + (a & 0x1FFF) as usize] = v; }
+                if a == 0x4180 { self.prg(3, 1, b & 1); }
+            }
             _ => {}
         }
     }
