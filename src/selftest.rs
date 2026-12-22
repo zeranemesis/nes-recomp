@@ -335,3 +335,14 @@ const _: () = {
     n.wr(0x6000, 1);
     assert!(n.chr_rd(0) == 16);
 };
+
+// A tile rewritten in the middle of its row shows on the lines below.
+const _: () = {
+    let mut n = scene(0);
+    n.ppu_wr(1, 0x0A);
+    frame(&mut n);
+    while n.ev != 4 { n.cyc = n.next; n.sync(); }
+    assert!(!n.cells_stale);
+    ppu(&mut n, 0x2000, 9);
+    assert!(n.cells_stale);
+};

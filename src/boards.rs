@@ -182,6 +182,7 @@ impl Nes {
                     0x5105 => self.nt = [v & 3, v >> 2 & 3, v >> 4 & 3, v >> 6],
                     0x5106 | 0x5107 => {
                         // Fill mode is an ordinary page holding one tile and one colour.
+                        self.cells_stale = true;
                         let (tile, color) = (self.m5[6], (self.m5[7] & 3) * 0x55);
                         let mut i = 0;
                         while i < 0x400 { self.vram[0xC00 + i] = if i < 0x3C0 { tile } else { color }; i += 1; }
@@ -198,7 +199,7 @@ impl Nes {
                 self.set_limit();
             }
             0x5205 | 0x5206 => self.m5_mul[(a - 0x5205) as usize] = v,
-            0x5C00..=0x5FFF => if self.m5[4] & 3 != 3 { self.vram[0x800 | (a & 0x3FF) as usize] = v },
+            0x5C00..=0x5FFF => if self.m5[4] & 3 != 3 { self.vram[0x800 | (a & 0x3FF) as usize] = v; self.cells_stale = true; },
             _ => {}
         }
     }

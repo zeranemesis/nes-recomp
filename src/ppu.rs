@@ -22,6 +22,8 @@ const fn put(row: &mut Row, i: usize, v: u64) {
 /// Dot of each PPU event: 240 visible lines, vblank, flag clear, pre-render line.
 // shortcut: whole lines are drawn at dot 257, so register writes in mid-line apply to the whole line.
 const NOTHING: u16 = u16::MAX;
+/// Set in cells the console still holds.
+const LIVE: u16 = 0x1000;
 
 impl Nes {
     const fn lines(&self) -> u64 { if self.pal50 { 312 } else { 262 } }
@@ -140,6 +142,7 @@ impl Nes {
         } else if a < 0x3F00 {
             let i = self.nt_index(a);
             self.vram[i] = v;
+            self.cells_stale = true;
             // Off-screen tiles are assumed to be drawn for the side the camera is heading to.
             let (cam, left) = self.rows[(a >> 5 & 31) as usize];
             let rel = ((a >> 5 & 32 | a & 31) as i32 - cam) & 63;
@@ -242,37 +245,30 @@ impl Nes {
         let extended = SPECIAL && self.mapper == 5 && self.m5[4] & 3 == 1;
         let latches = SPECIAL && self.mapper != 5;
         let first = (cam + x0) >> 3;
-        if wide && (y == 0 || self.recalled_for.0 != first || self.recalled_for.1 != place) { self.recall_row(first, place); }
+        let key = [cam, place, (pages[0] | pages[1] << 4 | ty | (hidden as usize) << 5 | (wide as usize) << 6) as i32];
+        let old = self.cells_for;
+        if mark || y == 0 || self.cells_stale || key[0] != old[0] || key[1] != old[1] || key[2] != old[2] {
+            self.cells_for = key;
+            self.cells_stale = false;
+            self.fetch_row(first, x1, ty, pages, from, mark);
+        }
         let mut wc = first;
         loop {
             let x = wc * 8 - cam;
             if x >= x1 { break; }
-            let col = (wc & 31) as usize;
-            let page = pages[(wc >> 5 & 1) as usize];
-            let ti = (page | ty << 5 | col) & 0xFFF;
-            let visible = x > from && x < 256;
-            // What the console holds, else what was last seen at this place of the level.
-            let live = visible || self.tags[ti] == wc as i16 && !(hidden && x > -8 && x <= 0);
-            let old = if live || !wide { NOTHING } else { self.recalled[(wc - first) as usize] };
-            if live || old != NOTHING {
-                let (tile, p) = if live {
-                    let at = self.vram[(page | 0x3C0 | ty >> 2 << 3 | col >> 2) & 0xFFF];
-                    (self.vram[ti] as u16, ((at >> ((ty & 2) << 1 | col & 2) & 3) << 2) as usize)
-                } else { (old & 0xFF, (old >> 8) as usize) };
-                if visible && mark {
-                    self.tags[ti] = wc as i16;
-                    self.remember(wc, place, tile | (p as u16) << 8);
-                }
+            let cell = self.cells[(wc - first) as usize];
+            if cell != NOTHING {
+                let (tile, p) = (cell & 0xFF, (cell >> 8 & 12) as usize);
                 let t = table | tile << 4 | fy;
                 let (mut p, mut lo, mut hi) = (p, self.chr_rd(t), self.chr_rd(t + 8));
-                if extended && live {
+                if extended && cell & LIVE != 0 {
                     // MMC5 extended attributes: one bank and one palette per tile.
-                    let e = self.vram[0x800 | ti & 0x3FF];
+                    let e = self.vram[0x800 | ty << 5 | (wc & 31) as usize];
                     let o = ((e as usize & 0x3F | (self.m5[0x30] as usize & 3) << 6) * 0x1000 + (tile << 4 | fy) as usize) % self.chr_len();
                     (lo, hi) = (self.chr_at(o), self.chr_at(o + 8));
                     p = (e as usize >> 6) << 2;
                 }
-                if latches && visible { self.mmc2_latch(t); }
+                if latches && x > from && x < 256 { self.mmc2_latch(t); }
                 let (lo, hi) = (SPREAD[lo as usize], SPREAD[hi as usize]);
                 let any = lo | hi;
                 if any != 0 {
@@ -294,21 +290,33 @@ impl Nes {
         }
     }
 
-    // Out of line: the drawing loop must keep its registers for the common case.
+    /// Tiles and palettes of a row, used for its 8 lines: what the console holds,
+    /// else what was last seen at this place of the level.
     #[inline(never)]
-    const fn remember(&mut self, wc: i32, place: i32, what: u16) {
-        let slot = (wc & 511) as usize | (place & 63) as usize * 512;
-        self.seen_at[slot] = (wc as u32 & 0xFFFF) << 16 | place as u32 & 0xFFFF;
-        self.seen[slot] = what;
-    }
-    #[inline(never)]
-    const fn recall_row(&mut self, first: i32, place: i32) {
-        self.recalled_for = (first, place);
+    const fn fetch_row(&mut self, first: i32, x1: i32, ty: usize, pages: [usize; 2], from: i32, mark: bool) {
+        let [cam, place, flags] = self.cells_for;
+        let (hidden, wide) = (flags & 0x20 != 0, flags & 0x40 != 0);
         let mut i = 0;
         while i < 56 {
             let wc = first + i as i32;
+            let x = wc * 8 - cam;
+            if x >= x1 { break; }
+            let col = (wc & 31) as usize;
+            let page = pages[(wc >> 5 & 1) as usize];
+            let ti = (page | ty << 5 | col) & 0xFFF;
+            let visible = x > from && x < 256;
             let slot = (wc & 511) as usize | (place & 63) as usize * 512;
-            self.recalled[i] = if self.seen_at[slot] == (wc as u32 & 0xFFFF) << 16 | place as u32 & 0xFFFF { self.seen[slot] } else { NOTHING };
+            let here = (wc as u32 & 0xFFFF) << 16 | place as u32 & 0xFFFF;
+            self.cells[i] = if visible || self.tags[ti] == wc as i16 && !(hidden && x > -8 && x <= 0) {
+                let at = self.vram[(page | 0x3C0 | ty >> 2 << 3 | col >> 2) & 0xFFF];
+                let cell = self.vram[ti] as u16 | ((at >> ((ty & 2) << 1 | col & 2) & 3) as u16) << 10;
+                if visible && mark {
+                    self.tags[ti] = wc as i16;
+                    self.seen_at[slot] = here;
+                    self.seen[slot] = cell;
+                }
+                cell | LIVE
+            } else if wide && self.seen_at[slot] == here { self.seen[slot] } else { NOTHING };
             i += 1;
         }
     }

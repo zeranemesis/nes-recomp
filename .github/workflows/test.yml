@@ -63,12 +63,12 @@ jobs:
       - name: Ancienne et nouvelle version sur la meme machine
         if: always()
         run: |
-          for v in 118538a 80f045d 7adc277; do
+          for v in 118538a e9f00be; do
             git worktree add -q ../v-$v $v
             (cd ../v-$v && cargo run -q --release -- games ../homebrew/nova.nes ../homebrew/stallar.nes && cd games && cargo build -q --release)
           done
           for i in 1 2 3 4 5 6 7 8 9 10 11 12; do for g in nova stallar; do
-            echo "DUEL $g $(for d in ../v-118538a ../v-80f045d ../v-7adc277 .; do $d/games/target/release/nes-$g.exe --bench 3600 | grep ^recompile | tr -dc '0-9 ,' | cut -d, -f1 | tr '\n' ' '; done)"
+            echo "DUEL $g $(for d in ../v-118538a ../v-e9f00be .; do $d/games/target/release/nes-$g.exe --bench 3600 | grep ^recompile | tr -dc '0-9 ,' | cut -d, -f1 | tr '\n' ' '; done)"
           done; done
       - name: Fenetre
         if: always()

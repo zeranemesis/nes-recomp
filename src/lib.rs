@@ -80,8 +80,8 @@ pub struct Nes {
     pub pal50: bool,
     /// Scenery already shown, by world position: `seen_at` tells which place a slot holds.
     seen_at: [u32; SEEN], seen: [u16; SEEN],
-    /// What `seen` holds for the margins of the current row of tiles, and which row that is.
-    recalled: [u16; 56], recalled_for: (i32, i32),
+    /// The row of tiles being drawn, what it was fetched for, and whether video memory changed since.
+    cells: [u16; 56], cells_for: [i32; 3], cells_stale: bool,
     /// NES colour indices (0..64).
     pub fb: [u8; W * H],
 }
@@ -153,7 +153,7 @@ impl Nes {
             hit_x: ppu::NO_HIT,
             pad: [0; 2], shift: [0; 2], strobe: false,
             pal50: false, seen_at: [u32::MAX; SEEN], seen: [0; SEEN],
-            recalled: [0; 56], recalled_for: (0, -1), fb: [0x0F; W * H],
+            cells: [0; 56], cells_for: [0; 3], cells_stale: true, fb: [0x0F; W * H],
         };
         n.set_next();
         n.mapper_reset(flags & 1 != 0);
