@@ -1,6 +1,6 @@
 //! Minimal Win32 front end: no dependency, and GDI does the scaling.
 use crate::ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen, DEFAULT_KEYS};
-use crate::{devices, load, missed, repair, Entry, Nes, Table, COLORS, H, SAMPLE_RATE, W};
+use crate::{devices, load, repair, Entry, Misses, Nes, Table, COLORS, H, SAMPLE_RATE, W};
 use std::{ffi::c_void, mem::size_of, path::{Path, PathBuf}, ptr::null, sync::mpsc, time::{Duration, Instant}};
 
 type Ptr = *const c_void;
@@ -287,10 +287,10 @@ impl Window {
 const TICK: Duration = Duration::from_nanos(16_639_267); // 60.0988 Hz
 
 /// A console and its cartridge. ROMs read from disk are given back once done.
-struct Loaded { n: Option<Box<Nes>>, table: Table, miss: Vec<u8>, rom: &'static [u8], owned: bool }
+struct Loaded { n: Option<Box<Nes>>, table: Table, miss: Misses, rom: &'static [u8], owned: bool }
 impl Loaded {
     fn new(rom: &'static [u8], blocks: &[Entry], owned: bool) -> Result<Loaded, String> {
-        let mut l = Loaded { n: None, table: Table::default(), miss: vec![], rom, owned };
+        let mut l = Loaded { n: None, table: Table::default(), miss: Misses::default(), rom, owned };
         let (n, table) = load(rom, blocks)?;
         l.miss = table.misses();
         (l.n, l.table) = (Some(n), table);
@@ -306,7 +306,7 @@ impl Loaded {
     fn frame(&mut self) { self.n.as_mut().expect("console").run_frame(&self.table, &mut self.miss); }
     /// Code reached without a block, for the recompiler.
     fn misses(&self) -> String {
-        missed(&self.miss).map(|(o, pc)| format!("{o:x} {pc:x}\n")).collect()
+        self.miss.lines()
     }
 }
 impl Drop for Loaded {

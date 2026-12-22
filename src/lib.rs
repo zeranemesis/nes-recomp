@@ -1,5 +1,7 @@
 //! NES runtime shared by every recompiled game.
 //! Everything but the block dispatcher is `const fn`, so `selftest` runs inside rustc.
+use std::collections::BTreeSet;
+
 mod apu;
 mod bench;
 mod cpu;
@@ -165,20 +167,49 @@ pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
 }
 
 /// Blocks by PRG offset. A bank may run at several addresses: the block's number in `others`, plus one, leads to the next.
+/// The code in RAM comes after the ROM: see `place`.
 #[derive(Default)]
 pub struct Table { first: Vec<Option<(u16, u32, Block)>>, others: Vec<(u16, u32, Block)> }
 impl Table {
     pub fn new(size: usize, blocks: &[Entry]) -> Table {
-        let mut t = Table { first: vec![None; size], others: vec![] };
+        let mut t = Table { first: vec![None; size + 0x2800], others: vec![] };
         for &(off, pc, f) in blocks {
             let next = t.first[off as usize].map_or(0, |b| { t.others.push(b); t.others.len() as u32 });
             t.first[off as usize] = Some((pc, next, f));
         }
         t
     }
-    /// Code met without a block, one bit for each 8K window it was seen in.
-    pub fn misses(&self) -> Vec<u8> { vec![0; self.first.len()] }
+    pub fn misses(&self) -> Misses { Misses { rom: vec![0; self.first.len()], ram: BTreeSet::new() } }
 }
+/// Rank of an address of RAM, console's then cartridge's, among the blocks that follow the ROM.
+pub const fn place(pc: u16) -> usize { match pc { 0..=0x7FF => pc as usize, 0x6000..=0x7FFF => pc as usize - 0x5800, _ => usize::MAX >> 1 } }
+
+/// Code seen in RAM: address and bytes, up to the instruction that leaves.
+pub type Loose = BTreeSet<(u16, Vec<u8>)>;
+/// Code met without a block. In ROM, one bit for each 8K window it was seen in.
+#[derive(Default)]
+pub struct Misses { pub rom: Vec<u8>, pub ram: Loose }
+impl Misses {
+    // shortcut: 16 versions of the code at one address, raise it if a game loads more there.
+    fn note(&mut self, pc: u16, memory: &[u8]) {
+        if self.ram.range((pc, vec![])..(pc + 1, vec![])).count() >= 16 { return; }
+        let mut end = 0;
+        while end < 250 {
+            let Some(&op) = memory.get(end) else { break };
+            if !official(op) || end + len(op) as usize > memory.len() { break; }
+            end += len(op) as usize;
+            if ends(op) { break; }
+        }
+        if end > 0 { self.ram.insert((pc, memory[..end].to_vec())); }
+    }
+    /// As kept in `misses.txt`.
+    pub fn lines(&self) -> String {
+        let rom = missed(&self.rom).map(|(o, pc)| format!("{o:x} {pc:x}\n"));
+        rom.chain(self.ram.iter().map(|(pc, code)| format!("r{pc:x} {}\n", code.iter().map(|b| format!("{b:02x}")).collect::<String>()))).collect()
+    }
+}
+/// Never falls through.
+pub const fn ends(op: u8) -> bool { matches!(op, 0x00 | 0x20 | 0x40 | 0x4C | 0x60 | 0x6C) }
 /// Offsets and addresses noted by `run_frame`.
 pub fn missed(miss: &[u8]) -> impl Iterator<Item = (usize, u16)> + '_ {
     miss.iter().enumerate().filter(|m| *m.1 != 0)
@@ -296,7 +327,9 @@ impl Nes {
         }
     }
 
-    const fn rd16(&mut self, a: u16) -> u16 { self.rd(a) as u16 | (self.rd(a.wrapping_add(1)) as u16) << 8 }
+    /// Operands rewritten by the game, for its code in RAM.
+    pub const fn rd8(&mut self, a: u16) -> u16 { self.rd(a) as u16 }
+    pub const fn rd16(&mut self, a: u16) -> u16 { self.rd(a) as u16 | (self.rd(a.wrapping_add(1)) as u16) << 8 }
 
     #[inline(never)]
     const fn io_rd(&mut self, a: u16) -> u8 {
@@ -348,6 +381,17 @@ impl Nes {
     /// Place in the ROM of the code about to run.
     pub const fn code_offset(&self) -> usize { self.prg_map[(self.pc >> 13 & 3) as usize] + (self.pc & 0x1FFF) as usize }
 
+    /// RAM from this address to the end of its bank.
+    fn memory(&self, pc: u16) -> &[u8] {
+        let o = self.wmap + (pc & 0x1FFF) as usize;
+        match pc { 0..=0x7FF => &self.ram[pc as usize..], 0x6000..=0x7FFF if o < WRAM => &self.wram[o..(o | 0x1FFF) + 1], _ => &[] }
+    }
+    /// The code in RAM is still the one a block was made from, but for the operands rewritten by the game (0 in `fixed`).
+    #[inline(always)]
+    pub fn same(&self, pc: u16, code: &[u8], fixed: &[u8]) -> bool {
+        self.memory(pc).get(..code.len()).is_some_and(|m| m.iter().zip(code).zip(fixed).fold(0, |bad, ((a, b), f)| bad | (a ^ b) & f) == 0)
+    }
+
     /// Skips the whole turns, `len` cycles each, of a loop that only an event can end.
     /// The last turn runs normally: the event may fall in the middle of it.
     #[inline(never)]
@@ -367,8 +411,8 @@ impl Nes {
         else if due { self.interrupt(0xFFFE); }
     }
 
-    /// Runs to the next vblank. `miss` receives the ROM code entered without a block.
-    pub fn run_frame(&mut self, table: &Table, miss: &mut [u8]) {
+    /// Runs to the next vblank. `miss` receives the code entered without a block.
+    pub fn run_frame(&mut self, table: &Table, miss: &mut Misses) {
         let f = self.frame;
         // The last frame stopped anywhere, which is no block start either.
         let mut fallthrough = self.pc;
@@ -380,9 +424,10 @@ impl Nes {
             }
             let pc = self.pc;
             let mut why = 2;
-            if pc >= 0x8000 {
-                let off = self.code_offset();
-                // Beyond: code in cartridge RAM.
+            let ram = pc < 0x8000;
+            let off = if ram { self.prg.len() + place(pc) } else { self.code_offset() };
+            // Beyond: cartridge RAM seen in the window of the ROM.
+            if ram || off < self.prg.len() {
                 if let Some(first) = table.first.get(off) {
                     let mut block = *first;
                     while let Some((p, next, _)) = block {
@@ -390,11 +435,18 @@ impl Nes {
                         block = table.others.get((next as usize).wrapping_sub(1)).copied();
                     }
                     if self.cyc < self.limit {
-                        if let Some((_, _, b)) = block { b(self); continue; }
-                        why = 1;
+                        if let Some((_, _, b)) = block {
+                            let before = self.cyc;
+                            b(self);
+                            if self.cyc != before { continue; }
+                            block = None; // other code in RAM
+                        }
+                        why = 1 + ram as usize;
                     } else { why = 0; }
                     // Next to an event, the interpreter walks through the middle of a block.
-                    if block.is_none() && pc != fallthrough { miss[off] |= 1 << (pc >> 13 & 3); }
+                    if block.is_none() && pc != fallthrough {
+                        if ram { miss.note(pc, self.memory(pc)); } else { miss.rom[off] |= 1 << (pc >> 13 & 3); }
+                    }
                 }
             }
             self.steps[why] += 1;

@@ -4,30 +4,37 @@
 #[path = "../src/main.rs"]
 mod recompiler;
 
-use nes_recomp::{load, mode, parse, repair, Block, Nes, Table, REL};
+use nes_recomp::{len, load, missed as places, mode, parse, place, repair, Block, Loose, Misses, Nes, Table, REL};
 use recompiler::{explore, pieces, Piece};
 
-struct Side { n: Box<Nes>, table: Table, miss: Vec<u8> }
+struct Side { n: Box<Nes>, table: Table, miss: Misses }
 static mut ROM: Vec<u8> = Vec::new();
 static mut ERROR: String = String::new();
 static mut SIDES: Vec<Side> = Vec::new();
 /// By PRG offset, then by 8K window.
 static mut CODE: Vec<[Option<Piece>; 4]> = Vec::new();
+/// Blocks in RAM, by `place`.
+static mut LOOSE: Vec<Vec<Piece>> = Vec::new();
 static mut NATIVE: u64 = 0;
 
 /// Same steps as the generated source: see `generate`.
 fn block(n: &mut Nes) {
-    let p = unsafe { CODE[n.code_offset()][(n.pc >> 13 & 3) as usize].as_ref().unwrap() };
+    let p = unsafe {
+        if n.pc >= 0x8000 { CODE[n.code_offset()][(n.pc >> 13 & 3) as usize].as_ref() } else { LOOSE[place(n.pc)].iter().find(|p| n.same(p.pc, &p.bytes, &p.fixed)) }
+    };
+    let Some(p) = p else { return };
     'turn: loop {
         for (i, wait) in &p.code {
-            n.exec(i.op, i.nx, i.arg);
+            let moving = p.moving(i);
+            let arg = if !moving { i.arg } else if len(i.op) == 2 { n.rd8(i.pc + 1) } else { n.rd16(i.pc + 1) };
+            n.exec(i.op, i.nx, arg);
             unsafe { NATIVE += 1; }
             if mode(i.op) == REL && n.pc != i.nx {
                 if let Some(len) = wait { n.idle(*len); }
                 if n.pc == p.pc && n.go() { continue 'turn; }
                 return;
             }
-            if i.op == 0x4C && i.arg == p.pc && n.go() { continue 'turn; }
+            if i.op == 0x4C && i.arg == p.pc && !moving && n.go() { continue 'turn; }
         }
         if let Some(next) = p.next { n.pc = next; }
         return;
@@ -49,11 +56,20 @@ pub extern "C" fn start(pictures: u32) -> i32 {
         let rom: &'static [u8] = rom;
         let r = match parse(rom) { Ok(r) => r, Err(e) => { ERROR = e; return -1; } };
         CODE = (0..r.prg.len()).map(|_| [const { None }; 4]).collect();
-        let seeds: Vec<_> = if pictures == 0 { vec![] } else { (0..4).flat_map(|way| explore(rom, way, pictures)).collect() };
-        let list = pieces(&r, &seeds);
+        LOOSE = (0..0x2800).map(|_| vec![]).collect();
+        let (mut seeds, mut seen) = (vec![], Loose::new());
+        for way in 0..if pictures == 0 { 0 } else { 4 } {
+            let met = explore(rom, way, pictures);
+            seeds.extend(places(&met.rom));
+            seen.extend(met.ram);
+        }
+        let list = pieces(&r, &seeds, &seen);
         let count = list.len() as i32;
         let entries: Vec<_> = list.iter().map(|p| (p.start as u32, p.pc, block as Block)).collect();
-        for p in list { let at = p.start; let w = (p.pc >> 13 & 3) as usize; CODE[at][w] = Some(p); }
+        for p in list {
+            if p.pc < 0x8000 { LOOSE[place(p.pc)].push(p); continue; }
+            let at = p.start; let w = (p.pc >> 13 & 3) as usize; CODE[at][w] = Some(p);
+        }
         for blocks in [&[][..], &entries[..]] {
             let (n, table) = load(rom, blocks).unwrap();
             let miss = table.misses();
@@ -88,7 +104,7 @@ pub extern "C" fn pcm_len() -> usize { unsafe { SIDES[0].n.pcm_len } }
 pub extern "C" fn pc() -> u32 { unsafe { SIDES[0].n.pc as u32 } }
 /// Code met without a block: see `Table::misses`.
 #[no_mangle]
-pub extern "C" fn missed() -> *const u8 { unsafe { SIDES[1].miss.as_ptr() } }
+pub extern "C" fn missed() -> *const u8 { unsafe { SIDES[1].miss.rom.as_ptr() } }
 /// Instructions run: in blocks, then see `Nes::steps`.
 #[no_mangle]
 pub extern "C" fn share(which: usize) -> f64 { unsafe { if which == 0 { NATIVE as f64 } else { SIDES[1].n.steps[which - 1] as f64 } } }
@@ -108,7 +124,9 @@ pub extern "C" fn together() -> bool {
         let [a, b] = &mut SIDES[..] else { return false };
         let (a, b) = (&mut a.n, &mut b.n);
         if !b.go() { b.service(); }
-        if b.pc >= 0x8000 && b.go() && CODE.get(b.code_offset()).is_some_and(|c| c[(b.pc >> 13 & 3) as usize].as_ref().is_some_and(|p| p.pc == b.pc)) { block(b); } else { b.step(); }
+        let before = b.cyc;
+        if b.go() && (b.pc < 0x800 || b.pc >= 0x6000) && (b.pc < 0x8000 || CODE.get(b.code_offset()).is_some_and(|c| c[(b.pc >> 13 & 3) as usize].is_some())) { block(b); }
+        if b.cyc == before { b.step(); }
         while a.cyc < b.cyc { if !a.go() { a.service(); } a.step(); }
         a.cyc == b.cyc && a.pc == b.pc
     }

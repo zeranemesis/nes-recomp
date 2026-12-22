@@ -21,7 +21,7 @@ pub fn run(rom: &'static [u8], blocks: &[Entry], frames: u32, image: Option<&str
         }
         let fps = frames as f64 / t.elapsed().as_secs_f64();
         let hash = n.fb.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3));
-        println!("{name}: {fps:.0} images/s, {} entrees sans bloc, son {loud} images, image {:016x}", missed(&miss).count(), hash);
+        println!("{name}: {fps:.0} images/s, {} entrees sans bloc, son {loud} images, image {:016x}", missed(&miss.rom).count() + miss.ram.len(), hash);
         if let (0, Some(p)) = (k, image) { std::fs::write(p, bmp(&n.fb)).expect("image"); }
     }
     // Side by side, every picture and sound must match.

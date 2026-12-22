@@ -1,6 +1,6 @@
 //! nes-recomp <dossier_sortie> <jeu.nes>... : one Rust crate per game, in one workspace so that they share the runtime build.
-use nes_recomp::{cycles, len, missed, mode, official, load, parse, repair, Rom, MAX_CYCLES, REL};
-use std::{collections::{BTreeSet}, fmt::Write, fs, path::Path, process::ExitCode};
+use nes_recomp::{cycles, ends, len, missed, mode, official, load, parse, place, repair, Loose, Misses, Rom, MAX_CYCLES, REL};
+use std::{collections::{BTreeMap, BTreeSet}, fmt::Write, fs, path::Path, process::ExitCode};
 
 const MAX_BLOCK: usize = 32;
 
@@ -17,9 +17,6 @@ fn decode(prg: &[u8], off: usize, pc: u16) -> Option<Ins> {
     let arg = match l { 1 => 0, 2 => prg[off + 1] as u16, _ => prg[off + 1] as u16 | (prg[off + 2] as u16) << 8 };
     Some(Ins { op, pc, nx: pc.wrapping_add(l as u16), arg })
 }
-
-/// Never falls through.
-fn ends(op: u8) -> bool { matches!(op, 0x00 | 0x20 | 0x40 | 0x4C | 0x60 | 0x6C) }
 
 /// Instructions after which the bank being executed or the pending interrupts may have changed.
 fn may_switch(r: &Rom, i: &Ins) -> bool {
@@ -132,53 +129,105 @@ pub struct Piece {
     pub code: Vec<(Ins, Option<u64>)>,
     /// Address to leave in `pc` when the last instruction does not set it.
     pub next: Option<u16>,
+    /// In RAM only: the bytes, and 0 for those the game rewrites, 255 for the others.
+    pub bytes: Vec<u8>, pub fixed: Vec<u8>,
+}
+impl Piece {
+    /// The operand is to be read when the instruction runs.
+    pub fn moving(&self, i: &Ins) -> bool { moving(&self.fixed, (i.pc - self.pc) as usize, i) }
+}
+fn moving(fixed: &[u8], at: usize, i: &Ins) -> bool { !fixed.is_empty() && fixed[at + 1..at + len(i.op) as usize].contains(&0) }
+
+/// May write over the fixed bytes of the code at `pc`, or anywhere if the operand moves.
+fn overwrites(i: &Ins, moving: bool, pc: u16, fixed: &[u8]) -> bool {
+    let hit = |a: u16| fixed.get((if a < 0x2000 { a & 0x7FF } else { a }).wrapping_sub(pc) as usize).is_some_and(|&f| f != 0);
+    if matches!(i.op, 0x08 | 0x48) { return (0x100..0x200).any(hit); }
+    if !(matches!(i.op, 0x81 | 0x84..=0x86 | 0x8C..=0x8E | 0x91 | 0x94..=0x96 | 0x99 | 0x9D) || i.op & 7 == 6 && i.op & 0xC0 != 0x80) { return false; }
+    if moving || matches!(i.op, 0x81 | 0x91) { return true; }
+    if i.op & 0x10 == 0 { hit(i.arg) } else if len(i.op) == 2 { (0..0x100).any(hit) } else { (0..0x100).any(|x| hit(i.arg.wrapping_add(x))) }
 }
 
-pub fn pieces(r: &Rom, seeds: &[(usize, u16)]) -> Vec<Piece> {
+/// One block. `fixed` is empty in ROM; `cut` tells where another one starts, given whether this one only waits so far.
+fn piece(r: &Rom, bytes: &[u8], start: usize, pc0: u16, fixed: &[u8], cut: impl Fn(usize, u16, bool) -> bool) -> Option<Piece> {
+    let (mut off, mut pc, mut code, mut idle, mut next, mut turn, mut spent) = (start, pc0, vec![], true, None, 0, 0);
+    while off < bytes.len() {
+        if off != start && cut(off, pc, idle) { break; }
+        let Some(i) = decode(bytes, off, pc) else { break };
+        // `discover` cuts here too, but may have dropped that place for a surer one.
+        spent += cost(i.op);
+        if spent > MAX_CYCLES { break; }
+        turn += cycles(i.op);
+        let moving = moving(fixed, off - start, &i);
+        // Waiting on RAM that only an interrupt can change: jump to the next event.
+        let target = i.nx.wrapping_add(i.arg as u8 as i8 as u16);
+        let wait = (idle && !moving && mode(i.op) == REL && target == pc0).then(|| turn + 1 + ((target ^ i.nx) & 0xFF00 != 0) as u64);
+        idle &= passive(&i) && !moving;
+        off += (i.nx - i.pc) as usize;
+        pc = i.nx;
+        next = (!ends(i.op) && mode(i.op) != REL).then_some(pc);
+        let last = ends(i.op) || may_switch(r, &i) || off & 0x1FFF == 0 || overwrites(&i, moving, pc0, fixed);
+        code.push((i, wait));
+        if last { break; }
+    }
+    (!code.is_empty()).then_some(Piece { start, pc: pc0, code, next, bytes: vec![], fixed: vec![] })
+}
+
+/// Blocks in the order of their places: ROM, then RAM where several may share one.
+pub fn pieces(r: &Rom, seeds: &[(usize, u16)], seen: &Loose) -> Vec<Piece> {
     let leaders = discover(r, seeds);
-    leaders.iter().filter_map(|&(start, pc0)| {
-        let (mut off, mut pc, mut code, mut idle, mut next, mut turn, mut spent) = (start, pc0, vec![], true, None, 0, 0);
-        loop {
-            // An interrupt may return inside a waiting loop: that must not cut it, or the wait could no longer be skipped.
-            if off != start && leaders.contains(&(off, pc)) && !(idle && waits(r.prg, off, pc, pc0)) { break; }
-            let Some(i) = decode(r.prg, off, pc) else { break };
-            // `discover` cuts here too, but may have dropped that place for a surer one.
-            spent += cost(i.op);
-            if spent > MAX_CYCLES { break; }
-            turn += cycles(i.op);
-            // Waiting on RAM that only an interrupt can change: jump to the next event.
-            let target = i.nx.wrapping_add(i.arg as u8 as i8 as u16);
-            let wait = (idle && mode(i.op) == REL && target == pc0).then(|| turn + 1 + ((target ^ i.nx) & 0xFF00 != 0) as u64);
-            idle &= passive(&i);
-            off += (i.nx - i.pc) as usize;
-            pc = i.nx;
-            next = (!ends(i.op) && mode(i.op) != REL).then_some(pc);
-            let last = ends(i.op) || may_switch(r, &i) || off & 0x1FFF == 0;
-            code.push((i, wait));
-            if last { break; }
+    // An interrupt may return inside a waiting loop: that must not cut it, or the wait could no longer be skipped.
+    let mut out: Vec<_> = leaders.iter().filter_map(|&(start, pc0)|
+        piece(r, r.prg, start, pc0, &[], |off, pc, idle| leaders.contains(&(off, pc)) && !(idle && waits(r.prg, off, pc, pc0)))).collect();
+    // Same instructions at the same address: the operands that differ are rewritten by the game.
+    let mut versions = BTreeMap::<_, Vec<&[u8]>>::new();
+    for (pc, code) in seen {
+        let (mut ops, mut at) = (vec![], 0);
+        while at < code.len() { ops.push(code[at]); at += len(code[at]) as usize; }
+        versions.entry((*pc, ops)).or_default().push(code);
+    }
+    let mut loose = BTreeMap::new();
+    for ((pc0, _), all) in versions {
+        let fixed: Vec<u8> = (0..all[0].len()).map(|k| if all.iter().all(|c| c[k] == all[0][k]) { 255 } else { 0 }).collect();
+        let mut at = 0;
+        while let Some(mut p) = piece(r, &all[0][at..], 0, pc0 + at as u16, &fixed[at..], |_, _, _| false) {
+            let end = at + p.code.iter().map(|(i, _)| len(i.op) as usize).sum::<usize>();
+            (p.start, p.bytes, p.fixed) = (r.prg.len() + place(p.pc), all[0][at..end].to_vec(), fixed[at..end].to_vec());
+            at = end;
+            loose.insert((p.pc, p.bytes.clone(), p.fixed.clone()), p);
         }
-        (!code.is_empty()).then_some(Piece { start, pc: pc0, code, next })
-    }).collect()
+    }
+    out.extend(loose.into_values());
+    out
 }
 
-fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)]) -> (String, usize) {
+fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)], seen: &Loose) -> (String, usize) {
     let mut s = String::from("// Genere par nes-recomp, ne pas modifier.\n#![windows_subsystem = \"windows\"]\nuse nes_recomp::{Entry, Nes as N};\n");
     let mut table = String::new();
-    let pieces = pieces(r, seeds);
-    for Piece { start, pc, code, next } in &pieces {
+    let pieces = pieces(r, seeds, seen);
+    for (k, p) in pieces.iter().enumerate() {
+        let Piece { start, pc, code, next, bytes, fixed } = p;
         let mut body = String::new();
         for (i, wait) in code {
-            write!(body, "n.x::<{:#x}>({:#x},{:#x});", i.op, i.nx, i.arg).unwrap();
+            let moving = p.moving(i);
+            if moving { write!(body, "let a=n.{}({:#x});n.x::<{:#x}>({:#x},a);", if len(i.op) == 2 { "rd8" } else { "rd16" }, i.pc + 1, i.op, i.nx).unwrap(); }
+            else { write!(body, "n.x::<{:#x}>({:#x},{:#x});", i.op, i.nx, i.arg).unwrap(); }
             // Loops back to the block start stay inside the function.
             if mode(i.op) == REL {
                 let wait = wait.map(|len| format!("n.idle({len});")).unwrap_or_default();
                 write!(body, "if n.pc!={:#x}{{{wait}if n.pc=={pc:#x}&&n.go(){{continue}}return}}", i.nx).unwrap();
             }
-            if i.op == 0x4C && i.arg == *pc { write!(body, "if n.go(){{continue}}").unwrap(); }
+            if i.op == 0x4C && i.arg == *pc && !moving { write!(body, "if n.go(){{continue}}").unwrap(); }
         }
         if let Some(next) = next { write!(body, "n.pc={next:#x};").unwrap(); }
-        writeln!(s, "fn b{start:x}_{pc:x}(n:&mut N){{loop{{{body}return}}}}").unwrap();
-        write!(table, "({start:#x},{pc:#x},b{start:x}_{pc:x}),").unwrap();
+        let same = |q: Option<&Piece>| q.is_some_and(|q| q.start == *start && q.pc == *pc);
+        if k == 0 || !same(pieces.get(k - 1)) {
+            write!(s, "fn b{start:x}_{pc:x}(n:&mut N){{").unwrap();
+            write!(table, "({start:#x},{pc:#x},b{start:x}_{pc:x}),").unwrap();
+        }
+        // In RAM, a function that finds none of its versions does nothing.
+        if !bytes.is_empty() { write!(s, "if n.same({pc:#x},&{bytes:?},&{fixed:?})").unwrap(); }
+        write!(s, "{}loop{{{body}return}}{}", if bytes.is_empty() { "" } else { "{" }, if bytes.is_empty() { "" } else { "}" }).unwrap();
+        if !same(pieces.get(k + 1)) { s.push_str("}\n"); }
     }
     writeln!(s, "static BLOCKS:&[Entry]=&[{table}];\nfn main(){{nes_recomp::run(include_bytes!(\"../rom.nes\"),BLOCKS,{title:?})}}").unwrap();
     (s, pieces.len())
@@ -186,8 +235,8 @@ fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)]) -> (String, usize) {
 
 /// Plays the game alone, interpreted, to find the code that only runs through computed jumps.
 /// Four ways of playing, repeatable: the first one leaves the title and runs right, the others press at random.
-pub fn explore(rom: &'static [u8], way: u32, pictures: u32) -> Vec<(usize, u16)> {
-    let Ok((mut n, table)) = load(rom, &[]) else { return vec![] };
+pub fn explore(rom: &'static [u8], way: u32, pictures: u32) -> Misses {
+    let Ok((mut n, table)) = load(rom, &[]) else { return Misses::default() };
     let mut seen = table.misses();
     let mut dice = way.wrapping_mul(0x9E37_79B9) | 1;
     let mut held = 0;
@@ -206,7 +255,7 @@ pub fn explore(rom: &'static [u8], way: u32, pictures: u32) -> Vec<(usize, u16)>
         (n.keys, n.trigger, n.aim) = (1 << (dice >> 9) % 104, held & 1 != 0, ((dice >> 3) as i32 % 428, (dice >> 12) as i32 % 240));
         n.run_frame(&table, &mut seen);
     }
-    missed(&seen).collect()
+    seen
 }
 
 /// Crate of a game. Long titles are cut, with a checksum, to stay within the path length of Windows.
@@ -249,14 +298,22 @@ fn build(out: &Path, path: &Path) -> Result<String, String> {
         let (o, p) = l.split_once(' ')?;
         Some((usize::from_str_radix(o, 16).ok()?, u16::from_str_radix(p, 16).ok()?))
     }).collect();
+    let mut seen: Loose = lines.iter().filter_map(|l| {
+        let (pc, code) = l.strip_prefix('r')?.split_once(' ')?;
+        Some((u16::from_str_radix(pc, 16).ok()?, code.as_bytes().chunks(2).map(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()).collect::<Option<_>>()?))
+    }).collect();
     let misses: String = lines.iter().map(|l| format!("{l}\n")).collect();
     let played: &'static [u8] = rom.clone().leak();
     // shortcut: about a minute of play in each way, the rest comes from `misses.txt`.
     std::thread::scope(|s| {
         let runs: Vec<_> = (0..4).map(|way| std::thread::Builder::new().stack_size(16 << 20).spawn_scoped(s, move || explore(played, way, 3600))).collect();
-        for t in runs.into_iter().flatten() { seeds.extend(t.join().unwrap_or_default()); }
+        for t in runs.into_iter().flatten() {
+            let met = t.join().unwrap_or_default();
+            seeds.extend(missed(&met.rom));
+            seen.extend(met.ram);
+        }
     });
-    let (code, count) = generate(&r, &title, &seeds);
+    let (code, count) = generate(&r, &title, &seeds, &seen);
     let manifest = format!("[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nnes-recomp = {{ path = {:?} }}\n", env!("CARGO_MANIFEST_DIR"));
     fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
     for (f, d) in [("rom.nes", &rom[..]), ("Cargo.toml", manifest.as_bytes()), ("src/main.rs", code.as_bytes()), ("misses.txt", misses.as_bytes())] {
@@ -299,7 +356,7 @@ mod tests {
         let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, region: 0, ram: 0x2000, device: 1 };
         let got: Vec<_> = discover(&r, &[]).into_iter().collect();
         assert_eq!(got, [(0, 0x8000), (2, 0x8002), (8, 0x8008), (0x10, 0x8010)]);
-        let (code, n) = generate(&r, "t", &[]);
+        let (code, n) = generate(&r, "t", &[], &Loose::new());
         assert_eq!(n, 4);
         assert!(!code.contains("idle"));
         assert!(code.contains("fn b0_8000(n:&mut N){loop{n.x::<0xa2>(0x8002,0x3);n.pc=0x8002;return}}"));
@@ -312,6 +369,12 @@ mod tests {
         prg[..5].copy_from_slice(&[0xA5, 0x10, 0xF0, 0xFC, 0x60]); // LDA $10; BEQ $8000; RTS
         for v in [0x3FFA, 0x3FFC, 0x3FFE] { prg[v + 1] = 0x80; }
         let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, region: 0, ram: 0x2000, device: 1 };
-        for seeds in [&[][..], &[(2, 0x8002)]] { assert!(generate(&r, "t", seeds).0.contains("if n.pc!=0x8004{n.idle(6);if n.pc==0x8000")); }
+        for seeds in [&[][..], &[(2, 0x8002)]] { assert!(generate(&r, "t", seeds, &Loose::new()).0.contains("if n.pc!=0x8004{n.idle(6);if n.pc==0x8000")); }
+        // The same in RAM; then a copy whose source moves, ended by a write over its own code.
+        let copy = |from| vec![0xAD, from, 3, 0x8D, 7, 0x20, 0xEE, 1, 6, 0xEE, 0, 6, 0x60];
+        let seen = Loose::from([(0x10, vec![0xA5, 2, 0xF0, 0xFC, 0x60]), (0x600, copy(4)), (0x600, copy(5))]);
+        let code = generate(&r, "t", &[], &seen).0;
+        for part in ["fn b4010_10(n:&mut N){if n.same(0x10,&[165, 2, 240, 252, 96],&[255, 255, 255, 255, 255]){loop{n.x::<0xa5>(0x12,0x2);n.x::<0xf0>(0x14,0xfc);if n.pc!=0x14{n.idle(6);",
+            "let a=n.rd16(0x601);n.x::<0xad>(0x603,a);n.x::<0x8d>(0x606,0x2007);n.x::<0xee>(0x609,0x601);n.x::<0xee>(0x60c,0x600);n.pc=0x60c;return}}}\n", "fn b460c_60c("] { assert!(code.contains(part), "{part}\n{code}"); }
     }
 }
