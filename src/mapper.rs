@@ -23,19 +23,21 @@ impl Nes {
         match self.mapper {
             1 => { self.mr[0] = 0x0C; self.mmc1(); }
             2 | 71 | 94 => self.prg(2, 2, self.prg.len() / 0x2000 - 2),
-            4 | 118 | 206 => { self.mr[7] = 1; self.mmc3(); }
+            155 => { self.mr[0] = 0x0C; self.mmc1(); }
+            4 | 37 | 47 | 76 | 88 | 95 | 118 | 119 | 154 | 206 => { self.mr[7] = 1; self.mmc3(); }
             _ => self.board_reset(),
         }
     }
 
-    // shortcut: bus conflicts are not emulated, add them if a mapper 2/3 game misbehaves.
     #[inline(never)]
     pub(crate) const fn mapper_wr(&mut self, a: u16, v: u8) {
         self.sync();
         self.dmc_before_switch();
+        // These boards leave the ROM active during writes: both values meet on the bus.
+        let v = if self.sub == 2 && matches!(self.mapper, 2 | 3 | 7) { v & self.rd(a) } else { v };
         let b = v as usize;
         match self.mapper {
-            1 => {
+            1 | 155 => {
                 // MMC1 ignores the second write of a read-modify-write instruction.
                 if self.mlast == self.cyc { return; }
                 self.mlast = self.cyc;
@@ -53,23 +55,34 @@ impl Nes {
             }
             2 => self.prg(0, 2, b * 2),
             3 => self.chr(0, 8, b * 8),
-            4 | 118 => match a & 0xE001 {
+            37 | 47 if a < 0x8000 => { self.m5[0] = v & 7; self.mmc3(); }
+            4 | 37 | 47 | 118 | 119 => match a & 0xE001 {
                 0x8000 => { self.msel = v; self.mmc3(); }
                 0x8001 => { self.mr[(self.msel & 7) as usize] = v; self.mmc3(); }
-                0xA000 => if !self.four && self.mapper == 4 { self.nt = if v & 1 != 0 { HORIZONTAL } else { VERTICAL } },
+                0xA000 => if !self.four && self.mapper != 118 { self.nt = if v & 1 != 0 { HORIZONTAL } else { VERTICAL } },
                 0xC000 => self.irq_latch = v,
                 0xC001 => { self.irq_reload = true; self.set_limit(); }
-                0xE000 => { self.irq_en = false; self.irq &= !1; }
+                0xE000 => { self.irq_en = false; self.irq &= !9; self.timer_at = u64::MAX; self.set_next(); }
                 0xE001 => { self.irq_en = true; self.set_limit(); }
                 _ => {}
             },
-            206 => match a & 0xE001 {
-                0x8000 => self.msel = v & 7,
-                0x8001 => { self.mr[(self.msel & 7) as usize] = v; self.mmc3(); }
-                _ => {}
-            },
+            76 | 88 | 95 | 154 | 206 => {
+                match a & 0xE001 {
+                    0x8000 => self.msel = v & 7,
+                    0x8001 => { self.mr[(self.msel & 7) as usize] = v; self.mmc3(); }
+                    _ => {}
+                }
+                if self.mapper == 154 { self.nt = [v >> 6 & 1; 4]; }
+            }
+            // Two unrelated boards share this number: NINA-001 has its registers at the end of its RAM.
+            34 if a < 0x8000 => {
+                self.wram[(a & 0x1FFF) as usize] = v;
+                if self.chr_len() > 0x2000 || self.sub == 1 {
+                    match a { 0x7FFD => self.prg(0, 4, b * 4), 0x7FFE => self.chr(0, 4, b * 4), 0x7FFF => self.chr(4, 4, b * 4), _ => {} }
+                }
+            }
             34 => self.prg(0, 4, b * 4),
-            71 => if a >= 0xC000 { self.prg(0, 2, b * 2) } else if a & 0xF000 == 0x9000 { self.nt = [v >> 4 & 1; 4] },
+            71 => if a >= 0xC000 { self.prg(0, 2, b * 2) } else if a & 0xF000 == 0x9000 && self.sub == 1 { self.nt = [v >> 4 & 1; 4] },
             94 => self.prg(0, 2, (b >> 2 & 7) * 2),
             7 => { self.prg(0, 4, (b & 7) * 4); self.nt = [v >> 4 & 1; 4]; }
             11 => { self.prg(0, 4, (b & 3) * 4); self.chr(0, 8, (b >> 4) * 8); }
@@ -84,29 +97,52 @@ impl Nes {
         // 512K boards take the upper PRG bit from the CHR register.
         let outer = if self.prg.len() > 0x40000 { (c0 & 0x10) as usize } else { 0 };
         let bank = outer | (p & 0x0F) as usize;
+        // Boards with 16K or 32K of RAM bank it with the same register.
+        let ram = match self.ram_len { 0x8000 => c0 >> 2 & 3, 0x4000 if self.chr.len() > 0x2000 => c0 >> 4 & 1, 0x4000 => c0 >> 3 & 1, _ => 0 };
+        self.wmap = ram as usize * 0x2000;
         let last = if outer != 0 || self.prg.len() > 0x40000 { outer | 15 } else { self.prg.len() / 0x4000 - 1 };
         match ctrl >> 2 & 3 {
             2 => { self.prg(0, 2, outer * 2); self.prg(2, 2, bank * 2); }
             3 => { self.prg(0, 2, bank * 2); self.prg(2, 2, last * 2); }
             _ => self.prg(0, 4, (bank & !1) * 2),
         }
+        if self.sub == 5 { self.prg(0, 4, 0); }
         if ctrl & 0x10 != 0 { self.chr(0, 4, c0 as usize * 4); self.chr(4, 4, c1 as usize * 4); }
         else { self.chr(0, 8, (c0 & !1) as usize * 4); }
     }
 
     const fn mmc3(&mut self) {
-        let r = self.mr;
-        let end = self.prg.len() / 0x2000;
+        let mut r = self.mr;
         let swap = if self.msel & 0x40 != 0 { 2 } else { 0 };
-        self.prg(swap, 1, (r[6] & 0x3F) as usize);
-        self.prg(1, 1, (r[7] & 0x3F) as usize);
-        self.prg(2 - swap, 1, end - 2);
-        self.prg(3, 1, end - 1);
-        let flip = if self.msel & 0x80 != 0 { 4 } else { 0 };
-        self.chr(flip, 2, (r[0] & !1) as usize);
-        self.chr(flip + 2, 2, (r[1] & !1) as usize);
+        // Several games in one cartridge: `m5[0]` picks a part of the ROM.
+        let (keep, base, chr_keep, chr_base) = match (self.mapper, self.m5[0]) {
+            (37, 0..=2) => (7, 0, 0x7F, 0), (37, 3) => (7, 8, 0x7F, 0), (37, 7) => (7, 0x20, 0x7F, 0x80), (37, _) => (15, 0x10, 0x7F, 0x80),
+            (47, b) => (15, (b as usize & 1) << 4, 0x7F, (b as usize & 1) << 7),
+            _ => (0xFFFF, 0, 0xFF, 0),
+        };
+        let end = if keep == 0xFFFF { self.prg.len() / 0x2000 } else { 0x40 };
+        let banks = [(swap, (r[6] & 0x3F) as usize), (1, (r[7] & 0x3F) as usize), (2 - swap, end - 2), (3, end - 1)];
         let mut i = 0;
-        while i < 4 { self.chr((4 - flip) + i, 1, r[2 + i] as usize); i += 1; }
+        while i < 4 { self.prg(banks[i].0, 1, banks[i].1 & keep | base); i += 1; }
+        if self.mapper == 76 {
+            i = 0;
+            while i < 4 { self.chr(i * 2, 2, r[2 + i] as usize * 2); i += 1; }
+            return;
+        }
+        if matches!(self.mapper, 88 | 154) {
+            i = 0;
+            while i < 6 { r[i] = if i < 2 { r[i] & 0x3F } else { r[i] | 0x40 }; i += 1; }
+        }
+        let flip = if self.msel & 0x80 != 0 { 4 } else { 0 };
+        i = 0;
+        while i < 8 {
+            let bank = if i < 4 { r[i / 2] as usize & !1 | i & 1 } else { r[i - 2] as usize };
+            // TQROM: bit 6 selects RAM.
+            if self.mapper == 119 && bank & 0x40 != 0 { self.chr_map[i ^ flip] = self.chr.len() + (bank & 7) * 0x400; }
+            else { self.chr(i ^ flip, 1, bank & chr_keep | chr_base); }
+            i += 1;
+        }
+        if self.mapper == 95 { self.nt = [r[0] >> 5 & 1, r[0] >> 5 & 1, r[1] >> 5 & 1, r[1] >> 5 & 1]; }
         // TxSROM: the top CHR bit picks the nametable.
         if self.mapper == 118 {
             self.nt = if flip == 0 { [r[0] >> 7, r[0] >> 7, r[1] >> 7, r[1] >> 7] } else { [r[2] >> 7, r[3] >> 7, r[4] >> 7, r[5] >> 7] };
@@ -115,19 +151,29 @@ impl Nes {
 
     /// A drawn line raises PPU address line 12 once, unless every tile comes from the same table.
     pub(crate) const fn mapper_line(&mut self) {
-        if self.ctrl & 0x20 != 0 || (self.ctrl >> 4 ^ self.ctrl >> 3) & 1 != 0 { self.mmc3_clock(); }
+        // Cycles from dot 257 to the first sprite fetch (dot 260) or to that of the next line's background (dot 324).
+        if self.ctrl & 0x20 != 0 || (self.ctrl >> 4 ^ self.ctrl >> 3) & 1 != 0 { self.mmc3_clock(if self.ctrl & 0x30 == 0x10 { 22 } else { 1 }); }
         self.a12 = false;
     }
     /// Games may also toggle that line by hand through $2006 and $2007.
     pub(crate) const fn mapper_a12(&mut self) {
         let high = self.va & 0x1000 != 0;
-        if high && !self.a12 { self.mmc3_clock(); }
+        if high && !self.a12 { self.mmc3_clock(0); }
         self.a12 = high;
     }
-    const fn mmc3_clock(&mut self) {
-        if !matches!(self.mapper, 4 | 118) { return; }
-        if self.irq_cnt == 0 || self.irq_reload { self.irq_cnt = self.irq_latch; self.irq_reload = false; }
+    const fn mmc3_clock(&mut self, delay: u64) {
+        if !matches!(self.mapper, 4 | 37 | 47 | 48 | 64 | 118 | 119) { return; }
+        if self.mapper == 64 && (self.msel & 0x10 != 0 || delay == 0) { return; }
+        if self.mapper == 64 && (self.irq_reload || self.irq_cnt == 0) {
+            // Tengen's counter lasts one line more, two after a reload.
+            self.irq_cnt = self.irq_latch.saturating_add(if self.irq_reload && self.irq_latch > 1 { 2 } else { 1 });
+            self.irq_reload = false;
+        } else if self.irq_cnt == 0 || self.irq_reload { self.irq_cnt = self.irq_latch; self.irq_reload = false; }
         else { self.irq_cnt -= 1; }
-        if self.irq_cnt == 0 && self.irq_en { self.irq |= 1; }
+        if self.irq_cnt == 0 && self.irq_en {
+            // Taito's board answers late.
+            let delay = if self.mapper == 48 { if self.sub == 1 { 6 } else { 22 } } else { delay };
+            if delay == 0 { self.irq |= 1; } else { self.timer_at = self.ev_at + delay; self.timer_every = 0; }
+        }
     }
 }

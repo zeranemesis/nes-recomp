@@ -7,7 +7,7 @@ const MAX_BLOCK: usize = 32;
 /// Worst case: page-crossing reads and taken branches cost up to two more cycles.
 fn cost(op: u8) -> u64 { cycles(op) + if mode(op) == REL || cycles(op) <= 5 && len(op) > 1 { 2 } else { 0 } }
 
-struct Ins { op: u8, pc: u16, nx: u16, arg: u16 }
+pub struct Ins { pub op: u8, pub pc: u16, pub nx: u16, pub arg: u16 }
 
 fn decode(prg: &[u8], off: usize, pc: u16) -> Option<Ins> {
     let op = prg[off];
@@ -26,9 +26,13 @@ fn may_switch(r: &Rom, i: &Ins) -> bool {
     let store = matches!(i.op, 0x81 | 0x8C | 0x8D | 0x8E | 0x91 | 0x99 | 0x9D)
         || i.op & 7 == 6 && i.op & 0xC0 != 0x80 && len(i.op) == 3;
     if matches!(i.op, 0x28 | 0x58) || store && len(i.op) == 3 && matches!(i.arg, 0x2000 | 0x4010 | 0x4014 | 0x4015 | 0x4017) { return true; }
-    let first = if matches!(r.mapper, 5 | 79 | 113 | 140) { 0x4020 } else { 0x7F01 };
-    store && !matches!(r.mapper, 0 | 3 | 87) && (len(i.op) == 2 || i.arg >= first)
+    // Lowest register of the board, minus the reach of an index.
+    let first = match r.mapper { 5 | 19 | 79 | 113 => 0x4020, 16 | 34 | 37 | 47 | 80 | 82 | 86 | 140 | 207 => 0x5F01, _ => 0x7F01 };
+    store && !matches!(r.mapper, 0 | 3 | 13 | 87 | 184 | 185) && (len(i.op) == 2 || i.arg >= first)
 }
+
+/// Several games in one cartridge: no bank is fixed.
+fn several(r: &Rom) -> bool { matches!(r.mapper, 37 | 47 | 153 | 232) }
 
 /// PRG offsets where `t` may live when reached from `from` (every bank if unknown).
 fn resolve(r: &Rom, from: Option<(usize, u16)>, t: u16) -> Vec<usize> {
@@ -36,13 +40,15 @@ fn resolve(r: &Rom, from: Option<(usize, u16)>, t: u16) -> Vec<usize> {
     let (t, size) = (t as usize, r.prg.len());
     if r.mapper == 0 || size <= 0x4000 { return vec![(t - 0x8000) % size]; }
     let win = match r.mapper {
-        1 | 2 | 10 | 70 | 71 | 94 | 152 | 180 => 0x4000,
-        4 | 5 | 9 | 21..=26 | 33 | 69 | 75 | 118 | 206 => 0x2000, _ => 0x8000 }.min(size);
+        1 | 2 | 10 | 16 | 67 | 68 | 70..=73 | 78 | 89 | 92 | 93 | 94 | 97 | 152 | 153 | 155 | 157 | 159 | 180 | 232 => 0x4000,
+        4 | 5 | 9 | 18 | 19 | 21..=26 | 32 | 33 | 37 | 47 | 48 | 64 | 65 | 69 | 75 | 76 | 80 | 82 | 85 | 88 | 95 | 118 | 119 | 151 | 154 | 206 | 207 | 210 => 0x2000,
+        _ => 0x8000 }.min(size);
     if let Some((off, pc)) = from {
         if pc as usize / win == t / win { return vec![off - pc as usize % win + t % win]; }
     }
-    if r.mapper == 180 { if t < 0xC000 { return vec![t - 0x8000]; } }
-    else if win < 0x8000 && t >= 0x10000 - win { return vec![size - win + t % win]; }
+    if matches!(r.mapper, 92 | 180) { if t < 0xC000 { return vec![t - 0x8000]; } }
+    else if r.mapper == 97 { if t < 0xC000 { return vec![size - 0x4000 + t - 0x8000]; } }
+    else if !several(r) && win < 0x8000 && t >= 0x10000 - win { return vec![size - win + t % win]; }
     (0..size / win).map(|b| b * win + t % win).collect()
 }
 
@@ -74,9 +80,10 @@ fn discover(r: &Rom, seeds: &[(usize, u16)]) -> BTreeMap<usize, u16> {
         todo.extend(c.into_iter().filter(|&o| sure || plausible(r.prg, o)).map(|o| (o, t)));
     };
     // Every bank as large as the whole window carries its own vectors.
-    let banks = if matches!(r.mapper, 7 | 11 | 34 | 66 | 79 | 113 | 140) { r.prg.len().div_ceil(0x8000) } else { 1 };
+    let step = if several(r) { 0x10000 } else { 0x8000 };
+    let banks = if several(r) || matches!(r.mapper, 7 | 11 | 34 | 66 | 77 | 79 | 86 | 113 | 140 | 148) { r.prg.len().div_ceil(step) } else { 1 };
     for b in 0..banks {
-        let end = r.prg.len() - b * 0x8000;
+        let end = r.prg.len() - b * step;
         for v in [6, 4, 2] {
             let t = u16::from_le_bytes([r.prg[end - v], r.prg[end - v + 1]]);
             add(&mut todo, if banks > 1 { Some((end - 1, 0xFFFF)) } else { None }, t);
@@ -104,42 +111,58 @@ fn discover(r: &Rom, seeds: &[(usize, u16)]) -> BTreeMap<usize, u16> {
     leaders
 }
 
-fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)]) -> (String, usize) {
+pub struct Piece {
+    pub start: usize, pub pc: u16,
+    /// Each instruction, with the length of the waiting loop it closes, if any.
+    pub code: Vec<(Ins, Option<u64>)>,
+    /// Address to leave in `pc` when the last instruction does not set it.
+    pub next: Option<u16>,
+}
+
+pub fn pieces(r: &Rom, seeds: &[(usize, u16)]) -> Vec<Piece> {
     let leaders = discover(r, seeds);
-    let mut s = String::from("// Genere par nes-recomp, ne pas modifier.\nuse nes_recomp::{Entry, Nes as N};\n");
-    let mut table = String::new();
-    let mut count = 0;
-    for (&start, &pc0) in &leaders {
-        let (mut off, mut pc, mut body, mut idle, mut falls) = (start, pc0, String::new(), true, false);
-        let mut turn = 0;
+    leaders.iter().filter_map(|(&start, &pc0)| {
+        let (mut off, mut pc, mut code, mut idle, mut next, mut turn) = (start, pc0, vec![], true, None, 0);
         loop {
             if off != start && leaders.contains_key(&off) { break; }
             let Some(i) = decode(r.prg, off, pc) else { break };
             turn += cycles(i.op);
+            // Waiting on RAM that only an interrupt can change: jump to the next event.
+            let target = i.nx.wrapping_add(i.arg as u8 as i8 as u16);
+            let wait = (idle && mode(i.op) == REL && target == pc0).then(|| turn + 1 + ((target ^ i.nx) & 0xFF00 != 0) as u64);
+            idle &= passive(&i);
+            off += (i.nx - i.pc) as usize;
+            pc = i.nx;
+            next = (!ends(i.op) && mode(i.op) != REL).then_some(pc);
+            let last = ends(i.op) || may_switch(r, &i) || off & 0x1FFF == 0;
+            code.push((i, wait));
+            if last { break; }
+        }
+        (!code.is_empty()).then_some(Piece { start, pc: pc0, code, next })
+    }).collect()
+}
+
+fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)]) -> (String, usize) {
+    let mut s = String::from("// Genere par nes-recomp, ne pas modifier.\nuse nes_recomp::{Entry, Nes as N};\n");
+    let mut table = String::new();
+    let pieces = pieces(r, seeds);
+    for Piece { start, pc, code, next } in &pieces {
+        let mut body = String::new();
+        for (i, wait) in code {
             write!(body, "n.x::<{:#x}>({:#x},{:#x});", i.op, i.nx, i.arg).unwrap();
             // Loops back to the block start stay inside the function.
             if mode(i.op) == REL {
-                // Waiting on RAM that only an interrupt can change: jump to the next event.
-                let target = i.nx.wrapping_add(i.arg as u8 as i8 as u16);
-                let len = turn + 1 + ((target ^ i.nx) & 0xFF00 != 0) as u64;
-                let wait = if idle && target == pc0 { format!("n.idle({len});") } else { String::new() };
-                write!(body, "if n.pc!={:#x}{{{wait}if n.pc=={pc0:#x}&&n.go(){{continue}}return}}", i.nx).unwrap();
+                let wait = wait.map(|len| format!("n.idle({len});")).unwrap_or_default();
+                write!(body, "if n.pc!={:#x}{{{wait}if n.pc=={pc:#x}&&n.go(){{continue}}return}}", i.nx).unwrap();
             }
-            idle &= passive(&i);
-            falls = !ends(i.op) && mode(i.op) != REL;
-            if i.op == 0x4C && i.arg == pc0 { write!(body, "if n.go(){{continue}}").unwrap(); }
-            off += (i.nx - i.pc) as usize;
-            pc = i.nx;
-            if ends(i.op) || may_switch(r, &i) || off & 0x1FFF == 0 { break; }
+            if i.op == 0x4C && i.arg == *pc { write!(body, "if n.go(){{continue}}").unwrap(); }
         }
-        if body.is_empty() { continue; }
-        if falls { write!(body, "n.pc={pc:#x};").unwrap(); }
+        if let Some(next) = next { write!(body, "n.pc={next:#x};").unwrap(); }
         writeln!(s, "fn b{start:x}(n:&mut N){{loop{{{body}return}}}}").unwrap();
-        write!(table, "({start:#x},{pc0:#x},b{start:x}),").unwrap();
-        count += 1;
+        write!(table, "({start:#x},{pc:#x},b{start:x}),").unwrap();
     }
     writeln!(s, "static BLOCKS:&[Entry]=&[{table}];\nfn main(){{nes_recomp::run(include_bytes!(\"../rom.nes\"),BLOCKS,{title:?})}}").unwrap();
-    (s, count)
+    (s, pieces.len())
 }
 
 fn build(out: &Path, path: &Path) -> Result<String, String> {
@@ -199,7 +222,7 @@ mod tests {
         prg[..11].copy_from_slice(&[0xA2, 3, 0xCA, 0xD0, 0xFD, 0x20, 0x10, 0x80, 0x4C, 0x08, 0x80]);
         prg[0x10] = 0x60;
         for v in [0x3FFA, 0x3FFC, 0x3FFE] { prg[v + 1] = 0x80; }
-        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, pal: false };
+        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, pal: false, ram: 0x2000 };
         let got: Vec<_> = discover(&r, &[]).into_iter().collect();
         assert_eq!(got, [(0, 0x8000), (2, 0x8002), (8, 0x8008), (0x10, 0x8010)]);
         let (code, n) = generate(&r, "t", &[]);
@@ -214,7 +237,7 @@ mod tests {
         let mut prg = vec![0u8; 0x4000];
         prg[..5].copy_from_slice(&[0xA5, 0x10, 0xF0, 0xFC, 0x60]); // LDA $10; BEQ $8000; RTS
         for v in [0x3FFA, 0x3FFC, 0x3FFE] { prg[v + 1] = 0x80; }
-        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, pal: false };
+        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, pal: false, ram: 0x2000 };
         assert!(generate(&r, "t", &[]).0.contains("if n.pc!=0x8004{n.idle(6);if n.pc==0x8000"));
     }
 }

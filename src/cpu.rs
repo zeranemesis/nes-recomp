@@ -158,7 +158,7 @@ impl Nes {
     }
 
     #[inline(always)]
-    const fn exec(&mut self, op: u8, nx: u16, arg: u16) {
+    pub const fn exec(&mut self, op: u8, nx: u16, arg: u16) {
         self.cyc += CYC[op as usize] as u64;
         match op {
             0x00 => {

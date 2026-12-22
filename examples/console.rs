@@ -1,0 +1,82 @@
+//! The console as WebAssembly, to try any ROM in a sandbox (see `tests/collection.mjs`).
+//! Two consoles run side by side: the interpreter, and the blocks the recompiler would generate.
+#![allow(dead_code, static_mut_refs)]
+#[path = "../src/main.rs"]
+mod recompiler;
+
+use nes_recomp::{load, mode, parse, Block, Nes, REL};
+use recompiler::{pieces, Piece};
+
+struct Side { n: Box<Nes>, table: Vec<Option<(u16, Block)>>, miss: Vec<u16> }
+static mut ROM: Vec<u8> = Vec::new();
+static mut ERROR: String = String::new();
+static mut SIDES: Vec<Side> = Vec::new();
+static mut CODE: Vec<Option<Piece>> = Vec::new();
+
+/// Same steps as the generated source: see `generate`.
+fn block(n: &mut Nes) {
+    let p = unsafe { CODE[n.code_offset()].as_ref().unwrap() };
+    'turn: loop {
+        for (i, wait) in &p.code {
+            n.exec(i.op, i.nx, i.arg);
+            if mode(i.op) == REL && n.pc != i.nx {
+                if let Some(len) = wait { n.idle(*len); }
+                if n.pc == p.pc && n.go() { continue 'turn; }
+                return;
+            }
+            if i.op == 0x4C && i.arg == p.pc && n.go() { continue 'turn; }
+        }
+        if let Some(next) = p.next { n.pc = next; }
+        return;
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rom(len: usize) -> *mut u8 { unsafe { ROM = vec![0; len]; ROM.as_mut_ptr() } }
+
+/// Number of blocks, or -1 and a message in `error`.
+#[no_mangle]
+pub extern "C" fn start() -> i32 {
+    unsafe {
+        SIDES.clear();
+        // The runtime wants ROMs that live forever; each worker handles a bounded number of them.
+        let rom: &'static [u8] = std::mem::take(&mut ROM).leak();
+        let r = match parse(rom) { Ok(r) => r, Err(e) => { ERROR = e; return -1; } };
+        CODE = (0..r.prg.len()).map(|_| None).collect();
+        let list = pieces(&r, &[]);
+        let count = list.len() as i32;
+        let entries: Vec<_> = list.iter().map(|p| (p.start as u32, p.pc, block as Block)).collect();
+        for p in list { let at = p.start; CODE[at] = Some(p); }
+        for blocks in [&[][..], &entries[..]] {
+            let (n, table) = load(rom, blocks).unwrap();
+            let miss = vec![0; table.len()];
+            SIDES.push(Side { n, table, miss });
+        }
+        count
+    }
+}
+
+/// Runs one picture; 1 = pictures differ, 2 = sounds differ, 3 = both.
+#[no_mangle]
+pub extern "C" fn frame(pad: u8, both: bool) -> i32 {
+    unsafe {
+        for s in SIDES.iter_mut().take(1 + both as usize) { s.n.pad[0] = pad; s.n.run_frame(&s.table, &mut s.miss); }
+        let (a, b) = (&SIDES[0].n, &SIDES[1].n);
+        if !both { return 0; }
+        (a.fb != b.fb) as i32 | ((a.pcm[..a.pcm_len] != b.pcm[..b.pcm_len]) as i32) << 1
+    }
+}
+#[no_mangle]
+pub extern "C" fn fb() -> *const u8 { unsafe { SIDES[0].n.fb.as_ptr() } }
+#[no_mangle]
+pub extern "C" fn pcm() -> *const i16 { unsafe { SIDES[0].n.pcm.as_ptr() } }
+#[no_mangle]
+pub extern "C" fn pcm_len() -> usize { unsafe { SIDES[0].n.pcm_len } }
+#[no_mangle]
+pub extern "C" fn pc() -> u32 { unsafe { SIDES[0].n.pc as u32 } }
+#[no_mangle]
+pub extern "C" fn error() -> *const u8 { unsafe { ERROR.as_ptr() } }
+#[no_mangle]
+pub extern "C" fn error_len() -> usize { unsafe { ERROR.len() } }
+
+fn main() {}

@@ -41,6 +41,8 @@ struct Band {
 const BANDS: usize = 16;
 /// 512 columns by 64 rows of remembered tiles.
 const SEEN: usize = 512 * 64;
+/// Largest cartridge RAM.
+const WRAM: usize = 0x10000;
 
 pub struct Nes {
     pub a: u8, pub x: u8, pub y: u8, pub sp: u8, pub pc: u16,
@@ -49,26 +51,32 @@ pub struct Nes {
     pub cyc: u64, next: u64, limit: u64,
     /// Next PPU event, and next interrupt of a cartridge timer (repeated every `timer_every`, unless 0).
     ev_at: u64, timer_at: u64, timer_every: u64,
-    /// Registers of the less common boards (see `boards`).
-    low: bool, wide_regs: [u16; 8], m5: [u8; 64], m5_line: u8, m5_status: u8, m5_mul: [u8; 2], chr_b: [usize; 8],
+    /// Registers of the less common boards (see `boards`). `low`: writes to $6000-$7FFF reach the board.
+    low: bool, sub: u8, wide_regs: [u16; 8], m5: [u8; 64], m5_line: u8, m5_status: u8, m5_mul: [u8; 2], chr_b: [usize; 8],
+    /// Cartridge down counter: its value at clock `count_from`, the bits that count, and whether it runs.
+    count: u16, count_from: u64, count_mask: u16, counting: bool,
+    /// ROM bank copied into each of the four extra nametable pages.
+    nt_from: [u16; 4], chr_off: bool, ee: boards::Eeprom,
     /// Interrupt lines: 1 = MMC3/MMC5, 2 = APU frame, 4 = DMC, 8 = cartridge timer.
     nmi: bool, irq: u8,
     apu: apu::Apu,
     /// Sound of the last frame.
     pub pcm: [i16; 1024], pub pcm_len: usize,
-    ram: [u8; 0x800], pub wram: [u8; 0x2000],
-    prg: &'static [u8], chr: &'static [u8], chr_ram: [u8; 0x2000],
+    /// `wmap` is the place of $6000 in `wram`, or that of a ROM bank counted from WRAM.
+    ram: [u8; 0x800], pub wram: [u8; WRAM], wmap: usize, pub ram_len: usize,
+    prg: &'static [u8], chr: &'static [u8], chr_ram: [u8; 0x4000],
+    /// Offsets beyond the ROM designate `wram` and `chr_ram`.
     prg_map: [usize; 4], chr_map: [usize; 8], nt: [u8; 4],
     mapper: u8, four: bool, pub battery: bool,
     mr: [u8; 8], msel: u8, mshift: u8, mlast: u64,
     irq_latch: u8, irq_cnt: u8, irq_reload: bool, irq_en: bool, a12: bool,
-    vram: [u8; 0x1000], pal: [u8; 32], oam: [u8; 256],
+    vram: [u8; 0x2000], pal: [u8; 32], oam: [u8; 256],
     ctrl: u8, mask: u8, status: u8, oam_addr: u8, buf: u8,
     /// `line_fx` is the fine scroll in use: it follows `fx` whenever `va` reloads from `ta`.
     va: u16, ta: u16, fx: u8, line_fx: u8, latch: bool,
     ev: u16, frame_start: u64, pub frame: u64,
     /// World column held by each nametable tile: tells real scenery from stale tiles.
-    tags: [i16; 0x1000],
+    tags: [i16; 0x2000],
     /// Camera column and heading of the band that last showed each tile row.
     rows: [(i32, bool); 32],
     /// Bands of the current and previous frames.
@@ -86,18 +94,28 @@ pub struct Nes {
     pub fb: [u8; W * H],
 }
 
-pub struct Rom<'a> { pub prg: &'a [u8], pub chr: &'a [u8], pub mapper: u8, pub flags: u8, pub pal: bool }
+/// `flags`: byte 6 of the header, then the submapper.
+pub struct Rom<'a> { pub prg: &'a [u8], pub chr: &'a [u8], pub mapper: u8, pub flags: u16, pub pal: bool, pub ram: usize }
 
 pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
     if rom.len() < 16 || &rom[..4] != b"NES\x1a" { return Err("pas un fichier iNES".into()); }
-    let mapper = rom[6] >> 4 | rom[7] & 0xF0;
-    if !matches!(mapper, 0..=5 | 7 | 9 | 10 | 11 | 21..=26 | 33 | 34 | 66 | 69 | 70 | 71 | 75 | 79 | 87 | 94 | 113 | 118 | 140 | 152 | 180 | 206) { return Err(format!("mapper {mapper} non gere")); }
+    let nes2 = rom[7] & 0x0C == 8;
+    // Old dumping tools wrote their name over the end of the header.
+    let high = if nes2 || rom[12..16] == [0; 4] { rom[7] & 0xF0 } else { 0 };
+    let mapper = (rom[6] >> 4 | high) as u16 | if nes2 { (rom[8] as u16 & 15) << 8 } else { 0 };
+    if !matches!(mapper, 0..=5 | 7 | 9 | 10 | 11 | 13 | 16 | 18 | 19 | 21..=26 | 32 | 33 | 34 | 37 | 47 | 48 | 64..=73 | 75..=80 | 82 | 85..=89 | 92..=95 | 97
+        | 113 | 118 | 119 | 140 | 148 | 151..=155 | 157 | 159 | 180 | 184 | 185 | 206 | 207 | 210 | 232) || mapper == 74 { return Err(format!("mapper {mapper} non gere")); }
     let p = 16 + if rom[6] & 4 != 0 { 512 } else { 0 };
-    let c = p + rom[4] as usize * 0x4000;
-    let e = c + rom[5] as usize * 0x2000;
+    let more = if nes2 { rom[9] as usize } else { 0 };
+    let c = p + (rom[4] as usize | (more & 15) << 8) * 0x4000;
+    let e = c + (rom[5] as usize | (more >> 4) << 8) * 0x2000;
     if rom[4] == 0 || rom.len() < e { return Err("ROM tronquee".into()); }
-    Ok(Rom { prg: &rom[p..c], chr: &rom[c..e], mapper, flags: rom[6],
-        pal: if rom[7] & 0x0C == 8 { rom[12] & 3 == 1 } else { rom[9] & 1 != 0 } })
+    let size = |n: u8| if n == 0 { 0 } else { 64usize << n };
+    let ram = if nes2 { size(rom[10] & 15) + size(rom[10] >> 4) } else { 0 };
+    // Without a submapper, only Fire Hawk's board is guessed.
+    let sub = if nes2 { rom[8] >> 4 } else { (mapper == 71) as u8 };
+    Ok(Rom { prg: &rom[p..c], chr: &rom[c..e], mapper: mapper as u8, flags: rom[6] as u16 | (sub as u16) << 8,
+        pal: if nes2 { rom[12] & 3 == 1 } else { rom[9] & 1 != 0 }, ram: ram.next_power_of_two().clamp(0x2000, WRAM) })
 }
 
 type Table = Vec<Option<(u16, Block)>>;
@@ -107,6 +125,7 @@ pub fn load(rom: &'static [u8], blocks: &[Entry]) -> Result<(Box<Nes>, Table), S
     let mut table = vec![None; r.prg.len()];
     for &(off, pc, f) in blocks { table[off as usize] = Some((pc, f)); }
     let mut n = Box::new(Nes::new(r.prg, r.chr, r.mapper, r.flags));
+    if n.ram_len == 0x2000 { n.ram_len = r.ram; }
     if r.pal { n.europe(); }
     Ok((n, table))
 }
@@ -133,21 +152,23 @@ pub const COLORS: [u32; 64] = [
 ];
 
 impl Nes {
-    pub const fn new(prg: &'static [u8], chr: &'static [u8], mapper: u8, flags: u8) -> Nes {
+    pub const fn new(prg: &'static [u8], chr: &'static [u8], mapper: u8, flags: u16) -> Nes {
         let mut n = Nes {
             a: 0, x: 0, y: 0, sp: 0xFD, pc: 0, nr: 0, zr: 1, c: 0, v: 0, i: 1, d: 0,
             cyc: 7, next: 0, limit: 0, ev_at: 0, timer_at: u64::MAX, timer_every: 0,
-            low: matches!(mapper, 87 | 140), wide_regs: [0; 8], m5: [0; 64], m5_line: 0, m5_status: 0, m5_mul: [0; 2], chr_b: [0; 8], nmi: false, irq: 0,
+            low: matches!(mapper, 16 | 34 | 37 | 47 | 80 | 82 | 86 | 87 | 140 | 157 | 159 | 184 | 207), sub: (flags >> 8) as u8,
+            count: 0, count_from: 0, count_mask: 0xFFFF, counting: false, nt_from: [u16::MAX; 4], chr_off: false, ee: boards::Eeprom::NEW,
+            wide_regs: [0; 8], m5: [0; 64], m5_line: 0, m5_status: 0, m5_mul: [0; 2], chr_b: [0; 8], nmi: false, irq: 0,
             apu: apu::Apu::new(), pcm: [0; 1024], pcm_len: 0,
-            ram: [0; 0x800], wram: [0; 0x2000], prg, chr, chr_ram: [0; 0x2000],
+            ram: [0; 0x800], wram: [0; WRAM], wmap: 0, ram_len: 0x2000, prg, chr, chr_ram: [0; 0x4000],
             prg_map: [0; 4], chr_map: [0; 8], nt: [0; 4],
             mapper, four: flags & 8 != 0, battery: flags & 2 != 0,
             mr: [0; 8], msel: 0, mshift: 0x10, mlast: 0,
             irq_latch: 0, irq_cnt: 0, irq_reload: false, irq_en: false, a12: false,
-            vram: [0; 0x1000], pal: [0; 32], oam: [0; 256],
+            vram: [0; 0x2000], pal: [0; 32], oam: [0; 256],
             ctrl: 0, mask: 0, status: 0, oam_addr: 0, buf: 0, va: 0, ta: 0, fx: 0, line_fx: 0, latch: false,
             ev: 0, frame_start: 0, frame: 0,
-            tags: [i16::MIN; 0x1000], rows: [(0, false); 32],
+            tags: [i16::MIN; 0x2000], rows: [(0, false); 32],
             cur: [Band { start: 0, sx: 0, sy: 0, wy: 0, world: 0, scrolled: false, left: false }; BANDS], cur_n: 0,
             old: [Band { start: 0, sx: 0, sy: 0, wy: 0, world: 0, scrolled: false, left: false }; BANDS], old_n: 0, epoch: 0,
             hit_x: ppu::NO_HIT,
@@ -167,11 +188,14 @@ impl Nes {
             0 => self.ram[(a & 0x7FF) as usize],
             1 => self.ppu_rd(a & 7),
             2 => self.io_rd(a),
-            3 => self.wram[(a & 0x1FFF) as usize],
+            3 => {
+                let o = self.wmap + (a & 0x1FFF) as usize;
+                if o < WRAM { self.wram[o] } else { self.low_rd(a) }
+            }
             s => {
                 // No panic path here: this is inlined thousands of times.
                 let o = self.prg_map[(s & 3) as usize] + (a & 0x1FFF) as usize;
-                if o < self.prg.len() { self.prg[o] } else { 0 }
+                if o < self.prg.len() { self.prg[o] } else { self.high_rd(o) }
             }
         }
     }
@@ -188,7 +212,10 @@ impl Nes {
             0 => self.ram[(a & 0x7FF) as usize] = v,
             1 => self.ppu_wr(a & 7, v),
             2 => self.io_wr(a, v),
-            3 if !self.low => self.wram[(a & 0x1FFF) as usize] = v,
+            3 if !self.low => {
+                let o = self.wmap + (a & 0x1FFF) as usize;
+                if o < WRAM { self.wram[o] = v; }
+            }
             _ => self.mapper_wr(a, v),
         }
     }
@@ -198,7 +225,7 @@ impl Nes {
     #[inline(never)]
     const fn io_rd(&mut self, a: u16) -> u8 {
         if a == 0x4015 { return self.apu_status(); }
-        if a >= 0x5000 && self.mapper == 5 { return self.mmc5_rd(a); }
+        if a >= 0x4800 && matches!(self.mapper, 5 | 19) { return self.board_rd(a); }
         if a != 0x4016 && a != 0x4017 { return 0; }
         let p = (a & 1) as usize;
         if self.strobe { self.shift[p] = self.pad[p]; }
@@ -221,7 +248,7 @@ impl Nes {
             if self.strobe || v & 1 != 0 { self.shift = self.pad; }
             self.strobe = v & 1 != 0;
         } else if a < 0x4018 { self.apu_wr(a, v); }
-        else if matches!(self.mapper, 5 | 79 | 113) { self.mapper_wr(a, v); }
+        else if matches!(self.mapper, 5 | 19 | 79 | 113) { self.mapper_wr(a, v); }
     }
 
     /// Interrupts must land on the exact instruction: just before one may occur, the interpreter takes over.
@@ -240,6 +267,9 @@ impl Nes {
     /// False when a block must hand control back (PPU event or interrupt due).
     #[inline]
     pub const fn go(&self) -> bool { self.cyc < self.limit && !self.nmi && !(self.irq != 0 && self.i == 0) }
+
+    /// Place in the ROM of the code about to run.
+    pub const fn code_offset(&self) -> usize { self.prg_map[(self.pc >> 13 & 3) as usize] + (self.pc & 0x1FFF) as usize }
 
     /// Skips the whole turns, `len` cycles each, of a loop that only an event can end.
     /// The last turn runs normally: the event may fall in the middle of it.
@@ -266,10 +296,12 @@ impl Nes {
             }
             let pc = self.pc;
             if pc >= 0x8000 {
-                let off = self.prg_map[(pc >> 13 & 3) as usize] + (pc & 0x1FFF) as usize;
-                if let Some((p, b)) = table[off] {
-                    if p == pc && self.cyc < self.limit { b(self); continue; }
-                } else if pc != fallthrough { miss[off] = pc; }
+                let off = self.code_offset();
+                match table.get(off) {
+                    Some(&Some((p, b))) => if p == pc && self.cyc < self.limit { b(self); continue; },
+                    Some(None) => if pc != fallthrough { miss[off] = pc; },
+                    None => {} // code in cartridge RAM
+                }
             }
             fallthrough = self.step();
         }

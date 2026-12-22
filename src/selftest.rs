@@ -81,7 +81,7 @@ const fn frame(n: &mut Nes) {
 }
 
 /// Fills columns 33 and 60 (right margin, stale area) of an otherwise empty two-screen map.
-const fn scene(flags: u8) -> Nes {
+const fn scene(flags: u16) -> Nes {
     static P: [u8; 0x4000] = rom(&[]);
     let mut n = Nes::new(&P, &[], 0, flags);
     let mut i = 0;

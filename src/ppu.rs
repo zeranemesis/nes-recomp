@@ -44,7 +44,7 @@ impl Nes {
         while self.cyc >= self.next {
             if self.apu_irq_at() <= self.cyc { self.apu_run(); }
             if self.timer_at <= self.next {
-                self.irq |= 8;
+                if self.mapper != 64 || self.irq_en { self.irq |= 8; }
                 self.timer_at = if self.timer_every > 0 { self.timer_at + self.timer_every } else { u64::MAX };
                 if self.cyc < self.ev_at || self.ev_at > self.next { self.set_next(); continue; }
             }
@@ -132,15 +132,17 @@ impl Nes {
     pub(crate) const fn chr_rd(&self, a: u16) -> u8 {
         self.chr_at(self.chr_map[(a >> 10 & 7) as usize] + (a & 0x3FF) as usize)
     }
-    const fn chr_at(&self, o: usize) -> u8 { if self.chr.is_empty() { self.chr_ram[o] } else { self.chr[o] } }
-    pub(crate) const fn chr_len(&self) -> usize { if self.chr.is_empty() { 0x2000 } else { self.chr.len() } }
+    const fn chr_at(&self, o: usize) -> u8 { if o < self.chr.len() { self.chr[o] } else { self.chr_ram[(o - self.chr.len()) & 0x3FFF] } }
+    pub(crate) const fn chr_len(&self) -> usize { if !self.chr.is_empty() { self.chr.len() } else if self.mapper == 13 { 0x4000 } else { 0x2000 } }
     pub(crate) const fn nt_index(&self, a: u16) -> usize { self.nt[(a >> 10 & 3) as usize] as usize * 0x400 + (a & 0x3FF) as usize }
 
     const fn mem_wr(&mut self, a: u16, v: u8) {
         if a < 0x2000 {
-            if self.chr.is_empty() { self.chr_ram[self.chr_map[(a >> 10) as usize] + (a & 0x3FF) as usize] = v; }
+            let o = self.chr_map[(a >> 10) as usize] + (a & 0x3FF) as usize;
+            if o >= self.chr.len() { self.chr_ram[(o - self.chr.len()) & 0x3FFF] = v; }
         } else if a < 0x3F00 {
             let i = self.nt_index(a);
+            if i >= 0x1000 { return; } // ROM used as a nametable
             self.vram[i] = v;
             self.cells_stale = true;
             // Off-screen tiles are assumed to be drawn for the side the camera is heading to.
@@ -161,7 +163,7 @@ impl Nes {
             7 => {
                 let a = self.va & 0x3FFF;
                 let old = self.buf;
-                self.buf = if a < 0x2000 { self.chr_rd(a) } else { self.vram[self.nt_index(a)] };
+                self.buf = if a < 0x2000 { if self.chr_off { a as u8 | 1 } else { self.chr_rd(a) } } else { self.vram[self.nt_index(a)] };
                 self.bump();
                 if a >= 0x3F00 { self.pal[Self::pal_index(a)] } else { old }
             }
@@ -303,12 +305,12 @@ impl Nes {
             if x >= x1 { break; }
             let col = (wc & 31) as usize;
             let page = pages[(wc >> 5 & 1) as usize];
-            let ti = (page | ty << 5 | col) & 0xFFF;
+            let ti = (page | ty << 5 | col) & 0x1FFF;
             let visible = x > from && x < 256;
             let slot = (wc & 511) as usize | (place & 63) as usize * 512;
             let here = (wc as u32 & 0xFFFF) << 16 | place as u32 & 0xFFFF;
             self.cells[i] = if visible || self.tags[ti] == wc as i16 && !(hidden && x > -8 && x <= 0) {
-                let at = self.vram[(page | 0x3C0 | ty >> 2 << 3 | col >> 2) & 0xFFF];
+                let at = self.vram[(page | 0x3C0 | ty >> 2 << 3 | col >> 2) & 0x1FFF];
                 let cell = self.vram[ti] as u16 | ((at >> ((ty & 2) << 1 | col & 2) & 3) as u16) << 10;
                 if visible && mark {
                     self.tags[ti] = wc as i16;

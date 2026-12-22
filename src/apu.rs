@@ -2,6 +2,9 @@
 //! Mixing is the linear approximation documented by NESdev.
 use crate::Nes;
 
+/// Loudness of Sunsoft's 16 volume steps, 3 dB apart.
+const STEPS_5B: [i32; 16] = [0, 1, 1, 2, 3, 5, 7, 11, 15, 22, 31, 44, 63, 89, 126, 177];
+
 pub const SAMPLE_RATE: u32 = 48000;
 /// Samples per CPU cycle, 24-bit fixed point: American then European console.
 const STEP: [u64; 2] = [((SAMPLE_RATE as u64) << 24) / 1_789_773, ((SAMPLE_RATE as u64) << 24) / 1_662_607];
@@ -15,7 +18,12 @@ const DMC: [[u16; 16]; 2] = [
 /// Sequencer steps: two quarters, third quarter, last clock of the short and long sequences.
 const SEQ: [[u64; 5]; 2] = [[7457, 14913, 22371, 29829, 37281], [8313, 16627, 24939, 33253, 41565]];
 const DUTY: [u8; 4] = [0x40, 0x60, 0x78, 0x9F];
-const GAIN: [i32; 5] = [195, 195, 221, 128, 87];
+/// Four channels of the console, then up to three more from the cartridge.
+const GAIN: [i32; 7] = [195, 195, 221, 128, 195, 195, 0];
+const DMC_GAIN: i32 = 87;
+const VRC6_GAIN: i32 = 248;
+const SUNSOFT_GAIN: i32 = 50;
+const NAMCO_GAIN: i32 = 66;
 const FRAME_IRQ: u8 = 2;
 const DMC_IRQ: u8 = 4;
 
@@ -30,7 +38,11 @@ struct Chan {
 }
 
 pub(crate) struct Apu {
-    ch: [Chan; 4],
+    ch: [Chan; 7],
+    /// Namco 163: its memory holds the waves and the state of up to eight channels.
+    namco: [u8; 128], pub(crate) namco_at: u8, pub(crate) namco_mute: bool, namco_next: u64, namco_turn: u8, namco_out: [i32; 8], namco_sum: i32,
+    /// Sunsoft 5B registers; the last one is the selected register.
+    ym: [u8; 17],
     /// 1 on European consoles: index of the tables above.
     pal: usize,
     now: u64, seq_base: u64, seq: usize, five: bool, inhibit: bool,
@@ -45,7 +57,7 @@ impl Apu {
     pub const fn new() -> Apu {
         const C: Chan = Chan { at: 0, period: 0, step: 0, len: 0, halt: false, on: false, vol: 0, start: false, div: 0, decay: 0, sweep: 0, sweep_div: 0, sweep_reload: false, out: 0 };
         Apu {
-            ch: [C; 4], pal: 0, now: 0, seq_base: 0, seq: 0, five: false, inhibit: false,
+            ch: [C; 7], namco: [0; 128], namco_at: 0, namco_mute: false, namco_next: 0, namco_turn: 7, namco_out: [0; 8], namco_sum: 0, ym: [0; 17], pal: 0, now: 0, seq_base: 0, seq: 0, five: false, inhibit: false,
             linear: 0, linear_set: 0, linear_reload: false, lfsr: 1, noise_short: false,
             dmc_at: 0, dmc_ctrl: 0, dmc_addr: 0, dmc_len: 0, dmc_ptr: 0xC000, dmc_left: 0,
             dmc_buf: None, dmc_bits: 8, dmc_shift: 0, dmc_quiet: true, dmc_level: 0, dmc_out: 0,
@@ -68,9 +80,10 @@ impl Apu {
             self.delta[i + 1] += change * gain * f;
         }
     }
-    const fn level(&mut self, c: usize, v: i32, t: u64) {
+    const fn level(&mut self, c: usize, v: i32, t: u64) { self.level_gain(c, v, t, GAIN[c]); }
+    const fn level_gain(&mut self, c: usize, v: i32, t: u64, gain: i32) {
         let old = self.ch[c].out;
-        if v != old { self.ch[c].out = v; self.emit(GAIN[c], v - old, t); }
+        if v != old { self.ch[c].out = v; self.emit(gain, v - old, t); }
     }
 
     const fn volume(&self, c: usize) -> i32 {
@@ -86,7 +99,8 @@ impl Apu {
 
     const fn pulse(&mut self, c: usize, end: u64) {
         let h = self.ch[c];
-        if h.len == 0 || h.period < 8 || self.sweep_target(c) > 0x7FF || self.volume(c) == 0 {
+        // The pulses of the MMC5 have no sweep unit to mute them.
+        if h.len == 0 || c < 2 && (h.period < 8 || self.sweep_target(c) > 0x7FF) || self.volume(c) == 0 {
             self.level(c, 0, self.now);
             if h.at < end { self.ch[c].at = end; }
             return;
@@ -132,6 +146,79 @@ impl Apu {
         self.ch[3].at = at;
     }
 
+    /// Konami VRC6: two pulses with 16-step duties, and a sawtooth.
+    const fn vrc6(&mut self, c: usize, end: u64) {
+        let h = self.ch[c];
+        if !h.on || h.halt { if !h.on { self.level_gain(c, 0, self.now, VRC6_GAIN); } if h.at < end { self.ch[c].at = end; } return; }
+        let period = (h.period >> h.sweep) as u64 + 1;
+        let (mut at, mut step, mut acc) = (h.at, h.step, h.decay);
+        while at < end {
+            let v = if c < 6 {
+                step = (step + 1) & 15;
+                if h.vol & 0x80 != 0 || step <= h.vol >> 4 & 7 { h.vol & 15 } else { 0 }
+            } else {
+                step = (step + 1) % 14;
+                if step == 0 { acc = 0; } else if step & 1 == 0 { acc = acc.wrapping_add(h.vol & 0x3F); }
+                acc >> 3
+            };
+            self.level_gain(c, v as i32, at, VRC6_GAIN);
+            at += period;
+        }
+        self.ch[c].at = at;
+        self.ch[c].step = step;
+        self.ch[c].decay = acc;
+    }
+
+    /// Sunsoft 5B square waves.
+    // shortcut: neither noise nor envelopes, which its only game (Gimmick!) does not need.
+    const fn sunsoft(&mut self, i: usize, end: u64) {
+        let c = 4 + i;
+        let h = self.ch[c];
+        let period = self.ym[i * 2] as u64 | (self.ym[i * 2 + 1] as u64 & 15) << 8;
+        let vol = if self.ym[7] >> i & 1 != 0 { 0 } else { STEPS_5B[(self.ym[8 + i] & 15) as usize] };
+        if vol == 0 || period < 2 { self.level_gain(c, 0, self.now, SUNSOFT_GAIN); if h.at < end { self.ch[c].at = end; } return; }
+        let (mut at, mut step) = (h.at, h.step);
+        while at < end {
+            step ^= 1;
+            self.level_gain(c, if step != 0 { vol } else { 0 }, at, SUNSOFT_GAIN);
+            at += period * 16;
+        }
+        self.ch[c].at = at;
+        self.ch[c].step = step;
+    }
+
+    /// Namco 163: one channel advances every 15 cycles, in turn.
+    const fn namco163(&mut self, end: u64) {
+        let extra = (self.namco[0x7F] >> 4 & 7) as i32;
+        if self.namco_mute { if self.namco_next < end { self.namco_next = end; } return; }
+        while self.namco_next < end {
+            let c = self.namco_turn as usize;
+            let r = 0x40 + c * 8;
+            let m = &self.namco;
+            let step = (m[r + 4] as u32 & 3) << 16 | (m[r + 2] as u32) << 8 | m[r] as u32;
+            let length = (256 - (m[r + 4] as u32 & 0xFC)) << 16;
+            let phase = ((m[r + 5] as u32) << 16 | (m[r + 3] as u32) << 8 | m[r + 1] as u32).wrapping_add(step) % length;
+            let at = (phase >> 16) as u8;
+            let at = at.wrapping_add(m[r + 6]);
+            let sample = m[(at >> 1) as usize] >> ((at & 1) * 4) & 15;
+            let out = (sample as i32 - 8) * (m[r + 7] as i32 & 15);
+            self.namco[r + 1] = phase as u8;
+            self.namco[r + 3] = (phase >> 8) as u8;
+            self.namco[r + 5] = (phase >> 16) as u8;
+            if out != self.namco_out[c] {
+                self.namco_out[c] = out;
+                let (mut sum, mut i) = (0, 7);
+                while i >= 7 - extra { sum += self.namco_out[i as usize]; i -= 1; }
+                sum /= extra + 1;
+                let old = self.namco_sum;
+                self.namco_sum = sum;
+                self.emit(NAMCO_GAIN, sum - old, self.namco_next);
+            }
+            self.namco_turn = if c as i32 <= 7 - extra { 7 } else { c as u8 - 1 };
+            self.namco_next += 15;
+        }
+    }
+
     /// The 4-step sequence raises its interrupt on three cycles in a row (steps 3 to 5) and clocks on the middle one.
     const fn clock_sequencer(&mut self) {
         match (self.seq, self.five) {
@@ -147,7 +234,7 @@ impl Apu {
     /// Envelopes and linear counter; with `half`, lengths and sweeps too.
     const fn clock_units(&mut self, half: bool) {
         let mut c = 0;
-        while c < 4 {
+        while c < 6 {
             let target = if c < 2 { self.sweep_target(c) } else { 0 };
             let h = &mut self.ch[c];
             if h.start { h.start = false; h.decay = 15; h.div = h.vol & 15; }
@@ -156,7 +243,8 @@ impl Apu {
                 h.div = h.vol & 15;
                 if h.decay > 0 { h.decay -= 1; } else if h.halt { h.decay = 15; }
             }
-            if half {
+            // The MMC5 clocks its lengths twice as often.
+            if half || c >= 4 {
                 if h.len > 0 && !h.halt { h.len -= 1; }
                 if c < 2 {
                     if h.sweep_div == 0 && h.sweep & 0x80 != 0 && h.sweep & 7 != 0 && h.period >= 8 && target <= 0x7FF && target >= 0 { h.period = target as u16; }
@@ -214,6 +302,13 @@ impl Nes {
             self.apu.pulse(1, end);
             self.apu.triangle(end);
             self.apu.noise(end);
+            match self.mapper {
+                5 => { self.apu.pulse(4, end); self.apu.pulse(5, end); }
+                19 => self.apu.namco163(end),
+                24 | 26 => { self.apu.vrc6(4, end); self.apu.vrc6(5, end); self.apu.vrc6(6, end); }
+                69 => { self.apu.sunsoft(0, end); self.apu.sunsoft(1, end); self.apu.sunsoft(2, end); }
+                _ => {}
+            }
             self.dmc(end);
             self.apu.now = end;
             if end == seq {
@@ -242,7 +337,7 @@ impl Nes {
         self.apu.dmc_level = v;
         let old = self.apu.dmc_out;
         self.apu.dmc_out = v as i32;
-        self.apu.emit(GAIN[4], v as i32 - old, t);
+        self.apu.emit(DMC_GAIN, v as i32 - old, t);
     }
     const fn dmc(&mut self, end: u64) {
         let rate = DMC[self.apu.pal][(self.apu.dmc_ctrl & 15) as usize] as u64;
@@ -269,6 +364,66 @@ impl Nes {
                 }
             }
             self.apu.dmc_at += rate;
+        }
+    }
+
+    pub(crate) const fn vrc6_sound(&mut self, c: usize, r: u8, v: u8) {
+        self.apu_run();
+        if r == 3 {
+            if c == 0 {
+                let shift = if v & 4 != 0 { 8 } else if v & 2 != 0 { 4 } else { 0 };
+                let mut i = 4;
+                while i < 7 { self.apu.ch[i].sweep = shift; self.apu.ch[i].halt = v & 1 != 0; i += 1; }
+            }
+            return;
+        }
+        let h = &mut self.apu.ch[4 + c];
+        match r {
+            0 => h.vol = v,
+            1 => h.period = h.period & 0xF00 | v as u16,
+            _ => {
+                h.period = h.period & 0xFF | (v as u16 & 15) << 8;
+                h.on = v & 0x80 != 0;
+                if !h.on { h.step = 0; h.decay = 0; }
+            }
+        }
+    }
+    pub(crate) const fn sunsoft_sound(&mut self, a: u16, v: u8) {
+        self.apu_run();
+        if a < 0xE000 { self.apu.ym[16] = v; } else if self.apu.ym[16] < 16 { self.apu.ym[self.apu.ym[16] as usize] = v; }
+    }
+    /// Address of the sound memory, moving on by itself if asked to.
+    const fn namco_slot(&mut self) -> usize {
+        let at = self.apu.namco_at;
+        if at & 0x80 != 0 { self.apu.namco_at = at.wrapping_add(1) | 0x80; }
+        (at & 0x7F) as usize
+    }
+    pub(crate) const fn namco_sound_wr(&mut self, v: u8) { self.apu_run(); let i = self.namco_slot(); self.apu.namco[i] = v; }
+    pub(crate) const fn namco_sound_rd(&mut self) -> u8 { self.apu_run(); let i = self.namco_slot(); self.apu.namco[i] }
+    // shortcut: the sample channel of the MMC5 is left out, almost no game uses it.
+    pub(crate) const fn mmc5_sound(&mut self, a: u16, v: u8) {
+        self.apu_run();
+        if a == 0x5015 {
+            let mut c = 4;
+            while c < 6 { self.apu.ch[c].on = v >> (c - 4) & 1 != 0; if !self.apu.ch[c].on { self.apu.ch[c].len = 0; } c += 1; }
+        }
+        if a < 0x5008 && a & 3 != 1 { self.pulse_wr(4 + (a >> 2 & 1) as usize, a & 3, v); }
+    }
+    pub(crate) const fn mmc5_sound_status(&mut self) -> u8 {
+        self.apu_run();
+        (self.apu.ch[4].len > 0) as u8 | ((self.apu.ch[5].len > 0) as u8) << 1
+    }
+    const fn pulse_wr(&mut self, c: usize, r: u16, v: u8) {
+        let h = &mut self.apu.ch[c];
+        match r {
+            0 => { h.vol = v; h.halt = v & 0x20 != 0; }
+            2 => h.period = h.period & 0x700 | v as u16,
+            _ => {
+                h.period = h.period & 0xFF | (v as u16 & 7) << 8;
+                h.step = 0;
+                if h.on { h.len = LEN[(v >> 3) as usize]; }
+                h.start = true;
+            }
         }
     }
 

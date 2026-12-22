@@ -2,35 +2,39 @@ name: test
 on: [push, workflow_dispatch]
 permissions:
   contents: read
+defaults: { run: { shell: bash } }
 jobs:
-  test:
+  console:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add wasm32-unknown-unknown && cargo build --release --target wasm32-unknown-unknown --example console
+      - uses: actions/upload-artifact@v4
+        with: { name: console, path: target/wasm32-unknown-unknown/release/examples/console.wasm }
+  exactitude:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone -q --depth 1 https://github.com/christopherpow/nes-test-roms ../roms
+      - run: cargo check
+      - run: NES_TEST_ROMS="$(cygpath -m "$PWD/../roms")" cargo test --release --no-fail-fast -- --include-ignored --nocapture
+      - name: ROM de test des mappers 5 et 22
+        if: always()
+        run: |
+          mkdir -p ../boards shots && cp ../roms/mmc5test/mmc5test.nes ../boards/mmc5a.nes && cp ../roms/mmc5test_v2/mmc5test.nes ../boards/mmc5b.nes
+          cp ../roms/exram/mmc5exram.nes ../boards/exram.nes && cp ../roms/m22chrbankingtest/0-127.nes ../boards/vrc2.nes
+          cargo run -q --release -- boards ../boards/*.nes && cd boards && cargo build -q --release
+          for g in mmc5a mmc5b exram vrc2; do echo "== $g"; target/release/nes-$g.exe --bench 600 ../shots/carte-$g.bmp; done
+  jeux:
     runs-on: windows-latest
     timeout-minutes: 30
-    defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - name: ROM de test publiques et homebrews libres
-        run: |
-          git clone -q --depth 1 https://github.com/christopherpow/nes-test-roms ../roms
-          mkdir ../homebrew && cp ../roms/other/nestest.nes ../homebrew/
-          get() { curl -fsSL -o "../homebrew/$1.nes" "https://github.com/$2"; }
-          get nova NovaSquirrel/NovaTheSquirrel/releases/download/v1.0.6a/nova.nes
-          get epicki bemxio/epicki-twoj-stary-nes/releases/download/v1.0.0/EpickiTwojStary.nes
-          get flappy filipemd/flappy-nes/releases/download/v0.1.0/flappy.nes
-          get roborun heaven-hm/roborun-nes/releases/download/1.1/RoboRun-NES_1.1.nes
-          printf '\x01' | dd of=../homebrew/roborun.nes bs=1 seek=9 conv=notrunc status=none # European game
-          get tennis mike42/8bit-table-tennis/releases/download/v1.0/table_tennis_v1.0.nes
-          get snake sebastiandine/openNES-Snake/releases/download/v1.0.9/openNES-Snake-1.0.9.nes
-          get mire pinobatch/240p-test-mini/releases/download/v0.23/240pee.nes
-          get fixers wendelscardua/file-fixers/releases/download/0.1.0/file-fixers.nes
-          get stallar wendelscardua/stallar/releases/download/0.1.0/stallar.nes
-      - name: Tests
-        run: |
-          cargo check
-          NES_TEST_ROMS="$(cygpath -m "$PWD/../roms")" cargo test --release --no-fail-fast -- --include-ignored --nocapture
+      - run: .github/homebrew.sh
       - name: Recompilation et vitesse
-        if: always()
         run: |
           mkdir -p shots
           cargo run --release -- games ../homebrew/*.nes
@@ -46,30 +50,11 @@ jobs:
         if: always()
         run: |
           cd games; echo "COEURS $(nproc)"
-          s=$(date +%s%N)
-          printf '%s\n' nova stallar roborun fixers epicki snake tennis flappy | xargs -P 8 -I{} sh -c 'r=$(target/release/nes-{}.exe --bench 18000); e=$?; echo "PARALLELE {}: $(echo "$r" | grep ^recompile | cut -d, -f1), $(echo "$r" | grep ^identiques), code $e"; exit $e'
-          echo "PARALLELE total $(( ($(date +%s%N) - s) / 1000000 )) ms"
+          printf '%s\n' nova stallar roborun fixers epicki snake tennis flappy | xargs -P 8 -I{} sh -c 'r=$(target/release/nes-{}.exe --bench 7200); e=$?; echo "PARALLELE {}: $(echo "$r" | grep ^recompile | cut -d, -f1), $(echo "$r" | grep ^identiques), code $e"; exit $e'
       - name: Huit fenetres en simultane
         if: always()
         shell: powershell
         run: .github/eight.ps1
-      - name: ROM de test des mappers 5 et 22
-        if: always()
-        run: |
-          mkdir -p ../boards && cp ../roms/mmc5test/mmc5test.nes ../boards/mmc5a.nes && cp ../roms/mmc5test_v2/mmc5test.nes ../boards/mmc5b.nes
-          cp ../roms/exram/mmc5exram.nes ../boards/exram.nes && cp ../roms/m22chrbankingtest/0-127.nes ../boards/vrc2.nes
-          cargo run -q --release -- boards ../boards/*.nes && cd boards && cargo build -q --release
-          for g in mmc5a mmc5b exram vrc2; do echo "== $g"; target/release/nes-$g.exe --bench 600 ../shots/carte-$g.bmp; done
-      - name: Ancienne et nouvelle version sur la meme machine
-        if: always()
-        run: |
-          for v in 118538a e9f00be; do
-            git worktree add -q ../v-$v $v
-            (cd ../v-$v && cargo run -q --release -- games ../homebrew/nova.nes ../homebrew/stallar.nes && cd games && cargo build -q --release)
-          done
-          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do for g in nova stallar; do
-            echo "DUEL $g $(for d in ../v-118538a ../v-e9f00be .; do $d/games/target/release/nes-$g.exe --bench 3600 | grep ^recompile | tr -dc '0-9 ,' | cut -d, -f1 | tr '\n' ' '; done)"
-          done; done
       - name: Fenetre
         if: always()
         shell: powershell
@@ -78,6 +63,24 @@ jobs:
         if: always()
         shell: powershell
         run: .github/sheet.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: shots }
+  vitesse:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: .github/homebrew.sh
+      - name: Ancienne et nouvelle version sur la meme machine
+        run: |
+          build() { (cd $1 && cargo run -q --release -- games ../homebrew/nova.nes ../homebrew/stallar.nes && cd games && cargo build -q --release); }
+          git worktree add -q ../avant 1528185
+          mkdir -p ../homebrew && build ../avant && build .
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do for g in nova stallar; do
+            echo "DUEL $g $(for d in ../avant .; do $d/games/target/release/nes-$g.exe --bench 3600 | grep ^recompile | tr -dc '0-9 ,' | cut -d, -f1 | tr '\n' ' '; done)"
+          done; done
       - name: 32 bits
         if: always()
         run: |
@@ -85,9 +88,6 @@ jobs:
           rustup target add i686-pc-windows-msvc
           cargo build -q --release -p nes-nova --target i686-pc-windows-msvc
           target/i686-pc-windows-msvc/release/nes-nova.exe --bench 3600
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: shots, path: shots }
       - name: Comparaison avec TetaNES
         if: github.event_name == 'workflow_dispatch'
         run: |
