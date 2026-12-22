@@ -9,19 +9,21 @@ fn cost(op: u8) -> u64 { cycles(op) + if mode(op) == REL || cycles(op) <= 5 && l
 
 pub struct Ins { pub op: u8, pub pc: u16, pub nx: u16, pub arg: u16 }
 
-fn decode(prg: &[u8], off: usize, pc: u16) -> Option<Ins> {
+/// `odd`: unofficial instructions too, never those that stop the processor.
+fn decode(prg: &[u8], off: usize, pc: u16, odd: bool) -> Option<Ins> {
     let op = prg[off];
     let l = len(op) as usize;
     // An instruction straddling an 8K bank is left to the interpreter.
-    if !official(op) || (off & 0x1FFF) + l > 0x2000 { return None; }
+    if !official(op) && (!odd || matches!(op & 0x9F, 0x02 | 0x12 | 0x92)) || (off & 0x1FFF) + l > 0x2000 { return None; }
     let arg = match l { 1 => 0, 2 => prg[off + 1] as u16, _ => prg[off + 1] as u16 | (prg[off + 2] as u16) << 8 };
     Some(Ins { op, pc, nx: pc.wrapping_add(l as u16), arg })
 }
 
 /// Instructions after which the bank being executed or the pending interrupts may have changed.
 fn may_switch(r: &Rom, i: &Ins) -> bool {
-    let store = matches!(i.op, 0x81 | 0x8C | 0x8D | 0x8E | 0x91 | 0x99 | 0x9D)
-        || i.op & 7 == 6 && i.op & 0xC0 != 0x80 && len(i.op) == 3;
+    let store = matches!(i.op, 0x81 | 0x8C | 0x8D | 0x8E | 0x91 | 0x99 | 0x9D | 0x9C | 0x9E)
+        || i.op & 7 == 6 && i.op & 0xC0 != 0x80 && len(i.op) == 3
+        || i.op & 3 == 3 && i.op & 0xE0 != 0xA0 && (len(i.op) == 3 || i.op & 0xF == 3);
     if matches!(i.op, 0x28 | 0x58) || store && len(i.op) == 3 && matches!(i.arg, 0x2000 | 0x4010 | 0x4014 | 0x4015 | 0x4017) { return true; }
     // Here loads switch too.
     if r.mapper == 234 && len(i.op) == 3 && i.arg >= 0xFE81 { return true; }
@@ -59,7 +61,7 @@ fn passive(i: &Ins) -> bool {
 
 /// The code from here only waits, and goes back to `start`.
 fn waits(prg: &[u8], mut off: usize, mut pc: u16, start: u16) -> bool {
-    while let Some(i) = decode(prg, off, pc) {
+    while let Some(i) = decode(prg, off, pc, false) {
         if mode(i.op) == REL { return i.nx.wrapping_add(i.arg as u8 as i8 as u16) == start; }
         if !passive(&i) { break; }
         off += (i.nx - i.pc) as usize;
@@ -70,7 +72,7 @@ fn waits(prg: &[u8], mut off: usize, mut pc: u16, start: u16) -> bool {
 
 fn plausible(prg: &[u8], mut off: usize) -> bool {
     for _ in 0..MAX_BLOCK {
-        match decode(prg, off, 0) {
+        match decode(prg, off, 0, false) {
             None | Some(Ins { op: 0, .. }) => return false,
             Some(i) if ends(i.op) => return true,
             Some(i) => off += i.nx as usize,
@@ -80,8 +82,12 @@ fn plausible(prg: &[u8], mut off: usize) -> bool {
     true
 }
 
+/// The game was seen running unofficial instructions. Elsewhere they are a sign of data.
+fn odd(r: &Rom, seeds: &[(usize, u16)]) -> bool { seeds.iter().any(|s| r.prg.get(s.0).is_some_and(|&op| !official(op))) }
+
 /// Block starts: PRG offset, CPU address.
 fn discover(r: &Rom, seeds: &[(usize, u16)]) -> BTreeSet<(usize, u16)> {
+    let odd = odd(r, seeds);
     let mut leaders = BTreeSet::new();
     // Guesses wait until everything certain is known, and yield to it.
     let (mut todo, mut guesses) = (seeds.to_vec(), vec![]);
@@ -108,7 +114,7 @@ fn discover(r: &Rom, seeds: &[(usize, u16)]) -> BTreeSet<(usize, u16)> {
         let mut spent = 0;
         loop {
             if off != start && leaders.contains(&(off, pc)) { break; }
-            let Some(i) = decode(r.prg, off, pc) else { break };
+            let Some(i) = decode(r.prg, off, pc, odd) else { break };
             spent += cost(i.op);
             if spent > MAX_CYCLES { if sure { &mut todo } else { &mut guesses }.push((off, pc)); break; }
             let here = Some((off, pc));
@@ -150,11 +156,11 @@ fn overwrites(i: &Ins, moving: bool, pc: u16, fixed: &[u8]) -> bool {
 }
 
 /// One block. `fixed` is empty in ROM; `cut` tells where another one starts, given whether this one only waits so far.
-fn piece(r: &Rom, bytes: &[u8], start: usize, pc0: u16, fixed: &[u8], cut: impl Fn(usize, u16, bool) -> bool) -> Option<Piece> {
+fn piece(r: &Rom, bytes: &[u8], start: usize, pc0: u16, odd: bool, fixed: &[u8], cut: impl Fn(usize, u16, bool) -> bool) -> Option<Piece> {
     let (mut off, mut pc, mut code, mut idle, mut next, mut turn, mut spent) = (start, pc0, vec![], true, None, 0, 0);
     while off < bytes.len() {
         if off != start && cut(off, pc, idle) { break; }
-        let Some(i) = decode(bytes, off, pc) else { break };
+        let Some(i) = decode(bytes, off, pc, odd) else { break };
         // `discover` cuts here too, but may have dropped that place for a surer one.
         if spent + cost(i.op) > MAX_CYCLES { break; }
         spent += cost(i.op);
@@ -176,10 +182,10 @@ fn piece(r: &Rom, bytes: &[u8], start: usize, pc0: u16, fixed: &[u8], cut: impl 
 
 /// Blocks in the order of their places: ROM, then RAM where several may share one.
 pub fn pieces(r: &Rom, seeds: &[(usize, u16)], seen: &Loose) -> Vec<Piece> {
-    let leaders = discover(r, seeds);
+    let (leaders, odd) = (discover(r, seeds), odd(r, seeds));
     // An interrupt may return inside a waiting loop: that must not cut it, or the wait could no longer be skipped.
     let mut out: Vec<_> = leaders.iter().filter_map(|&(start, pc0)|
-        piece(r, r.prg, start, pc0, &[], |off, pc, idle| leaders.contains(&(off, pc)) && !(idle && waits(r.prg, off, pc, pc0)))).collect();
+        piece(r, r.prg, start, pc0, odd, &[], |off, pc, idle| leaders.contains(&(off, pc)) && !(idle && waits(r.prg, off, pc, pc0)))).collect();
     // Same instructions at the same address: the operands that differ are rewritten by the game.
     let mut versions = BTreeMap::<_, Vec<&[u8]>>::new();
     for (pc, code) in seen {
@@ -191,7 +197,7 @@ pub fn pieces(r: &Rom, seeds: &[(usize, u16)], seen: &Loose) -> Vec<Piece> {
     for ((pc0, _), all) in versions {
         let fixed: Vec<u8> = (0..all[0].len()).map(|k| if all.iter().all(|c| c[k] == all[0][k]) { 255 } else { 0 }).collect();
         let mut at = 0;
-        while let Some(mut p) = piece(r, &all[0][at..], 0, pc0 + at as u16, &fixed[at..], |_, _, _| false) {
+        while let Some(mut p) = piece(r, &all[0][at..], 0, pc0 + at as u16, false, &fixed[at..], |_, _, _| false) {
             let end = at + p.code.iter().map(|(i, _)| len(i.op) as usize).sum::<usize>();
             (p.start, p.bytes, p.fixed) = (r.prg.len() + place(p.pc), all[0][at..end].to_vec(), fixed[at..end].to_vec());
             at = end;
@@ -360,6 +366,12 @@ mod tests {
         let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, region: 0, ram: 0x2000, device: 1 };
         let got: Vec<_> = discover(&r, &[]).into_iter().collect();
         assert_eq!(got, [(0, 0x8000), (2, 0x8002), (8, 0x8008), (0x10, 0x8010)]);
+        // LAX $45; SAX $46; RTS: code only once seen running.
+        prg[0x20..0x25].copy_from_slice(&[0xA7, 0x45, 0x87, 0x46, 0x60]);
+        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, region: 0, ram: 0x2000, device: 1 };
+        let all = pieces(&r, &[(0x20, 0x8020)], &Loose::new());
+        assert_eq!(all.iter().find(|p| p.pc == 0x8020).unwrap().code.len(), 3);
+        assert!(decode(&[0x12], 0, 0, true).is_none());
         let (code, n) = generate(&r, "t", &[], &Loose::new());
         assert_eq!(n, 4);
         assert!(!code.contains("idle"));
