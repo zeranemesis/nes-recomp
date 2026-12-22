@@ -150,7 +150,7 @@ struct Settings { page: Page, at: usize, waiting: bool }
 const SETTINGS: usize = 9;
 /// The other keys, on the keyboard and on the pad.
 const HELP: [(&str, &str); 9] = [("MENU", "ECHAP"), ("PLEIN ECRAN", "F11"), ("SAUVER L'ETAT", "F5"), ("CHARGER L'ETAT", "F7"), ("AVANCE RAPIDE", "TENIR TAB"),
-    ("REVENIR", "TENIR RETOUR ARR."), ("MANETTE: MENU", "SELECT+START"), ("MANETTE: RAPIDE", "GACHETTE D."), ("MANETTE: REVENIR", "GACHETTE G.")];
+    ("REVENIR", "TENIR RETOUR ARR."), ("MANETTE: MENU", "SEL.+START"), ("  RAPIDE", "GACHETTE DROITE"), ("  REVENIR", "GACHETTE GAUCHE")];
 /// Slowdowns, and the empty lines added to each picture against them (262 = twice the time).
 pub const SPEEDS: [(&str, u64); 3] = [("D'ORIGINE", 0), ("REDUITS", 131), ("SUPPRIMES", 262)];
 /// `at`, one step further or back among `n`.
