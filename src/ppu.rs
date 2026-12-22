@@ -15,6 +15,8 @@ static SPREAD: [u64; 256] = {
     t
 };
 #[inline(always)]
+const fn get(row: &Row, i: usize) -> u64 { match row.split_at(i).1.first_chunk::<8>() { Some(p) => u64::from_le_bytes(*p), None => 0 } }
+#[inline(always)]
 const fn put(row: &mut Row, i: usize, v: u64) {
     if let Some(p) = row.split_at_mut(i).1.first_chunk_mut::<8>() { *p = v.to_le_bytes(); }
 }
@@ -512,7 +514,7 @@ impl Nes {
         if self.oam_new || self.tall != tall { self.sort_sprites(tall, h as usize); }
         let mut left = self.on_line[y as usize];
         if left == 0 { return; }
-        let mut taken = [false; W + 2 * PAD];
+        let mut taken = [0; W + 2 * PAD];
         let (mut count, mut first, mut same) = (0, 0, true);
         while left != 0 {
             let i = left.trailing_zeros() as usize;
@@ -532,22 +534,27 @@ impl Nes {
                 let (lo, hi) = (self.chr_rd(t), self.chr_rd(t + 8));
                 if matches!(self.mapper, 9 | 10) { self.mmc2_latch(t); }
                 if !self.lines.is_null() { self.note_sprite(y as usize, t, x, at); }
-                let mut b = 0;
-                while b < 8 && lo | hi != 0 {
-                    let s = if at & 0x40 != 0 { b } else { 7 - b };
-                    let c = lo >> s & 1 | (hi >> s & 1) << 1;
-                    let px = x + b;
-                    if c != 0 && (px < 256 || wide) && (px >= 8 || self.mask & 4 != 0 || wide) {
-                        let k = px + M + PAD;
-                        if i == 0 && opaque[k] != 0 && px < 255 && (px as u64) < self.hit_x { self.hit_x = px as u64; }
-                        // Opaque pixels of the lowest OAM entry win, even behind the background.
-                        if !taken[k] {
-                            taken[k] = true;
-                            if opaque[k] == 0 || at & 0x20 == 0 { row[k] = self.pal[(0x10 | (at & 3) << 2 | c) as usize]; }
-                        }
-                    }
-                    b += 1;
+                if lo | hi == 0 { continue; }
+                // Eight pixels at a time, like the background: one mask for each colour bit.
+                let (lo, hi) = if at & 0x40 != 0 { (lo.reverse_bits(), hi.reverse_bits()) } else { (lo, hi) };
+                let (lo, hi, k) = (SPREAD[lo as usize], SPREAD[hi as usize], x + M + PAD);
+                let mut dots = lo | hi;
+                if !wide {
+                    if x > 248 { dots &= u64::MAX >> ((x - 248) * 8); }
+                    if x < 8 && self.mask & 4 == 0 { dots &= if x == 0 { 0 } else { u64::MAX << ((8 - x) * 8) }; }
                 }
+                let back = get(opaque, k);
+                if i == 0 && dots & back != 0 {
+                    let px = x as u64 + (dots & back).trailing_zeros() as u64 / 8;
+                    if px < 255 && px < self.hit_x { self.hit_x = px; }
+                }
+                // Opaque pixels of the lowest OAM entry win, even behind the background.
+                let over = get(&taken, k);
+                put(&mut taken, k, over | dots);
+                let new = dots & !over & if at & 0x20 != 0 { !back } else { u64::MAX };
+                let p = 0x10 | (at as usize & 3) << 2;
+                let c = [self.pal[p + 1] as u64 * ONES, self.pal[p + 2] as u64 * ONES, self.pal[p + 3] as u64 * ONES];
+                put(row, k, get(row, k) & !new | new & (c[0] & lo & !hi | c[1] & hi & !lo | c[2] & lo & hi));
             }
         }
     }
