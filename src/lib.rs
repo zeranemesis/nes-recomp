@@ -4,6 +4,7 @@ mod apu;
 mod bench;
 mod cpu;
 mod boards;
+pub mod devices;
 mod mapper;
 mod ppu;
 mod rare;
@@ -97,9 +98,10 @@ pub struct Nes {
     cur: [Band; BANDS], cur_n: usize, old: [Band; BANDS], old_n: usize, epoch: i32,
     /// First sprite-0 collision on the line being drawn (`NO_HIT` if none).
     hit_x: u64,
-    pub pad: [u8; 2], shift: [u8; 2], strobe: bool,
-    /// Light gun in the second port: the game expects one, where it points in `fb`, its trigger.
-    pub gun: bool, pub aim: (i32, i32), pub trigger: bool,
+    pub pad: [u8; 4], shift: [u8; 2], strobe: bool,
+    /// Device of the game (see `devices`), where the mouse points in `fb`, its button, and the other contacts pressed.
+    pub device: u8, pub aim: (i32, i32), pub trigger: bool, pub keys: u128,
+    serial: [u32; 2], device_row: u8, device_half: u8, device_out: u8,
     /// European console: slower CPU, 50 pictures per second.
     pub pal50: bool,
     /// Scenery already shown, by world position: `seen_at` tells which place a slot holds.
@@ -117,7 +119,7 @@ pub struct Nes {
 }
 
 /// `flags`: byte 6 of the header, then the submapper.
-pub struct Rom<'a> { pub prg: &'a [u8], pub chr: &'a [u8], pub mapper: u16, pub flags: u16, pub pal: bool, pub ram: usize, pub gun: bool }
+pub struct Rom<'a> { pub prg: &'a [u8], pub chr: &'a [u8], pub mapper: u16, pub flags: u16, pub pal: bool, pub ram: usize, pub device: u8 }
 
 pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
     if rom.len() < 16 || &rom[..4] != b"NES\x1a" { return Err("pas un fichier iNES".into()); }
@@ -140,7 +142,7 @@ pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
     // Without a submapper, only Fire Hawk's board is guessed.
     let sub = if nes2 { rom[8] >> 4 } else { (mapper == 71) as u8 };
     Ok(Rom { prg: &rom[p..c], chr: &rom[c..e], mapper, flags: rom[6] as u16 | (sub as u16) << 8,
-        pal: if nes2 { rom[12] & 3 == 1 } else { rom[9] & 1 != 0 }, gun: nes2 && matches!(rom[15] & 0x3F, 8..=10), ram: ram.next_power_of_two().clamp(0x2000, WRAM) })
+        pal: if nes2 { rom[12] & 3 == 1 } else { rom[9] & 1 != 0 }, device: if nes2 { rom[15] & 0x3F } else { devices::PADS }, ram: ram.next_power_of_two().clamp(0x2000, WRAM) })
 }
 
 /// Blocks by PRG offset. A bank may run at several addresses: the block's number in `others`, plus one, leads to the next.
@@ -169,7 +171,7 @@ pub fn load(rom: &'static [u8], blocks: &[Entry]) -> Result<(Box<Nes>, Table), S
     let table = Table::new(r.prg.len(), blocks);
     let mut n = Box::new(Nes::new(r.prg, r.chr, r.mapper, r.flags));
     if n.ram_len == 0x2000 { n.ram_len = r.ram; }
-    n.gun = r.gun;
+    n.device = r.device;
     if r.pal { n.europe(); }
     Ok((n, table))
 }
@@ -223,7 +225,8 @@ impl Nes {
             cur: [Band { start: 0, sx: 0, sy: 0, wy: 0, world: 0, scrolled: false, left: false }; BANDS], cur_n: 0,
             old: [Band { start: 0, sx: 0, sy: 0, wy: 0, world: 0, scrolled: false, left: false }; BANDS], old_n: 0, epoch: 0,
             hit_x: ppu::NO_HIT,
-            pad: [0; 2], shift: [0; 2], strobe: false, gun: false, aim: (-99, -99), trigger: false,
+            pad: [0; 4], shift: [0; 2], strobe: false, device: devices::PADS, aim: (-99, -99), trigger: false, keys: 0,
+            serial: [0; 2], device_row: 0, device_half: 0, device_out: 0,
             pal50: false, seen_at: [u32::MAX; SEEN], seen: [0; SEEN],
             open: [false; 2], uneven: [0; 2], on_line: [0; 240], oam_new: true, tall: false, tiles: [0; 56],
             cells: [0; 56], cells_for: [0; 3], cells_stale: true, fb: [0x0F; W * H],
@@ -279,12 +282,7 @@ impl Nes {
         if a == 0x4015 { return self.apu_status(); }
         if a >= 0x4020 && self.expansion() { return self.board_rd(a); }
         if a != 0x4016 && a != 0x4017 { return 0; }
-        if self.gun && a == 0x4017 { return 0x40 | (self.trigger as u8) << 4 | (!self.sees_light() as u8) << 3; }
-        let p = (a & 1) as usize;
-        if self.strobe { self.shift[p] = self.pad[p]; }
-        let b = self.shift[p] & 1;
-        self.shift[p] = self.shift[p] >> 1 | 0x80;
-        b | 0x40
+        self.pads_rd((a & 1) as usize)
     }
 
     #[inline(never)]
@@ -299,8 +297,7 @@ impl Nes {
             }
             self.cyc += 513;
         } else if a == 0x4016 {
-            if self.strobe || v & 1 != 0 { self.shift = self.pad; }
-            self.strobe = v & 1 != 0;
+            self.pads_wr(v);
         } else if a < 0x4018 { self.apu_wr(a, v); }
         else if self.expansion() { self.mapper_wr(a, v); }
     }

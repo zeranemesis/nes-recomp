@@ -61,6 +61,11 @@ pub extern "C" fn start(pictures: u32) -> i32 {
     }
 }
 
+/// Device of the game, and what is done with it.
+#[no_mangle]
+pub extern "C" fn touch(key: u32, x: i32, y: i32, press: bool) -> u32 {
+    unsafe { for s in SIDES.iter_mut() { (s.n.keys, s.n.aim, s.n.trigger) = (if key < 128 { 1 << key } else { 0 }, (x, y), press); } SIDES[0].n.device as u32 }
+}
 /// Runs one picture; 1 = pictures differ, 2 = sounds differ, 3 = both.
 #[no_mangle]
 pub extern "C" fn frame(pad: u8, both: bool) -> i32 {

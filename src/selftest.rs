@@ -377,3 +377,37 @@ const _: () = {
     ppu(&mut n, 0x2000, 9);
     assert!(n.cells_stale);
 };
+
+// Pads and other devices, read the way games do.
+const _: () = {
+    const P: [u8; 0x4000] = [0; 0x4000];
+    const fn read(n: &mut Nes, port: u16, times: u32) -> u32 {
+        let (mut v, mut i) = (0, 0);
+        n.wr(0x4016, 1);
+        n.wr(0x4016, 0);
+        while i < times { v |= (n.rd(port) as u32 & 1) << i; i += 1; }
+        v
+    }
+    let mut n = Nes::new(&P, &[], 0, 0);
+    n.pad = [0x81, 0x42, 0x24, 0x18];
+    assert!(read(&mut n, 0x4016, 10) == 0x381); // two plain pads: ones afterwards
+    n.device = 2;
+    assert!(read(&mut n, 0x4016, 24) == 0x08_24_81);
+    assert!(read(&mut n, 0x4017, 24) == 0x04_18_42);
+    // Family BASIC: the second key of the first row, RETURN, then nothing on the second row.
+    n.device = 0x23;
+    n.keys = 2;
+    n.wr(0x4016, 5);
+    n.wr(0x4016, 4);
+    assert!(n.rd(0x4017) & 0x1E == 0x1A);
+    n.wr(0x4016, 6);
+    n.wr(0x4016, 4);
+    assert!(n.rd(0x4017) & 0x1E == 0x1E);
+    // Mat: third contact of the first row, on its front then on its back.
+    n.device = 0x0D;
+    n.keys = 4;
+    n.wr(0x4016, 3);
+    assert!(n.rd(0x4017) & 0x1E == 0x1A);
+    n.device = 0x0E;
+    assert!(n.rd(0x4017) & 0x1E == 0x16);
+};

@@ -1,6 +1,6 @@
 //! Minimal Win32 front end: no dependency, and GDI does the scaling.
 use crate::ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen, DEFAULT_KEYS};
-use crate::{load, missed, Entry, Nes, Table, COLORS, H, SAMPLE_RATE, W};
+use crate::{devices, load, missed, Entry, Nes, Table, COLORS, H, SAMPLE_RATE, W};
 use std::{ffi::c_void, mem::size_of, path::{Path, PathBuf}, ptr::null, sync::mpsc, time::{Duration, Instant}};
 
 type Ptr = *const c_void;
@@ -101,13 +101,13 @@ impl Sound {
 struct PadState { packet: u32, buttons: u16, triggers: [u8; 2], lx: i16, ly: i16, rx: i16, ry: i16 }
 type ReadPad = unsafe extern "system" fn(u32, *mut PadState) -> u32;
 /// Xbox-compatible pad, looked up at run time so that the game starts without the DLL.
-struct Pad { read: Option<ReadPad>, wait: [u32; 2] }
+struct Pad { read: Option<ReadPad>, wait: [u32; 4] }
 
 impl Pad {
     unsafe fn open() -> Pad {
         let m = LoadLibraryA(b"xinput9_1_0.dll\0".as_ptr());
         let f = if m.is_null() { null() } else { GetProcAddress(m, b"XInputGetState\0".as_ptr()) };
-        Pad { read: if f.is_null() { None } else { Some(std::mem::transmute::<Ptr, ReadPad>(f)) }, wait: [0; 2] }
+        Pad { read: if f.is_null() { None } else { Some(std::mem::transmute::<Ptr, ReadPad>(f)) }, wait: [0; 4] }
     }
     unsafe fn buttons(&mut self, player: usize) -> u8 {
         let Some(read) = self.read else { return 0 };
@@ -265,7 +265,7 @@ impl Window {
         ReleaseDC(self.hwnd, dc);
     }
 
-    /// Where the mouse points in the picture, and its button: the light gun.
+    /// Where the mouse points in the picture, and its button: the light gun, the paddle, the pen.
     unsafe fn mouse(&self, shape: Shape) -> ((i32, i32), bool) {
         let (mut p, mut rc) = ([0; 2], [0; 4]);
         GetCursorPos(&mut p);
@@ -360,8 +360,13 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         w.held = w.pad.buttons(0);
         if w.input.back || w.held & 12 == 12 && !both && !combo { pause = Some(Pause::new(from_launcher)); }
         combo = both;
-        g.n().pad = [b, w.pad.buttons(1)];
-        if g.n().gun { let (aim, trigger) = w.mouse(shape); g.n().aim = aim; g.n().trigger = trigger; }
+        let four = matches!(g.n().device, 2 | 3);
+        g.n().pad = [b, w.pad.buttons(1), if four { w.pad.buttons(2) } else { 0 }, if four { w.pad.buttons(3) } else { 0 }];
+        if g.n().device > devices::PADS {
+            (g.n().aim, g.n().trigger) = w.mouse(shape);
+            let here = GetForegroundWindow() == w.hwnd;
+            g.n().keys = devices::keys(g.n().device).iter().enumerate().filter(|k| here && *k.1 != 0 && GetAsyncKeyState(*k.1 as i32) < 0).fold(0, |s, k| s | 1 << k.0);
+        }
         g.frame();
         let n = g.n();
         w.sound.play(&n.pcm[..n.pcm_len], cfg.volume);

@@ -186,7 +186,9 @@ pub fn explore(rom: &'static [u8], way: u32, pictures: u32) -> Vec<(usize, u16)>
                 _ => (1 << (4 + (dice >> 8) % 4)) | (dice >> 16) as u8 & 3,
             };
         }
-        n.pad = [held, held];
+        n.pad = [held; 4];
+        // Other devices: a key at a time, the mouse anywhere.
+        (n.keys, n.trigger, n.aim) = (1 << (dice >> 9) % 104, held & 1 != 0, ((dice >> 3) as i32 % 428, (dice >> 12) as i32 % 240));
         n.run_frame(&table, &mut seen);
     }
     missed(&seen).collect()
@@ -278,7 +280,7 @@ mod tests {
         prg[..11].copy_from_slice(&[0xA2, 3, 0xCA, 0xD0, 0xFD, 0x20, 0x10, 0x80, 0x4C, 0x08, 0x80]);
         prg[0x10] = 0x60;
         for v in [0x3FFA, 0x3FFC, 0x3FFE] { prg[v + 1] = 0x80; }
-        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, pal: false, ram: 0x2000, gun: false };
+        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, pal: false, ram: 0x2000, device: 1 };
         let got: Vec<_> = discover(&r, &[]).into_iter().collect();
         assert_eq!(got, [(0, 0x8000), (2, 0x8002), (8, 0x8008), (0x10, 0x8010)]);
         let (code, n) = generate(&r, "t", &[]);
@@ -293,7 +295,7 @@ mod tests {
         let mut prg = vec![0u8; 0x4000];
         prg[..5].copy_from_slice(&[0xA5, 0x10, 0xF0, 0xFC, 0x60]); // LDA $10; BEQ $8000; RTS
         for v in [0x3FFA, 0x3FFC, 0x3FFE] { prg[v + 1] = 0x80; }
-        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, pal: false, ram: 0x2000, gun: false };
+        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, pal: false, ram: 0x2000, device: 1 };
         assert!(generate(&r, "t", &[]).0.contains("if n.pc!=0x8004{n.idle(6);if n.pc==0x8000"));
     }
 }

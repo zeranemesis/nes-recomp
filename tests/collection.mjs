@@ -55,6 +55,9 @@ if (isMainThread) {
       let most = 0, loud = 0
       const seen = new Set()
       for (; f < pictures; f++) {
+        // Mats, keyboards, guns: a key or a place every third of a second.
+        const k = Math.floor(f / 20)
+        r.device = x.touch(press !== pad || f % 20 > 11 ? 255 : k * 7 % 104, k * 53 % 428, k * 31 % 240, f % 20 < 6)
         const d = x.frame(press(f, pictures), true)
         if (d && r.differs === undefined) { r.differs = f; r.what = d }
         if (f % 30 === 29) {
