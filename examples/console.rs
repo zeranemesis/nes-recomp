@@ -67,7 +67,7 @@ pub extern "C" fn start(pictures: u32) -> i32 {
         SOURCE = generate(&r, "jeu", &seeds, &seen).0;
         let list = pieces(&r, &seeds, &seen);
         let count = list.len() as i32;
-        let entries: Vec<_> = list.iter().map(|p| (p.start as u32, p.pc, block as Block)).collect();
+        let entries: Vec<_> = list.iter().map(|p| (p.start as u32, p.pc, list.iter().filter(|q| q.pc < 0x8000 && q.pc == p.pc).map(|q| q.time).fold(p.time, u8::max), block as Block)).collect();
         for p in list {
             if p.pc < 0x8000 { LOOSE[place(p.pc)].push(p); continue; }
             let at = p.start; let w = (p.pc >> 13 & 3) as usize; CODE[at][w] = Some(p);

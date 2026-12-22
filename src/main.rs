@@ -129,6 +129,8 @@ pub struct Piece {
     pub code: Vec<(Ins, Option<u64>)>,
     /// Address to leave in `pc` when the last instruction does not set it.
     pub next: Option<u16>,
+    /// Longest time of one turn, in cycles.
+    pub time: u8,
     /// In RAM only: the bytes, and 0 for those the game rewrites, 255 for the others.
     pub bytes: Vec<u8>, pub fixed: Vec<u8>,
 }
@@ -154,8 +156,8 @@ fn piece(r: &Rom, bytes: &[u8], start: usize, pc0: u16, fixed: &[u8], cut: impl 
         if off != start && cut(off, pc, idle) { break; }
         let Some(i) = decode(bytes, off, pc) else { break };
         // `discover` cuts here too, but may have dropped that place for a surer one.
+        if spent + cost(i.op) > MAX_CYCLES { break; }
         spent += cost(i.op);
-        if spent > MAX_CYCLES { break; }
         turn += cycles(i.op);
         let moving = moving(fixed, off - start, &i);
         // Waiting on RAM that only an interrupt can change: jump to the next event.
@@ -169,7 +171,7 @@ fn piece(r: &Rom, bytes: &[u8], start: usize, pc0: u16, fixed: &[u8], cut: impl 
         code.push((i, wait));
         if last { break; }
     }
-    (!code.is_empty()).then_some(Piece { start, pc: pc0, code, next, bytes: vec![], fixed: vec![] })
+    (!code.is_empty()).then_some(Piece { start, pc: pc0, code, next, time: spent as u8, bytes: vec![], fixed: vec![] })
 }
 
 /// Blocks in the order of their places: ROM, then RAM where several may share one.
@@ -205,7 +207,7 @@ pub fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)], seen: &Loose) -> (
     let mut table = String::new();
     let pieces = pieces(r, seeds, seen);
     for (k, p) in pieces.iter().enumerate() {
-        let Piece { start, pc, code, next, bytes, fixed } = p;
+        let Piece { start, pc, code, next, bytes, fixed, .. } = p;
         let mut body = String::new();
         for (i, wait) in code {
             let moving = p.moving(i);
@@ -222,7 +224,9 @@ pub fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)], seen: &Loose) -> (
         let same = |q: Option<&Piece>| q.is_some_and(|q| q.start == *start && q.pc == *pc);
         if k == 0 || !same(pieces.get(k - 1)) {
             write!(s, "fn b{start:x}_{pc:x}(n:&mut N){{").unwrap();
-            write!(table, "({start:#x},{pc:#x},b{start:x}_{pc:x}),").unwrap();
+            // Several versions in RAM: the time of the longest.
+            let time = pieces[k..].iter().take_while(|q| same(Some(q))).map(|q| q.time).max().unwrap();
+            write!(table, "({start:#x},{pc:#x},{time},b{start:x}_{pc:x}),").unwrap();
         }
         // In RAM, a function that finds none of its versions does nothing.
         if !bytes.is_empty() { write!(s, "if n.same({pc:#x},&{bytes:?},&{fixed:?})").unwrap(); }

@@ -36,8 +36,8 @@ pub const COPIER: u16 = 0xFFFF;
 pub const MAX_CYCLES: u64 = 100;
 
 pub type Block = fn(&mut Nes);
-/// (PRG offset, CPU address, code)
-pub type Entry = (u32, u16, Block);
+/// (PRG offset, CPU address, longest time in cycles, code)
+pub type Entry = (u32, u16, u8, Block);
 
 /// Consecutive lines sharing one horizontal scroll: playfield, status bar, parallax layer...
 #[derive(Clone, Copy)]
@@ -177,13 +177,13 @@ pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
 /// Blocks by PRG offset. A bank may run at several addresses: the block's number in `others`, plus one, leads to the next.
 /// The code in RAM comes after the ROM: see `place`.
 #[derive(Default)]
-pub struct Table { first: Vec<Option<(u16, u32, Block)>>, others: Vec<(u16, u32, Block)> }
+pub struct Table { first: Vec<Option<(u16, u8, u32, Block)>>, others: Vec<(u16, u8, u32, Block)> }
 impl Table {
     pub fn new(size: usize, blocks: &[Entry]) -> Table {
         let mut t = Table { first: vec![None; size + 0x2800], others: vec![] };
-        for &(off, pc, f) in blocks {
+        for &(off, pc, time, f) in blocks {
             let next = t.first[off as usize].map_or(0, |b| { t.others.push(b); t.others.len() as u32 });
-            t.first[off as usize] = Some((pc, next, f));
+            t.first[off as usize] = Some((pc, time, next, f));
         }
         t
     }
@@ -445,12 +445,13 @@ impl Nes {
             if ram || off < self.prg.len() {
                 if let Some(first) = table.first.get(off) {
                     let mut block = *first;
-                    while let Some((p, next, _)) = block {
+                    while let Some((p, _, next, _)) = block {
                         if p == pc { break; }
                         block = table.others.get((next as usize).wrapping_sub(1)).copied();
                     }
-                    if self.cyc < self.limit {
-                        if let Some((_, _, b)) = block {
+                    // `limit` keeps room for the longest block: this one may be short enough. None at all if it is 0.
+                    if self.cyc < self.limit || self.limit != 0 && block.is_some_and(|b| self.cyc + b.1 as u64 <= self.next) {
+                        if let Some((.., b)) = block {
                             let before = self.cyc;
                             b(self);
                             if self.cyc != before { continue; }
