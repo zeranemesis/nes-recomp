@@ -64,7 +64,8 @@ impl Nes {
         let nx = pc.wrapping_add(len(op));
         self.pc = nx;
         self.exec(op, nx, arg);
-        nx
+        // An interrupt gives back control anywhere: that place is no block start.
+        if op == 0x40 { self.pc } else { nx }
     }
 
     const fn nz(&mut self, v: u8) { self.nr = v; self.zr = v; }

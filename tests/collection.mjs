@@ -1,4 +1,4 @@
-// node tests/collection.mjs <console.wasm> <folder of ROMs> <pictures> <report folder> [regular expression]
+// node tests/collection.mjs <console.wasm> <folder of ROMs> <pictures> <report folder> [regular expression] [pictures explored first]
 // Plays every ROM in a WebAssembly sandbox: crashes, blank screens, and any difference with the recompiled blocks.
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -10,7 +10,7 @@ const START = 8, A = 1, RIGHT = 128
 const pad = (f, n) => f < n * 0.6 ? (f % 64 < 10 ? START : f % 64 > 31 && f % 64 < 36 ? A : 0) : RIGHT | (f % 50 < 20 ? A : 0) | (f % 300 < 10 ? START : 0)
 
 if (isMainThread) {
-  const [wasm, dir, pictures, out, filter = ''] = process.argv.slice(2)
+  const [wasm, dir, pictures, out, filter = '', explore = 0] = process.argv.slice(2)
   mkdirSync(out, { recursive: true })
   const module = new WebAssembly.Module(readFileSync(wasm))
   const roms = readdirSync(dir).filter(f => /\.nes$/i.test(f) && new RegExp(filter, 'i').test(f))
@@ -19,7 +19,7 @@ if (isMainThread) {
   const began = Date.now()
   // Two cores are left to the user.
   await Promise.all(Array.from({ length: Math.max(1, availableParallelism() - 2) }, () => new Promise(done => {
-    const w = new Worker(new URL(import.meta.url), { workerData: { module, dir, pictures: +pictures } })
+    const w = new Worker(new URL(import.meta.url), { workerData: { module, dir, pictures: +pictures, explore: +explore } })
     const feed = () => next < roms.length ? w.postMessage(roms[next++]) : (w.terminate(), done())
     w.on('message', r => {
       if (r.fb) writeFileSync(join(out, r.rom.replace(/\.nes$/i, '.raw')), r.fb)
@@ -34,9 +34,11 @@ if (isMainThread) {
   const tally = {}
   for (const r of results) (tally[r.state] ??= []).push(r)
   for (const [k, v] of Object.entries(tally)) console.log(`${k}: ${v.length}`)
+  const total = [0, 1, 2, 3].map(k => results.reduce((s, r) => s + (r.share?.[k] ?? 0), 0)), all = total.reduce((a, b) => a + b, 0)
+  console.log(`natif ${(total[0] / all * 100).toFixed(2)} %, interprete: pres d'un evenement ${(total[1] / all * 100).toFixed(2)} %, sans bloc ${(total[2] / all * 100).toFixed(2)} %, en RAM ${(total[3] / all * 100).toFixed(2)} %`)
   console.log(`${results.length} jeux en ${((Date.now() - began) / 1000).toFixed(0)} s`)
 } else {
-  const { module, dir, pictures } = workerData
+  const { module, dir, pictures, explore } = workerData
   parentPort.on('message', rom => {
     const data = readFileSync(join(dir, rom))
     const r = { rom, mapper: data[6] >> 4 | data[7] & 0xF0 }
@@ -48,7 +50,7 @@ if (isMainThread) {
       f = 0
       const at = x.rom(data.length)
       bytes(at, data.length).set(data)
-      r.blocks = x.start()
+      r.blocks = x.start(explore)
       if (r.blocks < 0) { r.state = 'refuse'; r.why = new TextDecoder().decode(bytes(x.error(), x.error_len())); return parentPort.postMessage(r) }
       let most = 0, loud = 0
       const seen = new Set()
@@ -65,6 +67,7 @@ if (isMainThread) {
           if (new Int16Array(x.memory.buffer, x.pcm(), x.pcm_len()).some(s => Math.abs(s) > 300)) loud++
         }
       }
+      r.share = [0, 1, 2, 3].map(x.share)
       r.colors = most; r.scenes = seen.size; r.loud = loud; r.pc = x.pc().toString(16)
       r.state = r.differs !== undefined ? 'different' : most < 2 ? 'vide' : seen.size < 2 ? 'fige' : 'ok'
       if (r.state !== 'vide' && r.state !== 'fige') break

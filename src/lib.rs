@@ -62,6 +62,8 @@ pub struct Nes {
     count: u16, count_from: u64, count_mask: u16, counting: bool,
     /// ROM bank copied into each of the four extra nametable pages.
     nt_from: [u16; 4], chr_off: bool, ee: boards::Eeprom,
+    /// Instructions left to the interpreter: next to an event, ROM code without a block, code in RAM.
+    pub steps: [u64; 3],
     /// Interrupt lines: 1 = MMC3/MMC5, 2 = APU frame, 4 = DMC, 8 = cartridge timer.
     nmi: bool, irq: u8,
     /// Clock at which the game allowed interrupts: one more instruction runs before any is taken.
@@ -184,7 +186,7 @@ impl Nes {
             cyc: 7, next: 0, limit: 0, ev_at: 0, timer_at: u64::MAX, timer_every: 0,
             low: Nes::low_registers(mapper) || matches!(mapper, 16 | 34 | 37 | 47 | 80 | 82 | 86 | 87 | 140 | 157 | 159 | 184 | 207), sub: (flags >> 8) as u8,
             count: 0, count_from: 0, count_mask: 0xFFFF, counting: false, nt_from: [u16::MAX; 4], chr_off: false, ee: boards::Eeprom::NEW,
-            wide_regs: [0; 8], m5: [0; 64], m5_line: 0, m5_status: 0, m5_mul: [0; 2], chr_b: [0; 8], nmi: false, irq: 0, late_at: 0, sei_at: 0,
+            wide_regs: [0; 8], m5: [0; 64], m5_line: 0, m5_status: 0, m5_mul: [0; 2], chr_b: [0; 8], nmi: false, irq: 0, late_at: 0, sei_at: 0, steps: [0; 3],
             apu: apu::Apu::new(), pcm: [0; 1024], pcm_len: 0,
             ram: [0; 0x800], wram: [0; WRAM], wmap: 0, ram_len: 0x2000, prg, chr, chr_ram: [0; 0x4000],
             prg_map: [0; 4], chr_map: [0; 8], nt: [0; 4],
@@ -330,14 +332,17 @@ impl Nes {
                 if self.frame != f { break; }
             }
             let pc = self.pc;
+            let mut why = 2;
             if pc >= 0x8000 {
                 let off = self.code_offset();
                 match table.get(off) {
-                    Some(&Some((p, b))) => if p == pc && self.cyc < self.limit { b(self); continue; },
-                    Some(None) => if pc != fallthrough { miss[off] = pc; },
+                    Some(&Some((p, b))) => { if p == pc && self.cyc < self.limit { b(self); continue; } why = (p != pc) as usize; }
+                    // Next to an event, the interpreter walks through the middle of a block.
+                    Some(None) => { if pc != fallthrough { miss[off] = pc; } why = (self.cyc < self.limit) as usize; }
                     None => {} // code in cartridge RAM
                 }
             }
+            self.steps[why] += 1;
             fallthrough = self.step();
         }
         self.mix();

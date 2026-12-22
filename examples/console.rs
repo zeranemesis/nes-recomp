@@ -5,13 +5,14 @@
 mod recompiler;
 
 use nes_recomp::{load, mode, parse, Block, Nes, REL};
-use recompiler::{pieces, Piece};
+use recompiler::{explore, pieces, Piece};
 
 struct Side { n: Box<Nes>, table: Vec<Option<(u16, Block)>>, miss: Vec<u16> }
 static mut ROM: Vec<u8> = Vec::new();
 static mut ERROR: String = String::new();
 static mut SIDES: Vec<Side> = Vec::new();
 static mut CODE: Vec<Option<Piece>> = Vec::new();
+static mut NATIVE: u64 = 0;
 
 /// Same steps as the generated source: see `generate`.
 fn block(n: &mut Nes) {
@@ -19,6 +20,7 @@ fn block(n: &mut Nes) {
     'turn: loop {
         for (i, wait) in &p.code {
             n.exec(i.op, i.nx, i.arg);
+            unsafe { NATIVE += 1; }
             if mode(i.op) == REL && n.pc != i.nx {
                 if let Some(len) = wait { n.idle(*len); }
                 if n.pc == p.pc && n.go() { continue 'turn; }
@@ -34,16 +36,18 @@ fn block(n: &mut Nes) {
 #[no_mangle]
 pub extern "C" fn rom(len: usize) -> *mut u8 { unsafe { ROM = vec![0; len]; ROM.as_mut_ptr() } }
 
-/// Number of blocks, or -1 and a message in `error`.
+/// Number of blocks, or -1 and a message in `error`. Explores that many pictures first, in each way of playing.
 #[no_mangle]
-pub extern "C" fn start() -> i32 {
+pub extern "C" fn start(pictures: u32) -> i32 {
     unsafe {
         SIDES.clear();
+        NATIVE = 0;
         // The runtime wants ROMs that live forever; each worker handles a bounded number of them.
         let rom: &'static [u8] = std::mem::take(&mut ROM).leak();
         let r = match parse(rom) { Ok(r) => r, Err(e) => { ERROR = e; return -1; } };
         CODE = (0..r.prg.len()).map(|_| None).collect();
-        let list = pieces(&r, &[]);
+        let seeds: Vec<_> = if pictures == 0 { vec![] } else { (0..4).flat_map(|way| explore(rom, way, pictures)).collect() };
+        let list = pieces(&r, &seeds);
         let count = list.len() as i32;
         let entries: Vec<_> = list.iter().map(|p| (p.start as u32, p.pc, block as Block)).collect();
         for p in list { let at = p.start; CODE[at] = Some(p); }
@@ -74,6 +78,9 @@ pub extern "C" fn pcm() -> *const i16 { unsafe { SIDES[0].n.pcm.as_ptr() } }
 pub extern "C" fn pcm_len() -> usize { unsafe { SIDES[0].n.pcm_len } }
 #[no_mangle]
 pub extern "C" fn pc() -> u32 { unsafe { SIDES[0].n.pc as u32 } }
+/// Instructions run: in blocks, then see `Nes::steps`.
+#[no_mangle]
+pub extern "C" fn share(which: usize) -> f64 { unsafe { if which == 0 { NATIVE as f64 } else { SIDES[1].n.steps[which - 1] as f64 } } }
 /// Reads the memory as the processor would, for investigations.
 #[no_mangle]
 pub extern "C" fn peek(a: u32) -> u8 { unsafe { SIDES[0].n.rd(a as u16) } }

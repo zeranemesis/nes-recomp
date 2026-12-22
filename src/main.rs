@@ -1,5 +1,5 @@
 //! nes-recomp <dossier_sortie> <jeu.nes>... : one Rust crate per game, in one workspace so that they share the runtime build.
-use nes_recomp::{cycles, len, mode, official, parse, Rom, MAX_CYCLES, REL};
+use nes_recomp::{cycles, len, mode, official, load, parse, Rom, MAX_CYCLES, REL};
 use std::{collections::{BTreeMap, BTreeSet}, fmt::Write, fs, path::Path, process::ExitCode};
 
 const MAX_BLOCK: usize = 32;
@@ -165,6 +165,29 @@ fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)]) -> (String, usize) {
     (s, pieces.len())
 }
 
+/// Plays the game alone, interpreted, to find the code that only runs through computed jumps.
+/// Four ways of playing, repeatable: the first one leaves the title and runs right, the others press at random.
+pub fn explore(rom: &'static [u8], way: u32, pictures: u32) -> Vec<(usize, u16)> {
+    let Ok((mut n, table)) = load(rom, &[]) else { return vec![] };
+    let mut seen = vec![0u16; table.len()];
+    let mut dice = way.wrapping_mul(0x9E37_79B9) | 1;
+    let mut held = 0;
+    for f in 0..pictures {
+        if f % 12 == 0 {
+            dice ^= dice << 13; dice ^= dice >> 17; dice ^= dice << 5;
+            // Start now and then, a direction and the two buttons most of the time.
+            held = match (way, dice % 16) {
+                (0, _) => if f < pictures / 3 { if f % 60 < 12 { 8 } else { (f % 60 > 35 && f % 60 < 48) as u8 } } else { 128 | (f % 48 < 24) as u8 | ((f % 96 < 12) as u8) << 1 },
+                (_, 0) => 8, (_, 1) => 4, (_, 2) => 0,
+                _ => (1 << (4 + (dice >> 8) % 4)) | (dice >> 16) as u8 & 3,
+            };
+        }
+        n.pad = [held, held];
+        n.run_frame(&table, &mut seen);
+    }
+    seen.iter().enumerate().filter(|s| *s.1 != 0).map(|(o, &pc)| (o, pc)).collect()
+}
+
 /// Crate of a game. Long titles are cut, with a checksum, to stay within the path length of Windows.
 fn crate_name(path: &Path) -> String {
     let title = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -200,11 +223,17 @@ fn build(out: &Path, path: &Path) -> Result<String, String> {
     // Code met while playing: during earlier builds, in the launcher, and in the last recompiled game.
     let known = [dir.join("misses.txt"), dir.join("vus.txt"), out.join("target/release").join(format!("{name}.misses.txt"))];
     let lines: BTreeSet<String> = known.iter().flat_map(|f| fs::read_to_string(f).unwrap_or_default().lines().map(String::from).collect::<Vec<_>>()).collect();
-    let seeds: Vec<_> = lines.iter().filter_map(|l| {
+    let mut seeds: Vec<_> = lines.iter().filter_map(|l| {
         let (o, p) = l.split_once(' ')?;
         Some((usize::from_str_radix(o, 16).ok()?, u16::from_str_radix(p, 16).ok()?))
     }).collect();
     let misses: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let played: &'static [u8] = rom.clone().leak();
+    // shortcut: about a minute of play in each way, the rest comes from `misses.txt`.
+    std::thread::scope(|s| {
+        let runs: Vec<_> = (0..4).map(|way| std::thread::Builder::new().stack_size(16 << 20).spawn_scoped(s, move || explore(played, way, 3600))).collect();
+        for t in runs.into_iter().flatten() { seeds.extend(t.join().unwrap_or_default()); }
+    });
     let (code, count) = generate(&r, &title, &seeds);
     let manifest = format!("[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nnes-recomp = {{ path = {:?} }}\n", env!("CARGO_MANIFEST_DIR"));
     fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
