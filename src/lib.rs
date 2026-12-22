@@ -3,6 +3,7 @@
 mod apu;
 mod bench;
 mod cpu;
+mod boards;
 mod mapper;
 mod ppu;
 // Evaluated by `cargo check` and debug builds only: they would slow down every game build.
@@ -46,7 +47,11 @@ pub struct Nes {
     nr: u8, zr: u8, c: u8, v: u8, i: u8, d: u8,
     /// CPU clock, the clock of the next PPU event, and the one from which blocks may not start.
     pub cyc: u64, next: u64, limit: u64,
-    /// Interrupt lines: 1 = MMC3, 2 = APU frame, 4 = DMC.
+    /// Next PPU event, and next interrupt of a cartridge timer (repeated every `timer_every`, unless 0).
+    ev_at: u64, timer_at: u64, timer_every: u64,
+    /// Registers of the less common boards (see `boards`).
+    low: bool, wide_regs: [u16; 8], m5: [u8; 64], m5_line: u8, m5_status: u8, m5_mul: [u8; 2], chr_b: [usize; 8],
+    /// Interrupt lines: 1 = MMC3/MMC5, 2 = APU frame, 4 = DMC, 8 = cartridge timer.
     nmi: bool, irq: u8,
     apu: apu::Apu,
     /// Sound of the last frame.
@@ -84,7 +89,7 @@ pub struct Rom<'a> { pub prg: &'a [u8], pub chr: &'a [u8], pub mapper: u8, pub f
 pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
     if rom.len() < 16 || &rom[..4] != b"NES\x1a" { return Err("pas un fichier iNES".into()); }
     let mapper = rom[6] >> 4 | rom[7] & 0xF0;
-    if !matches!(mapper, 0 | 1 | 2 | 3 | 4 | 7 | 11 | 34 | 66 | 71 | 94 | 206) { return Err(format!("mapper {mapper} non gere")); }
+    if !matches!(mapper, 0..=5 | 7 | 9 | 10 | 11 | 21..=26 | 33 | 34 | 66 | 69 | 70 | 71 | 75 | 79 | 87 | 94 | 113 | 118 | 140 | 152 | 180 | 206) { return Err(format!("mapper {mapper} non gere")); }
     let p = 16 + if rom[6] & 4 != 0 { 512 } else { 0 };
     let c = p + rom[4] as usize * 0x4000;
     let e = c + rom[5] as usize * 0x2000;
@@ -129,7 +134,8 @@ impl Nes {
     pub const fn new(prg: &'static [u8], chr: &'static [u8], mapper: u8, flags: u8) -> Nes {
         let mut n = Nes {
             a: 0, x: 0, y: 0, sp: 0xFD, pc: 0, nr: 0, zr: 1, c: 0, v: 0, i: 1, d: 0,
-            cyc: 7, next: 0, limit: 0, nmi: false, irq: 0,
+            cyc: 7, next: 0, limit: 0, ev_at: 0, timer_at: u64::MAX, timer_every: 0,
+            low: matches!(mapper, 87 | 140), wide_regs: [0; 8], m5: [0; 64], m5_line: 0, m5_status: 0, m5_mul: [0; 2], chr_b: [0; 8], nmi: false, irq: 0,
             apu: apu::Apu::new(), pcm: [0; 1024], pcm_len: 0,
             ram: [0; 0x800], wram: [0; 0x2000], prg, chr, chr_ram: [0; 0x2000],
             prg_map: [0; 4], chr_map: [0; 8], nt: [0; 4],
@@ -146,8 +152,7 @@ impl Nes {
             pad: [0; 2], shift: [0; 2], strobe: false,
             pal50: false, seen_at: [u32::MAX; SEEN], seen: [0; SEEN], fb: [0x0F; W * H],
         };
-        n.next = n.clock_at(n.ev_dot(0));
-        n.limit = n.next;
+        n.set_next();
         n.mapper_reset(flags & 1 != 0);
         n.pc = n.rd16(0xFFFC);
         n
@@ -180,7 +185,7 @@ impl Nes {
             0 => self.ram[(a & 0x7FF) as usize] = v,
             1 => self.ppu_wr(a & 7, v),
             2 => self.io_wr(a, v),
-            3 => self.wram[(a & 0x1FFF) as usize] = v,
+            3 if !self.low => self.wram[(a & 0x1FFF) as usize] = v,
             _ => self.mapper_wr(a, v),
         }
     }
@@ -190,6 +195,7 @@ impl Nes {
     #[inline(never)]
     const fn io_rd(&mut self, a: u16) -> u8 {
         if a == 0x4015 { return self.apu_status(); }
+        if a >= 0x5000 && self.mapper == 5 { return self.mmc5_rd(a); }
         if a != 0x4016 && a != 0x4017 { return 0; }
         let p = (a & 1) as usize;
         if self.strobe { self.shift[p] = self.pad[p]; }
@@ -212,13 +218,20 @@ impl Nes {
             if self.strobe || v & 1 != 0 { self.shift = self.pad; }
             self.strobe = v & 1 != 0;
         } else if a < 0x4018 { self.apu_wr(a, v); }
+        else if matches!(self.mapper, 5 | 79 | 113) { self.mapper_wr(a, v); }
     }
 
     /// Interrupts must land on the exact instruction: just before one may occur, the interpreter takes over.
     pub(crate) const fn set_limit(&mut self) {
-        let mmc3 = self.irq_en && (self.irq_cnt <= 1 || self.irq_reload);
-        let soon = self.ev == 240 || self.i == 0 && (mmc3 || self.apu_irq_at() <= self.next + MAX_CYCLES);
+        let mmc3 = self.irq_en && (self.irq_cnt <= 1 || self.irq_reload || self.mapper == 5 && self.ev + 1 == self.m5_line as u16);
+        let soon = self.ev == 240 || self.i == 0 && (mmc3 || self.timer_at <= self.next + MAX_CYCLES || self.apu_irq_at() <= self.next + MAX_CYCLES);
         self.limit = if soon { self.next.saturating_sub(MAX_CYCLES) } else { self.next };
+    }
+
+    pub(crate) const fn set_next(&mut self) {
+        self.ev_at = self.clock_at(self.frame_start + self.ev_dot(self.ev));
+        self.next = if self.timer_at < self.ev_at { self.timer_at } else { self.ev_at };
+        self.set_limit();
     }
 
     /// False when a block must hand control back (PPU event or interrupt due).

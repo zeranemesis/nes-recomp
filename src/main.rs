@@ -26,7 +26,8 @@ fn may_switch(r: &Rom, i: &Ins) -> bool {
     let store = matches!(i.op, 0x81 | 0x8C | 0x8D | 0x8E | 0x91 | 0x99 | 0x9D)
         || i.op & 7 == 6 && i.op & 0xC0 != 0x80 && len(i.op) == 3;
     if matches!(i.op, 0x28 | 0x58) || store && len(i.op) == 3 && matches!(i.arg, 0x2000 | 0x4010 | 0x4014 | 0x4015 | 0x4017) { return true; }
-    store && !matches!(r.mapper, 0 | 3) && (len(i.op) == 2 || i.arg >= 0x7F01)
+    let first = if matches!(r.mapper, 5 | 79 | 113 | 140) { 0x4020 } else { 0x7F01 };
+    store && !matches!(r.mapper, 0 | 3 | 87) && (len(i.op) == 2 || i.arg >= first)
 }
 
 /// PRG offsets where `t` may live when reached from `from` (every bank if unknown).
@@ -34,11 +35,14 @@ fn resolve(r: &Rom, from: Option<(usize, u16)>, t: u16) -> Vec<usize> {
     if t < 0x8000 { return vec![]; }
     let (t, size) = (t as usize, r.prg.len());
     if r.mapper == 0 || size <= 0x4000 { return vec![(t - 0x8000) % size]; }
-    let win = match r.mapper { 1 | 2 | 71 | 94 => 0x4000, 4 | 206 => 0x2000, _ => 0x8000 }.min(size);
+    let win = match r.mapper {
+        1 | 2 | 10 | 70 | 71 | 94 | 152 | 180 => 0x4000,
+        4 | 5 | 9 | 21..=26 | 33 | 69 | 75 | 118 | 206 => 0x2000, _ => 0x8000 }.min(size);
     if let Some((off, pc)) = from {
         if pc as usize / win == t / win { return vec![off - pc as usize % win + t % win]; }
     }
-    if win < 0x8000 && t >= 0x10000 - win { return vec![size - win + t % win]; }
+    if r.mapper == 180 { if t < 0xC000 { return vec![t - 0x8000]; } }
+    else if win < 0x8000 && t >= 0x10000 - win { return vec![size - win + t % win]; }
     (0..size / win).map(|b| b * win + t % win).collect()
 }
 
@@ -70,7 +74,7 @@ fn discover(r: &Rom, seeds: &[(usize, u16)]) -> BTreeMap<usize, u16> {
         todo.extend(c.into_iter().filter(|&o| sure || plausible(r.prg, o)).map(|o| (o, t)));
     };
     // Every bank as large as the whole window carries its own vectors.
-    let banks = if matches!(r.mapper, 7 | 11 | 34 | 66) { r.prg.len().div_ceil(0x8000) } else { 1 };
+    let banks = if matches!(r.mapper, 7 | 11 | 34 | 66 | 79 | 113 | 140) { r.prg.len().div_ceil(0x8000) } else { 1 };
     for b in 0..banks {
         let end = r.prg.len() - b * 0x8000;
         for v in [6, 4, 2] {

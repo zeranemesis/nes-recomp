@@ -9,6 +9,7 @@ jobs:
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - name: ROM de test publiques et homebrews libres
         run: |
           git clone -q --depth 1 https://github.com/christopherpow/nes-test-roms ../roms
@@ -41,6 +42,32 @@ jobs:
             "$exe" --bench 900 "../shots/$g-900.bmp" >/dev/null
             "$exe" --bench 3600 "../shots/$g-3600.bmp"
           done
+      - name: Huit jeux en simultane
+        if: always()
+        run: |
+          cd games; echo "COEURS $(nproc)"
+          s=$(date +%s%N)
+          printf '%s\n' nova stallar roborun fixers epicki snake tennis flappy | xargs -P 8 -I{} sh -c 'r=$(target/release/nes-{}.exe --bench 18000); e=$?; echo "PARALLELE {}: $(echo "$r" | grep ^recompile | cut -d, -f1), $(echo "$r" | grep ^identiques), code $e"; exit $e'
+          echo "PARALLELE total $(( ($(date +%s%N) - s) / 1000000 )) ms"
+      - name: Huit fenetres en simultane
+        if: always()
+        shell: powershell
+        run: .github/eight.ps1
+      - name: ROM de test des mappers 5 et 22
+        if: always()
+        run: |
+          mkdir -p ../boards && cp ../roms/mmc5test/mmc5test.nes ../boards/mmc5a.nes && cp ../roms/mmc5test_v2/mmc5test.nes ../boards/mmc5b.nes
+          cp ../roms/exram/mmc5exram.nes ../boards/exram.nes && cp ../roms/m22chrbankingtest/0-127.nes ../boards/vrc2.nes
+          cargo run -q --release -- boards ../boards/*.nes && cd boards && cargo build -q --release
+          for g in mmc5a mmc5b exram vrc2; do echo "== $g"; target/release/nes-$g.exe --bench 600 ../shots/carte-$g.bmp; done
+      - name: Ancienne et nouvelle version sur la meme machine
+        if: always()
+        run: |
+          git worktree add -q ../old 118538a
+          (cd ../old && cargo run -q --release -- games ../homebrew/nova.nes ../homebrew/stallar.nes && cd games && cargo build -q --release)
+          for i in 1 2 3 4; do for g in nova stallar; do
+            echo "DUEL $g ancien $(../old/games/target/release/nes-$g.exe --bench 3600 | grep ^recompile | cut -d, -f1) / nouveau $(games/target/release/nes-$g.exe --bench 3600 | grep ^recompile | cut -d, -f1)"
+          done; done
       - name: Fenetre
         if: always()
         shell: powershell

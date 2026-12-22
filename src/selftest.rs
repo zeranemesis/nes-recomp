@@ -276,3 +276,62 @@ const _: () = {
     frame(&mut n);
     assert!(n.cyc - c >= 33247 && n.cyc - c <= 33248);
 };
+
+// Bank switching of the less common boards: byte 0 of each 8K PRG bank and of each 1K CHR bank holds its number.
+const _: () = {
+    static P: [u8; 0x20000] = { let mut p = [0; 0x20000]; let mut i = 0; while i < 16 { p[i * 0x2000] = i as u8; i += 1; } p };
+    static C: [u8; 0x20000] = { let mut c = [0; 0x20000]; let mut i = 0; while i < 128 { c[i * 0x400] = i as u8; i += 1; } c };
+    // MMC2: three fixed banks, pattern bank chosen by the tile drawn.
+    let mut n = Nes::new(&P, &C, 9, 0);
+    n.wr(0xA000, 3); n.wr(0xB000, 4); n.wr(0xC000, 5);
+    assert!(n.rd(0x8000) == 3 && n.rd(0xA000) == 13 && n.rd(0xE000) == 15);
+    assert!(n.chr_rd(0) == 16);
+    n.mmc2_latch(0xFE8);
+    assert!(n.chr_rd(0) == 20);
+    n.mmc2_latch(0xFD8);
+    assert!(n.chr_rd(0) == 16);
+    // MMC5: 8K banks, fill mode, multiplier.
+    let mut n = Nes::new(&P, &C, 5, 0);
+    assert!(n.rd(0xE000) == 15);
+    n.wr(0x5114, 0x82); n.wr(0x5101, 3); n.wr(0x5121, 9); n.wr(0x5128, 7);
+    assert!(n.rd(0x8000) == 2 && n.chr_rd(0x400) == 9 && n.chr[n.chr_b[4]] == 7);
+    n.wr(0x5205, 200); n.wr(0x5206, 100);
+    assert!(n.rd(0x5205) as u16 | (n.rd(0x5206) as u16) << 8 == 20000);
+    n.wr(0x5105, 0xFF); n.wr(0x5106, 0x42);
+    assert!(n.vram[n.nt_index(0x2C05)] == 0x42);
+    // VRC4 (mapper 23): swapped fixed bank, nibble-wide CHR registers.
+    let mut n = Nes::new(&P, &C, 23, 0);
+    n.wr(0x8000, 6); n.wr(0xB000, 5); n.wr(0xB001, 2);
+    assert!(n.rd(0x8000) == 6 && n.rd(0xC000) == 14 && n.chr_rd(0) == 0x25);
+    n.wr(0x9002, 2);
+    assert!(n.rd(0x8000) == 14 && n.rd(0xC000) == 6);
+    // Its timer in cycle mode fires after 256 - latch cycles, again and again.
+    n.wr(0xF000, 0); n.wr(0xF001, 0xF); n.wr(0xF002, 7);
+    let c = n.cyc;
+    n.cyc = c + 15; n.sync();
+    assert!(n.irq & 8 == 0);
+    n.cyc = c + 16; n.sync();
+    assert!(n.irq & 8 != 0);
+    n.wr(0xF003, 0);
+    assert!(n.irq & 8 == 0);
+    n.cyc = c + 32; n.sync();
+    assert!(n.irq & 8 != 0);
+    // FME-7: 16-bit counter.
+    let mut n = Nes::new(&P, &C, 69, 0);
+    n.wr(0x8000, 10); n.wr(0xA000, 5);
+    assert!(n.rd(0xA000) == 5 && n.rd(0xE000) == 15);
+    n.wr(0x8000, 14); n.wr(0xA000, 9); n.wr(0x8000, 15); n.wr(0xA000, 0); n.wr(0x8000, 13); n.wr(0xA000, 0x81);
+    let c = n.cyc;
+    n.cyc = c + 9; n.sync();
+    assert!(n.irq & 8 == 0);
+    n.cyc = c + 10; n.sync();
+    assert!(n.irq & 8 != 0);
+    // Mapper 180: the first half is the fixed one.
+    let mut n = Nes::new(&P, &C, 180, 0);
+    n.wr(0x8000, 3);
+    assert!(n.rd(0x8000) == 0 && n.rd(0xC000) == 6);
+    // Mapper 87 listens below $8000.
+    let mut n = Nes::new(&P, &C, 87, 0);
+    n.wr(0x6000, 1);
+    assert!(n.chr_rd(0) == 16);
+};

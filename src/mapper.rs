@@ -1,17 +1,17 @@
 use crate::Nes;
 
-const HORIZONTAL: [u8; 4] = [0, 0, 1, 1];
-const VERTICAL: [u8; 4] = [0, 1, 0, 1];
+pub(crate) const HORIZONTAL: [u8; 4] = [0, 0, 1, 1];
+pub(crate) const VERTICAL: [u8; 4] = [0, 1, 0, 1];
 
 impl Nes {
     /// Maps `n` consecutive 8K PRG slots.
-    const fn prg(&mut self, slot: usize, n: usize, bank: usize) {
+    pub(crate) const fn prg(&mut self, slot: usize, n: usize, bank: usize) {
         let mut i = 0;
         while i < n { self.prg_map[slot + i] = (bank + i) * 0x2000 % self.prg.len(); i += 1; }
     }
     /// Maps `n` consecutive 1K CHR slots.
-    const fn chr(&mut self, slot: usize, n: usize, bank: usize) {
-        let len = if self.chr.is_empty() { 0x2000 } else { self.chr.len() };
+    pub(crate) const fn chr(&mut self, slot: usize, n: usize, bank: usize) {
+        let len = self.chr_len();
         let mut i = 0;
         while i < n { self.chr_map[slot + i] = (bank + i) * 0x400 % len; i += 1; }
     }
@@ -23,8 +23,8 @@ impl Nes {
         match self.mapper {
             1 => { self.mr[0] = 0x0C; self.mmc1(); }
             2 | 71 | 94 => self.prg(2, 2, self.prg.len() / 0x2000 - 2),
-            4 | 206 => { self.mr[7] = 1; self.mmc3(); }
-            _ => {}
+            4 | 118 | 206 => { self.mr[7] = 1; self.mmc3(); }
+            _ => self.board_reset(),
         }
     }
 
@@ -53,10 +53,10 @@ impl Nes {
             }
             2 => self.prg(0, 2, b * 2),
             3 => self.chr(0, 8, b * 8),
-            4 => match a & 0xE001 {
+            4 | 118 => match a & 0xE001 {
                 0x8000 => { self.msel = v; self.mmc3(); }
                 0x8001 => { self.mr[(self.msel & 7) as usize] = v; self.mmc3(); }
-                0xA000 => if !self.four { self.nt = if v & 1 != 0 { HORIZONTAL } else { VERTICAL } },
+                0xA000 => if !self.four && self.mapper == 4 { self.nt = if v & 1 != 0 { HORIZONTAL } else { VERTICAL } },
                 0xC000 => self.irq_latch = v,
                 0xC001 => { self.irq_reload = true; self.set_limit(); }
                 0xE000 => { self.irq_en = false; self.irq &= !1; }
@@ -74,7 +74,7 @@ impl Nes {
             7 => { self.prg(0, 4, (b & 7) * 4); self.nt = [v >> 4 & 1; 4]; }
             11 => { self.prg(0, 4, (b & 3) * 4); self.chr(0, 8, (b >> 4) * 8); }
             66 => { self.prg(0, 4, (b >> 4 & 3) * 4); self.chr(0, 8, (b & 3) * 8); }
-            _ => {}
+            _ => self.board_wr(a, v),
         }
     }
 
@@ -107,6 +107,10 @@ impl Nes {
         self.chr(flip + 2, 2, (r[1] & !1) as usize);
         let mut i = 0;
         while i < 4 { self.chr((4 - flip) + i, 1, r[2 + i] as usize); i += 1; }
+        // TxSROM: the top CHR bit picks the nametable.
+        if self.mapper == 118 {
+            self.nt = if flip == 0 { [r[0] >> 7, r[0] >> 7, r[1] >> 7, r[1] >> 7] } else { [r[2] >> 7, r[3] >> 7, r[4] >> 7, r[5] >> 7] };
+        }
     }
 
     /// A drawn line raises PPU address line 12 once, unless every tile comes from the same table.
@@ -121,7 +125,7 @@ impl Nes {
         self.a12 = high;
     }
     const fn mmc3_clock(&mut self) {
-        if self.mapper != 4 { return; }
+        if !matches!(self.mapper, 4 | 118) { return; }
         if self.irq_cnt == 0 || self.irq_reload { self.irq_cnt = self.irq_latch; self.irq_reload = false; }
         else { self.irq_cnt -= 1; }
         if self.irq_cnt == 0 && self.irq_en { self.irq |= 1; }

@@ -335,8 +335,7 @@ impl Nes {
     pub(crate) const fn europe(&mut self) {
         self.pal50 = true;
         self.apu.pal = 1;
-        self.next = self.clock_at(self.ev_dot(0));
-        self.set_limit();
+        self.set_next();
     }
 
     pub(crate) const fn mix(&mut self) {

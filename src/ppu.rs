@@ -39,6 +39,11 @@ impl Nes {
     pub(crate) const fn sync(&mut self) {
         while self.cyc >= self.next {
             if self.apu_irq_at() <= self.cyc { self.apu_run(); }
+            if self.timer_at <= self.next {
+                self.irq |= 8;
+                self.timer_at = if self.timer_every > 0 { self.timer_at + self.timer_every } else { u64::MAX };
+                if self.cyc < self.ev_at || self.ev_at > self.next { self.set_next(); continue; }
+            }
             let on = self.mask & 0x18 != 0;
             match self.ev {
                 240 => {
@@ -47,18 +52,17 @@ impl Nes {
                     self.status |= 0x80;
                     if self.ctrl & 0x80 != 0 { self.nmi = true; }
                 }
-                241 => self.status = 0,
+                241 => { self.status = 0; self.m5_status = 0; }
                 242 => if on { self.va = self.ta; self.line_fx = self.fx; self.mapper_line(); },
                 y => {
                     self.line(y as usize);
                     if self.hit_x != NO_HIT { self.status |= 0x40; }
-                    if on { self.next_line(); self.mapper_line(); }
+                    if on { self.next_line(); self.mapper_line(); self.mmc5_line(y as u8); }
                 }
             }
             self.ev += 1;
             if self.ev == 243 { self.ev = 0; self.frame_start += 341 * self.lines(); }
-            self.next = self.clock_at(self.frame_start + self.ev_dot(self.ev));
-            self.set_limit();
+            self.set_next();
         }
     }
 
@@ -121,11 +125,12 @@ impl Nes {
 
     const fn pal_index(a: u16) -> usize { (if a & 0x13 == 0x10 { a & 0x0F } else { a & 0x1F }) as usize }
 
-    const fn chr_rd(&self, a: u16) -> u8 {
-        let o = self.chr_map[(a >> 10 & 7) as usize] + (a & 0x3FF) as usize;
-        if self.chr.is_empty() { self.chr_ram[o] } else { self.chr[o] }
+    pub(crate) const fn chr_rd(&self, a: u16) -> u8 {
+        self.chr_at(self.chr_map[(a >> 10 & 7) as usize] + (a & 0x3FF) as usize)
     }
-    const fn nt_index(&self, a: u16) -> usize { self.nt[(a >> 10 & 3) as usize] as usize * 0x400 + (a & 0x3FF) as usize }
+    const fn chr_at(&self, o: usize) -> u8 { if self.chr.is_empty() { self.chr_ram[o] } else { self.chr[o] } }
+    pub(crate) const fn chr_len(&self) -> usize { if self.chr.is_empty() { 0x2000 } else { self.chr.len() } }
+    pub(crate) const fn nt_index(&self, a: u16) -> usize { self.nt[(a >> 10 & 3) as usize] as usize * 0x400 + (a & 0x3FF) as usize }
 
     const fn mem_wr(&mut self, a: u16, v: u8) {
         if a < 0x2000 {
@@ -204,7 +209,12 @@ impl Nes {
                     if self.va >> 12 == 0 || y == 0 { self.rows[(self.va >> 5 & 31) as usize] = (b.world >> 3, b.left); }
                     (b.world, b.wy + y as i32)
                 } else { (sx, 0) };
+                // MMC5 keeps separate pattern banks for the background when sprites are tall.
+                let split = self.mapper == 5 && self.ctrl & 0x20 != 0;
+                let sprites = self.chr_map;
+                if split { self.chr_map = self.chr_b; }
                 self.background(&mut row, &mut opaque, cam, y, place >> 3, band.is_some(), wide);
+                if split { self.chr_map = sprites; }
             }
             if self.mask & 16 != 0 { self.sprites(&mut row, &opaque, y as i32, wide); }
         }
@@ -223,6 +233,8 @@ impl Nes {
         let v = (self.va >> 10 & 2) as usize;
         let pages = [self.nt[v] as usize * 0x400, self.nt[v + 1] as usize * 0x400];
         let mark = near && (fy == 0 || y == 0);
+        let extended = self.mapper == 5 && self.m5[4] & 3 == 1;
+        let latches = matches!(self.mapper, 9 | 10);
         let mut wc = (cam + x0) >> 3;
         loop {
             let x = wc * 8 - cam;
@@ -246,7 +258,16 @@ impl Nes {
                     self.seen[slot] = tile | (p as u16) << 8;
                 }
                 let t = table | tile << 4 | fy;
-                let (lo, hi) = (SPREAD[self.chr_rd(t) as usize], SPREAD[self.chr_rd(t + 8) as usize]);
+                let (mut p, mut lo, mut hi) = (p, self.chr_rd(t), self.chr_rd(t + 8));
+                if extended && live {
+                    // MMC5 extended attributes: one bank and one palette per tile.
+                    let e = self.vram[0x800 | ti & 0x3FF];
+                    let o = ((e as usize & 0x3F | (self.m5[0x30] as usize & 3) << 6) * 0x1000 + (tile << 4 | fy) as usize) % self.chr_len();
+                    (lo, hi) = (self.chr_at(o), self.chr_at(o + 8));
+                    p = (e as usize >> 6) << 2;
+                }
+                if latches && visible { self.mmc2_latch(t); }
+                let (lo, hi) = (SPREAD[lo as usize], SPREAD[hi as usize]);
                 let any = lo | hi;
                 if any != 0 {
                     let color = (ONES & !any) * self.pal[0] as u64 + (lo & !hi) * self.pal[p + 1] as u64
@@ -286,6 +307,7 @@ impl Nes {
                 let t = if tall { (tile & 1) << 12 | (tile & 0xFE | (r >> 3) as u16) << 4 }
                     else { (self.ctrl as u16 & 8) << 9 | tile << 4 } | (r & 7) as u16;
                 let (lo, hi) = (self.chr_rd(t), self.chr_rd(t + 8));
+                if matches!(self.mapper, 9 | 10) { self.mmc2_latch(t); }
                 let mut b = 0;
                 while b < 8 && lo | hi != 0 {
                     let s = if at & 0x40 != 0 { b } else { 7 - b };
