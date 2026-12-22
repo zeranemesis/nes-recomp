@@ -1,4 +1,4 @@
-//! nes-recomp <dossier_sortie> <jeu.nes>... : one Rust crate per game.
+//! nes-recomp <dossier_sortie> <jeu.nes>... : one Rust crate per game, in one workspace so that they share the runtime build.
 use nes_recomp::{len, mode, official, parse, Rom, REL};
 use std::{collections::BTreeMap, fmt::Write, fs, path::Path, process::ExitCode};
 
@@ -139,7 +139,7 @@ fn build(out: &Path, path: &Path) -> Result<String, String> {
         Some((usize::from_str_radix(o, 16).ok()?, u16::from_str_radix(p, 16).ok()?))
     }).collect();
     let (code, count) = generate(&r, &title, &seeds);
-    let manifest = format!("[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nnes-recomp = {{ path = {:?} }}\n\n[profile.release]\nopt-level = 3\ncodegen-units = 1\nlto = \"fat\"\npanic = \"abort\"\n\n[workspace]\n", env!("CARGO_MANIFEST_DIR"));
+    let manifest = format!("[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nnes-recomp = {{ path = {:?} }}\n", env!("CARGO_MANIFEST_DIR"));
     fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
     for (f, d) in [("rom.nes", &rom[..]), ("Cargo.toml", manifest.as_bytes()), ("src/main.rs", code.as_bytes())] {
         fs::write(dir.join(f), d).map_err(|e| format!("{f}: {e}"))?;
@@ -151,6 +151,16 @@ fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let [out, roms @ ..] = &args[..] else { eprintln!("usage: nes-recomp <dossier_sortie> <jeu.nes>..."); return ExitCode::FAILURE };
     let mut failed = roms.is_empty();
+    let workspace = "[workspace]\nmembers = [\"nes-*\"]\nresolver = \"2\"\n\n[profile.release]\nopt-level = 3\ncodegen-units = 1\nlto = \"fat\"\npanic = \"abort\"\n";
+    // No DLL to install: the C runtime goes into the game. Baseline CPU on purpose, so that it runs on every PC.
+    let config = "[target.'cfg(target_env = \"msvc\")']\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n";
+    let root = Path::new(out);
+    if let Err(e) = fs::create_dir_all(root.join(".cargo"))
+        .and_then(|_| fs::write(root.join("Cargo.toml"), workspace))
+        .and_then(|_| fs::write(root.join(".cargo/config.toml"), config)) {
+        eprintln!("ECHEC  {}: {e}", out.to_string_lossy());
+        return ExitCode::FAILURE;
+    }
     for p in roms {
         match build(Path::new(out), Path::new(p)) {
             Ok(m) => println!("OK     {}: {m}", p.to_string_lossy()),

@@ -4,6 +4,8 @@ mod bench;
 mod cpu;
 mod mapper;
 mod ppu;
+// Evaluated by `cargo check` and debug builds only: they would slow down every game build.
+#[cfg(debug_assertions)]
 mod selftest;
 #[cfg(windows)]
 mod win;
