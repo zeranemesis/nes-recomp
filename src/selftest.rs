@@ -228,6 +228,12 @@ const _: () = {
     assert!(n.sp == 0xFD && n.i == 1);
     n.i = 0; n.service();
     assert!(n.sp == 0xFA);
+    // CLI, then SEI: taken once all the same.
+    n.i = 1; n.pc = 0; n.sp = 0xFD; n.ram[1] = 0x78;
+    n.step(); n.service(); n.step(); n.service();
+    assert!(n.sp == 0xFA && n.i == 1);
+    n.cyc += 2; n.service();
+    assert!(n.sp == 0xFA);
     n.irq = 0;
     while n.ev != 8 { n.cyc = n.next; n.sync(); }
     // The hit is on line 8, pixel 8: seen at once by a poll, not at the end of the line.
