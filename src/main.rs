@@ -100,7 +100,7 @@ fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)]) -> (String, usize) {
     let mut table = String::new();
     let mut count = 0;
     for (&start, &pc0) in &leaders {
-        let (mut off, mut pc, mut body, mut idle) = (start, pc0, String::new(), true);
+        let (mut off, mut pc, mut body, mut idle, mut falls) = (start, pc0, String::new(), true, false);
         for _ in 0..MAX_BLOCK {
             if off != start && leaders.contains_key(&off) { break; }
             let Some(i) = decode(r.prg, off, pc) else { break };
@@ -113,12 +113,14 @@ fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)]) -> (String, usize) {
                 write!(body, "if n.pc!={:#x}{{{wait}if n.pc=={pc0:#x}&&n.go(){{continue}}return}}", i.nx).unwrap();
             }
             idle &= passive(&i);
+            falls = !ends(i.op) && mode(i.op) != REL;
             if i.op == 0x4C && i.arg == pc0 { write!(body, "if n.go(){{continue}}").unwrap(); }
             off += (i.nx - i.pc) as usize;
             pc = i.nx;
             if ends(i.op) || may_switch(r, &i) || off & 0x1FFF == 0 { break; }
         }
         if body.is_empty() { continue; }
+        if falls { write!(body, "n.pc={pc:#x};").unwrap(); }
         writeln!(s, "fn b{start:x}(n:&mut N){{loop{{{body}return}}}}").unwrap();
         write!(table, "({start:#x},{pc0:#x},b{start:x}),").unwrap();
         count += 1;
@@ -187,6 +189,7 @@ mod tests {
         let (code, n) = generate(&r, "t", &[]);
         assert_eq!(n, 4);
         assert!(!code.contains("idle"));
+        assert!(code.contains("fn b0(n:&mut N){loop{n.x::<0xa2>(0x8002,0x3);n.pc=0x8002;return}}"));
         assert!(code.contains("fn b2(n:&mut N){loop{n.x::<0xca>(0x8003,0x0);n.x::<0xd0>(0x8005,0xfd);if n.pc!=0x8005{if n.pc==0x8002&&n.go(){continue}return}"));
     }
 

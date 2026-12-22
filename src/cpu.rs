@@ -46,6 +46,7 @@ const CYC: [u8; 256] = [
 
 impl Nes {
     /// One recompiled instruction: with OP constant, only its own arm of `exec` survives.
+    /// Only jumps and branches update `pc`; the generated block sets it when it falls through.
     #[inline]
     pub const fn x<const OP: u8>(&mut self, nx: u16, arg: u16) { self.exec(OP, nx, arg) }
 
@@ -59,6 +60,7 @@ impl Nes {
             _ => self.rd16(pc.wrapping_add(1)),
         };
         let nx = pc.wrapping_add(len(op));
+        self.pc = nx;
         self.exec(op, nx, arg);
         nx
     }
@@ -104,9 +106,14 @@ impl Nes {
         self.ram[p as usize] as u16 | (self.ram[p.wrapping_add(1) as usize] as u16) << 8
     }
     const fn load(&mut self, op: u8, arg: u16) -> u8 {
-        if mode(op) == IMM { arg as u8 } else { let a = self.ea(op, arg); self.rd(a) }
+        if mode(op) == IMM { return arg as u8; }
+        let a = self.ea(op, arg);
+        if matches!(mode(op), IZX | IZY) { self.rd_far(a) } else { self.rd(a) }
     }
-    const fn store(&mut self, op: u8, arg: u16, v: u8) { let a = self.ea(op, arg); self.wr(a, v) }
+    const fn store(&mut self, op: u8, arg: u16, v: u8) {
+        let a = self.ea(op, arg);
+        if matches!(mode(op), IZX | IZY) { self.wr_far(a, v) } else { self.wr(a, v) }
+    }
     const fn cmp(&mut self, r: u8, v: u8) { self.c = (r >= v) as u8; self.nz(r.wrapping_sub(v)); }
     const fn adc(&mut self, v: u8) {
         let s = self.a as u16 + v as u16 + self.c as u16;
@@ -150,7 +157,6 @@ impl Nes {
 
     #[inline(always)]
     const fn exec(&mut self, op: u8, nx: u16, arg: u16) {
-        self.pc = nx;
         self.cyc += CYC[op as usize] as u64;
         match op {
             0x00 => {
@@ -218,6 +224,7 @@ impl Nes {
             0xEB => { self.adc(!(arg as u8)); }
             _ if op & 0x1F == 0x10 => {
                 let flag = match op >> 6 { 0 => self.nr >> 7, 1 => self.v, 2 => self.c, _ => (self.zr == 0) as u8 };
+                self.pc = nx;
                 if flag == op >> 5 & 1 {
                     self.pc = nx.wrapping_add(arg as u8 as i8 as u16);
                     self.cyc += 1 + ((self.pc ^ nx) & 0xFF00 != 0) as u64;

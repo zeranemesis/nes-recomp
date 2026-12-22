@@ -137,9 +137,19 @@ impl Nes {
             1 => self.ppu_rd(a & 7),
             2 => self.io_rd(a),
             3 => self.wram[(a & 0x1FFF) as usize],
-            s => self.prg[self.prg_map[(s & 3) as usize] + (a & 0x1FFF) as usize],
+            s => {
+                // No panic path here: this is inlined thousands of times.
+                let o = self.prg_map[(s & 3) as usize] + (a & 0x1FFF) as usize;
+                if o < self.prg.len() { self.prg[o] } else { 0 }
+            }
         }
     }
+
+    /// Shared copies for pointer accesses, whose target is unknown when recompiling.
+    #[inline(never)]
+    pub(crate) const fn rd_far(&mut self, a: u16) -> u8 { self.rd(a) }
+    #[inline(never)]
+    pub(crate) const fn wr_far(&mut self, a: u16, v: u8) { self.wr(a, v) }
 
     #[inline]
     pub const fn wr(&mut self, a: u16, v: u8) {

@@ -43,7 +43,7 @@ jobs:
         if: always()
         run: |
           cd games
-          for c in "fat 3 1" "thin 3 1" "off 3 1" "off 3 16" "off 2 1" "off 2 16" "off s 1" "off s 16" "fat s 1" "fat 2 1"; do
+          for c in "fat 3 1" "off 3 1" "fat 2 1"; do
             set -- $c
             export CARGO_PROFILE_RELEASE_LTO=$1 CARGO_PROFILE_RELEASE_OPT_LEVEL=$2 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$3 CARGO_TARGET_DIR="$PWD/t-$1-$2-$3"
             a=$(date +%s%N); cargo build -q --release -p nes-nestest
@@ -57,7 +57,7 @@ jobs:
         if: always()
         with: { name: shots, path: shots }
       - name: Comparaison avec TetaNES
-        if: always()
+        if: github.event_name == 'workflow_dispatch'
         run: |
           git clone --depth 1 https://github.com/lukexor/tetanes ../tetanes
           export TETANES_BENCH_ROMS="$(cygpath -m "$PWD/../homebrew")" TETANES_BENCH_FRAMES=3600 TETANES_BENCH_ITERS=3 TETANES_BENCH_NO_AUDIO=1 TETANES_BENCH_NO_OUTPUT=1

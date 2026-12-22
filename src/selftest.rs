@@ -56,7 +56,7 @@ const _: () = {
     b.x::<0x4A>(0x8003, 0);
     b.x::<0x6A>(0x8004, 0);
     b.x::<0x8D>(0x8007, 0x234);
-    assert!(a.a == 0xA0 && a.a == b.a && a.pc == b.pc && a.cyc == b.cyc);
+    assert!(a.a == 0xA0 && a.a == b.a && a.cyc == b.cyc);
     assert!(a.flags() == b.flags() && b.ram[0x234] == 0xA0);
     // Overflow with a carry into bit 7 only.
     b.x::<0xA9>(0, 0x7F);
