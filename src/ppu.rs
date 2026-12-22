@@ -260,7 +260,12 @@ impl Nes {
             }
             if self.mask & 16 != 0 { self.sprites(&mut row, &opaque, y as i32, wide); }
         }
-        self.fb.split_at_mut(y * W).1.split_at_mut(W).0.copy_from_slice(row.split_at(PAD).1.split_at(W).0);
+        let line = self.fb.split_at_mut(y * W).1.split_at_mut(W).0;
+        line.copy_from_slice(row.split_at(PAD).1.split_at(W).0);
+        // Black and white, then the emphasis, whose red and green trade places in Europe.
+        if self.mask & 1 != 0 { let mut i = 0; while i < W { line[i] &= 0x30; i += 1; } }
+        let t = self.mask >> 5;
+        self.tint[y] = if self.pal50 { t & 4 | t >> 1 & 1 | (t & 1) << 1 } else { t };
     }
 
     /// Draws eight pixels at a time, already coloured.

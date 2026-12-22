@@ -1,6 +1,6 @@
 //! Famicom-style interface, drawn with the console's own palette: launcher, pause menu, settings.
 //! Nothing here depends on Windows, so that every screen can be drawn and tested anywhere.
-use crate::{parse, H, M, W};
+use crate::{filter::NAMES, parse, H, M, W};
 use std::path::{Path, PathBuf};
 
 pub type Screen = [u8; W * H];
@@ -89,13 +89,15 @@ fn key_name(k: u16) -> String {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Config {
     pub dir: PathBuf, pub full: bool, pub wide: bool,
+    /// Number in `filter::NAMES`.
+    pub filter: u8,
     /// 0 to 10.
     pub volume: u8,
     pub keys: [u16; 8],
     pub favorites: Vec<String>, pub recents: Vec<String>,
 }
 impl Default for Config {
-    fn default() -> Config { Config { dir: PathBuf::new(), full: false, wide: true, volume: 10, keys: DEFAULT_KEYS, favorites: vec![], recents: vec![] } }
+    fn default() -> Config { Config { dir: PathBuf::new(), full: false, wide: true, filter: 0, volume: 10, keys: DEFAULT_KEYS, favorites: vec![], recents: vec![] } }
 }
 impl Config {
     pub fn read(t: &str) -> Config {
@@ -105,6 +107,7 @@ impl Config {
                 "dossier" => c.dir = v.into(),
                 "plein_ecran" => c.full = v == "1",
                 "large" => c.wide = v == "1",
+                "filtre" => c.filter = v.parse().ok().filter(|&f| (f as usize) < NAMES.len()).unwrap_or(0),
                 "volume" => c.volume = v.parse().unwrap_or(10).min(10),
                 "touches" => {
                     let k: Vec<u16> = v.split(' ').filter_map(|k| k.parse().ok()).collect();
@@ -119,7 +122,7 @@ impl Config {
     }
     pub fn write(&self) -> String {
         let keys: Vec<String> = self.keys.iter().map(u16::to_string).collect();
-        let mut t = format!("dossier={}\nplein_ecran={}\nlarge={}\nvolume={}\ntouches={}\n", self.dir.display(), self.full as u8, self.wide as u8, self.volume, keys.join(" "));
+        let mut t = format!("dossier={}\nplein_ecran={}\nlarge={}\nfiltre={}\nvolume={}\ntouches={}\n", self.dir.display(), self.full as u8, self.wide as u8, self.filter, self.volume, keys.join(" "));
         for f in &self.favorites { t += &format!("favori={f}\n"); }
         for r in &self.recents { t += &format!("recent={r}\n"); }
         t
@@ -135,7 +138,7 @@ fn step(at: usize, n: usize, i: &Input) -> usize {
 #[derive(Clone, Copy, PartialEq)]
 enum Page { Settings, Keys }
 struct Settings { page: Page, at: usize, waiting: bool }
-const SETTINGS: usize = 4;
+const SETTINGS: usize = 5;
 
 impl Settings {
     fn new() -> Settings { Settings { page: Page::Settings, at: 0, waiting: false } }
@@ -146,7 +149,7 @@ impl Settings {
                 match i.key { Some(0x1B) => self.waiting = false, Some(k) => { c.keys[self.at] = k; self.waiting = false; } None => {} }
                 return false;
             }
-            if i.back { self.page = Page::Settings; self.at = 3; return false; }
+            if i.back { self.page = Page::Settings; self.at = 4; return false; }
             if i.ok { if self.at == 8 { c.keys = DEFAULT_KEYS; } else { self.waiting = true; } }
             self.at = step(self.at, 9, i);
             return false;
@@ -158,6 +161,7 @@ impl Settings {
                 0 => c.full = !c.full,
                 1 => c.volume = if less { c.volume.saturating_sub(1) } else if i.ok && c.volume == 10 { 0 } else { (c.volume + 1).min(10) },
                 2 => c.wide = !c.wide,
+                3 => { let n = NAMES.len() as u8; c.filter = (c.filter + if less { n - 1 } else { 1 }) % n; }
                 _ => if i.ok { self.page = Page::Keys; self.at = 0; return false; },
             }
         }
@@ -167,7 +171,8 @@ impl Settings {
     fn draw(&self, s: &mut Screen, c: &Config, tick: u32) {
         let lines: Vec<(String, String)> = if self.page == Page::Settings {
             vec![("PLEIN ECRAN".into(), if c.full { "OUI" } else { "NON" }.into()), ("VOLUME".into(), format!("{}/10", c.volume)),
-                ("IMAGE".into(), if c.wide { "16:9 ADAPTATIF" } else { "4:3 D'ORIGINE" }.into()), ("TOUCHES".into(), "...".into())]
+                ("IMAGE".into(), if c.wide { "16:9 ADAPTATIF" } else { "4:3 D'ORIGINE" }.into()),
+                ("FILTRE".into(), NAMES[c.filter as usize].into()), ("TOUCHES".into(), "...".into())]
         } else {
             (0..8).map(|b| (BUTTONS[b].into(), if self.waiting && b == self.at { "APPUYEZ...".into() } else { key_name(c.keys[b]) }))
                 .chain([("REMETTRE A ZERO".to_string(), String::new())]).collect()

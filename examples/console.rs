@@ -89,6 +89,18 @@ pub extern "C" fn touch(key: u32, x: i32, y: i32, press: bool) -> u32 {
 /// A bar code of `digits` figures goes through the reader.
 #[no_mangle]
 pub extern "C" fn swipe(code: f64, digits: usize) -> bool { unsafe { let t = format!("{code:0digits$}"); SIDES.iter_mut().all(|s| s.n.swipe(&t)) } }
+/// The picture through a filter, for a window `high` pixels tall: address, width and height in `SHOWN`.
+#[no_mangle]
+pub extern "C" fn filter(kind: u8, high: usize) -> *const usize {
+    unsafe {
+        let n = &SIDES[0].n;
+        let (w, h, dots) = FILTER.get_or_insert_with(Default::default).apply(kind, &n.fb, &n.tint, high);
+        SHOWN = [dots.as_ptr() as usize, w, h];
+        SHOWN.as_ptr()
+    }
+}
+static mut FILTER: Option<nes_recomp::filter::Filter> = None;
+static mut SHOWN: [usize; 3] = [0; 3];
 /// Runs one picture; 1 = pictures differ, 2 = sounds differ, 3 = both.
 #[no_mangle]
 pub extern "C" fn frame(pad: u8, both: bool) -> i32 {

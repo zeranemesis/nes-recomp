@@ -1,6 +1,6 @@
 //! Minimal Win32 front end: no dependency, and GDI does the scaling.
 use crate::ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen, DEFAULT_KEYS};
-use crate::{devices, load, repair, Entry, Misses, Nes, Table, COLORS, H, SAMPLE_RATE, W};
+use crate::{devices, filter::Filter, load, repair, Entry, Misses, Nes, Table, H, SAMPLE_RATE, W};
 use std::{ffi::c_void, mem::size_of, path::{Path, PathBuf}, ptr::null, sync::mpsc, time::{Duration, Instant}};
 
 type Ptr = *const c_void;
@@ -10,7 +10,7 @@ struct WndClass { style: u32, proc: extern "system" fn(Ptr, u32, usize, isize) -
 #[derive(Clone, Copy)]
 struct Msg { hwnd: Ptr, msg: u32, w: usize, l: isize, time: u32, x: i32, y: i32 }
 #[repr(C)]
-struct Dib { size: u32, w: i32, h: i32, planes: u16, bits: u16, comp: u32, image: u32, xp: i32, yp: i32, used: u32, important: u32, colors: [u32; 64] }
+struct Dib { size: u32, w: i32, h: i32, planes: u16, bits: u16, comp: u32, image: u32, xp: i32, yp: i32, used: u32, important: u32 }
 
 #[link(name = "user32")]
 extern "system" {
@@ -167,19 +167,19 @@ fn write_config(c: &Config) {
 /// Saved games belong to the title, whether it was recompiled or not.
 fn save_path(title: &str) -> PathBuf { config_path().with_file_name("sauvegardes").join(format!("{title}.sav")) }
 
-struct Window { hwnd: Ptr, dib: Dib, sound: Sound, pad: Pad, due: Instant, full: bool, place: [i32; 4], input: Input, held: u8, repeat: u32 }
+struct Window { hwnd: Ptr, dib: Dib, filter: Filter, kind: u8, sound: Sound, pad: Pad, due: Instant, full: bool, place: [i32; 4], input: Input, held: u8, repeat: u32 }
 
 impl Window {
     unsafe fn open(title: &str) -> Window {
         let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
         let (class, name) = (wide("nes-recomp"), wide(title));
-        let dib = Dib { size: 40, w: W as i32, h: -(H as i32), planes: 1, bits: 8, comp: 0, image: (W * H) as u32, xp: 0, yp: 0, used: 64, important: 0, colors: COLORS };
+        let dib = Dib { size: 40, w: W as i32, h: -(H as i32), planes: 1, bits: 32, comp: 0, image: 0, xp: 0, yp: 0, used: 0, important: 0 };
         SetProcessDPIAware();
         timeBeginPeriod(1);
         RegisterClassW(&WndClass { style: 3, proc, cls: 0, wnd: 0, inst: null(), icon: null(), cursor: LoadCursorW(null(), 32512 as Ptr), brush: null(), menu: null(), name: class.as_ptr() });
         let hwnd = CreateWindowExW(0, class.as_ptr(), name.as_ptr(), 0x10CF_0000, 100, 100, 1296, 759, null(), null(), null(), null());
         assert!(!hwnd.is_null(), "fenetre refusee par Windows");
-        Window { hwnd, dib, sound: Sound::open(), pad: Pad::open(), due: Instant::now(), full: false, place: [0; 4], input: Input::default(), held: 0, repeat: 0 }
+        Window { hwnd, dib, filter: Filter::default(), kind: 0, sound: Sound::open(), pad: Pad::open(), due: Instant::now(), full: false, place: [0; 4], input: Input::default(), held: 0, repeat: 0 }
     }
 
     /// Reads messages into `input`; false once the window is closed.
@@ -209,6 +209,7 @@ impl Window {
             DispatchMessageW(&m);
         }
         if cfg.full != self.full { self.set_full(cfg.full); }
+        self.kind = cfg.filter;
         true
     }
 
@@ -250,15 +251,18 @@ impl Window {
         }
     }
 
-    unsafe fn show(&self, fb: &Screen, shape: Shape) {
+    unsafe fn show(&mut self, fb: &Screen, tint: &[u8; H], shape: Shape) {
         let mut rc = [0; 4];
         GetClientRect(self.hwnd, &mut rc);
         let (cw, ch) = (rc[2], rc[3]);
         if cw <= 0 || ch <= 0 { return; }
         let (sw, x, y, w, h) = fit(cw, ch, shape);
+        let (fw, fh, dots) = self.filter.apply(self.kind, fb, tint, h as usize);
+        (self.dib.w, self.dib.h) = (fw as i32, -(fh as i32));
+        let k = (fw / W) as i32;
         let dc = GetDC(self.hwnd);
         SetStretchBltMode(dc, 3);
-        StretchDIBits(dc, x, y, w, h, (W as i32 - sw) / 2, 0, sw, H as i32, fb.as_ptr().cast(), &self.dib, 0, 0x00CC_0020);
+        StretchDIBits(dc, x, y, w, h, (W as i32 - sw) / 2 * k, 0, sw * k, fh as i32, dots.as_ptr().cast(), &self.dib, 0, 0x00CC_0020);
         for (bx, by, bw, bh) in [(0, 0, x, ch), (x + w, 0, cw - x - w, ch), (0, 0, cw, y), (0, y + h, cw, ch - y - h)] {
             if bw > 0 && bh > 0 { PatBlt(dc, bx, by, bw, bh, 0x42); }
         }
@@ -339,7 +343,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
             let choice = p.update(&w.input, cfg);
             screen.copy_from_slice(&g.n().fb);
             p.draw(&mut screen, cfg, title, tick);
-            w.show(&screen, shape);
+            w.show(&screen, &g.n().tint, shape);
             w.wait(TICK);
             match choice {
                 Choice::Stay => {}
@@ -381,7 +385,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         g.frame();
         let n = g.n();
         w.sound.play(&n.pcm[..n.pcm_len], cfg.volume);
-        w.show(&n.fb, shape);
+        w.show(&n.fb, &n.tint, shape);
         let period = if n.pal50 { Duration::from_nanos(19_997_194) } else { TICK }; // 50.007 Hz in Europe
         w.wait(period);
     };
@@ -515,7 +519,7 @@ pub fn launcher(tools: Tools) {
                 None => Err("..."),
             };
             l.draw(&mut screen, shown.map(|f| &*f));
-            w.show(&screen, Shape::Whole);
+            w.show(&screen, &[0; H], Shape::Whole);
             w.wait(TICK);
         }
         drop(jobs);

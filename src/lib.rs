@@ -8,6 +8,7 @@ mod cpu;
 mod boards;
 pub mod devices;
 mod fm;
+pub mod filter;
 mod mapper;
 mod ppu;
 mod rare;
@@ -105,7 +106,9 @@ pub struct Nes {
     hit_x: u64,
     pub pad: [u8; 4], shift: [u8; 2], strobe: bool,
     /// Device of the game (see `devices`), where the mouse points in `fb`, its button, and the other contacts pressed.
-    pub device: u8, pub aim: (i32, i32), pub trigger: bool, pub keys: u128,
+    pub device: u8,
+    /// Colour emphasis of each line: red, green, blue.
+    pub tint: [u8; H], pub aim: (i32, i32), pub trigger: bool, pub keys: u128,
     /// Bar code being read: its bits, how many, the time of each, and when it began.
     code: ([u128; 2], u64, u64, u64),
     serial: [u32; 2], device_row: u8, device_half: u8, device_out: u8,
@@ -293,7 +296,7 @@ impl Nes {
             cur: [Band { start: 0, sx: 0, sy: 0, wy: 0, world: 0, scrolled: false, left: false }; BANDS], cur_n: 0,
             old: [Band { start: 0, sx: 0, sy: 0, wy: 0, world: 0, scrolled: false, left: false }; BANDS], old_n: 0, epoch: 0,
             hit_x: ppu::NO_HIT,
-            pad: [0; 4], shift: [0; 2], strobe: false, device: devices::PADS, aim: (-99, -99), trigger: false, keys: 0,
+            pad: [0; 4], shift: [0; 2], strobe: false, device: devices::PADS, tint: [0; H], aim: (-99, -99), trigger: false, keys: 0,
             code: ([0; 2], 0, 1, 0), serial: [0; 2], device_row: 0, device_half: 0, device_out: 0,
             pal50: false, dendy: false, seen_at: [u32::MAX; SEEN], seen: [0; SEEN],
             open: [false; 2], uneven: [0; 2], on_line: [0; 240], oam_new: true, tall: false, tiles: [0; 56],
