@@ -33,6 +33,7 @@ impl Nes {
     pub(crate) const fn mapper_wr(&mut self, a: u16, v: u8) {
         self.sync();
         self.dmc_before_switch();
+        self.cells_stale = true; // pattern banks may change
         // These boards leave the ROM active during writes: both values meet on the bus.
         let v = if self.sub == 2 && matches!(self.mapper, 2 | 3 | 7) { v & self.rd(a) } else if self.mapper == 144 { v | self.rd(a) & 1 } else { v };
         // This one wires the MMC3 to the address lines only.

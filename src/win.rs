@@ -449,7 +449,9 @@ pub fn launcher(tools: Tools) {
                     write_config(&l.cfg);
                     let exe = tools.exe(&p);
                     if exe.is_file() {
-                        match std::process::Command::new(&exe).spawn() {
+                        // Our console is gone: there is nothing for the game to inherit.
+                        let none = std::process::Stdio::null;
+                        match std::process::Command::new(&exe).stdin(none()).stdout(none()).stderr(none()).spawn() {
                             Ok(mut child) => {
                                 ShowWindow(w.hwnd, 0);
                                 while matches!(child.try_wait(), Ok(None)) { if !w.poll(&mut l.cfg) { break; } std::thread::sleep(Duration::from_millis(50)); }

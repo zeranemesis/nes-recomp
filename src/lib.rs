@@ -98,6 +98,12 @@ pub struct Nes {
     /// Scenery already shown, by world position: `seen_at` tells which place a slot holds.
     seen_at: [u32; SEEN], seen: [u16; SEEN],
     /// The row of tiles being drawn, what it was fetched for, and whether video memory changed since.
+    /// Sides of a fixed screen that may go on into the margins; rows of the current picture that cannot.
+    open: [bool; 2], uneven: [u32; 2],
+    /// Sprites of each line, one bit each; sorted again when `oam_new` or the height changes.
+    on_line: [u64; 240], oam_new: bool, tall: bool,
+    /// Place in the pattern memory of each cell, and its palette.
+    tiles: [u32; 56],
     cells: [u16; 56], cells_for: [i32; 3], cells_stale: bool,
     /// NES colour indices (0..64).
     pub fb: [u8; W * H],
@@ -192,6 +198,7 @@ impl Nes {
             hit_x: ppu::NO_HIT,
             pad: [0; 2], shift: [0; 2], strobe: false, gun: false, aim: (-99, -99), trigger: false,
             pal50: false, seen_at: [u32::MAX; SEEN], seen: [0; SEEN],
+            open: [false; 2], uneven: [0; 2], on_line: [0; 240], oam_new: true, tall: false, tiles: [0; 56],
             cells: [0; 56], cells_for: [0; 3], cells_stale: true, fb: [0x0F; W * H],
         };
         n.set_next();
@@ -257,6 +264,7 @@ impl Nes {
     const fn io_wr(&mut self, a: u16, v: u8) {
         if a == 0x4014 {
             self.sync();
+            self.oam_new = true;
             let mut i = 0u16;
             while i < 256 {
                 self.oam[self.oam_addr.wrapping_add(i as u8) as usize] = self.rd((v as u16) << 8 | i);

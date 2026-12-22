@@ -7,11 +7,11 @@ pub(crate) const NO_HIT: u64 = u64::MAX / 2;
 const PAD: usize = 8;
 type Row = [u8; W + 2 * PAD];
 const ONES: u64 = 0x0101_0101_0101_0101;
-/// Spreads the bits of a pattern byte over eight pixels, leftmost first.
+/// Spreads the bits of a pattern byte into the masks of eight pixels, leftmost first.
 static SPREAD: [u64; 256] = {
     let mut t = [0; 256];
     let mut i = 0;
-    while i < 2048 { t[i / 8] |= ((i / 8 >> (7 - i % 8) & 1) as u64) << (i % 8 * 8); i += 1; }
+    while i < 2048 { t[i / 8] |= ((i / 8 >> (7 - i % 8) & 1) as u64 * 0xFF) << (i % 8 * 8); i += 1; }
     t
 };
 #[inline(always)]
@@ -51,7 +51,14 @@ impl Nes {
             let on = self.mask & 0x18 != 0;
             match self.ev {
                 240 => {
-                    if self.cur_n > 0 { self.old = self.cur; self.old_n = self.cur_n; self.cur_n = 0; }
+                    if self.cur_n > 0 {
+                        self.old = self.cur;
+                        self.old_n = self.cur_n;
+                        self.cur_n = 0;
+                        // A margin made of odd rows looks worse than a plain one.
+                        self.open = [self.uneven[0].count_ones() <= 3, self.uneven[1].count_ones() <= 3];
+                        self.uneven = [0; 2];
+                    }
                     self.frame += 1;
                     self.status |= 0x80;
                     if self.ctrl & 0x80 != 0 {
@@ -203,7 +210,7 @@ impl Nes {
             }
             1 => self.mask = v,
             3 => self.oam_addr = v,
-            4 => { self.oam[self.oam_addr as usize] = v; self.oam_addr = self.oam_addr.wrapping_add(1); }
+            4 => { self.oam_new = true; self.oam[self.oam_addr as usize] = v; self.oam_addr = self.oam_addr.wrapping_add(1); }
             5 => {
                 if self.latch { self.ta = self.ta & 0x0C1F | (w & 7) << 12 | (w & 0xF8) << 2; }
                 else { self.ta = self.ta & !31 | w >> 3; self.fx = v & 7; }
@@ -252,7 +259,7 @@ impl Nes {
         self.fb.split_at_mut(y * W).1.split_at_mut(W).0.copy_from_slice(row.split_at(PAD).1.split_at(W).0);
     }
 
-    /// Draws eight pixels at a time, already coloured: one multiplication per palette entry.
+    /// Draws eight pixels at a time, already coloured.
     const fn background<const SPECIAL: bool>(&mut self, row: &mut Row, opaque: &mut Row, cam: i32, y: usize, place: i32, near: bool, wide: bool) {
         let m = M as i32;
         // Games with a single-width map hide the column they are redrawing under the left mask.
@@ -267,45 +274,54 @@ impl Nes {
         let extended = SPECIAL && self.mapper == 5 && self.m5[4] & 3 == 1;
         let latches = SPECIAL && self.mapper != 5;
         let first = (cam + x0) >> 3;
-        let key = [cam, place, (pages[0] | pages[1] << 4 | ty | (hidden as usize) << 5 | (wide as usize) << 6) as i32];
+        let key = [cam, place, (pages[0] | pages[1] << 4 | ty | (hidden as usize) << 5 | (wide as usize) << 6 | table as usize >> 5) as i32];
         let old = self.cells_for;
         if mark || y == 0 || self.cells_stale || key[0] != old[0] || key[1] != old[1] || key[2] != old[2] {
             self.cells_for = key;
             self.cells_stale = false;
-            self.fetch_row(first, x1, ty, pages, from, mark);
+            self.fetch_row(first, x1, ty, pages, from, mark, table);
         }
-        let mut wc = first;
-        loop {
-            let x = wc * 8 - cam;
-            if x >= x1 { break; }
-            let cell = self.cells[(wc - first) as usize];
-            if cell != NOTHING {
-                let (tile, p) = (cell & 0xFF, (cell >> 8 & 12) as usize);
-                let t = table | tile << 4 | fy;
-                let (mut p, mut lo, mut hi) = (p, self.chr_rd(t), self.chr_rd(t + 8));
-                if extended && cell & LIVE != 0 {
-                    // MMC5 extended attributes: one bank and one palette per tile.
-                    let e = self.vram[0x800 | ty << 5 | (wc & 31) as usize];
-                    let o = ((e as usize & 0x3F | (self.m5[0x30] as usize & 3) << 6) * 0x1000 + (tile << 4 | fy) as usize) % self.chr_len();
-                    (lo, hi) = (self.chr_at(o), self.chr_at(o + 8));
-                    p = (e as usize >> 6) << 2;
+        let back = self.pal[0] as u64 * ONES;
+        let mut colors = [[0; 3]; 4];
+        let mut i = 0;
+        while i < 12 { colors[i / 3][i % 3] = self.pal[i / 3 * 4 + i % 3 + 1] as u64 * ONES; i += 1; }
+        // The first tile starts 0 to 7 pixels before the margin.
+        let start = (first * 8 - cam + m + PAD as i32) as usize;
+        let (row8, _) = row.split_at_mut(start).1.as_chunks_mut::<8>();
+        let (opaque8, _) = opaque.split_at_mut(start).1.as_chunks_mut::<8>();
+        i = 0;
+        while i < row8.len() && i < opaque8.len() && i < 56 {
+            let tile = self.tiles[i];
+            if tile != u32::MAX {
+                let (mut p, lo, hi);
+                if SPECIAL {
+                    let cell = self.cells[i];
+                    let t = table | (cell & 0xFF) << 4 | fy;
+                    p = (tile & 3) as usize;
+                    let x = (first + i as i32) * 8 - cam;
+                    if extended && cell & LIVE != 0 {
+                        // MMC5 extended attributes: one bank and one palette per tile.
+                        let e = self.vram[0x800 | ty << 5 | (first + i as i32 & 31) as usize];
+                        let o = ((e as usize & 0x3F | (self.m5[0x30] as usize & 3) << 6) * 0x1000 + (t & 0xFFF) as usize) % self.chr_len();
+                        (lo, hi) = (self.chr_at(o), self.chr_at(o + 8));
+                        p = e as usize >> 6;
+                    } else { (lo, hi) = (self.chr_rd(t), self.chr_rd(t + 8)); }
+                    if latches && x > from && x < 256 { self.mmc2_latch(t); }
+                } else {
+                    p = (tile & 3) as usize;
+                    let o = (tile & !15) as usize | fy as usize;
+                    (lo, hi) = if o | 8 < self.chr.len() { (self.chr[o], self.chr[o | 8]) } else { (self.chr_at(o), self.chr_at(o | 8)) };
                 }
-                if latches && x > from && x < 256 { self.mmc2_latch(t); }
-                let (lo, hi) = (SPREAD[lo as usize], SPREAD[hi as usize]);
-                let any = lo | hi;
-                if any != 0 {
-                    let color = (ONES & !any) * self.pal[0] as u64 + (lo & !hi) * self.pal[p + 1] as u64
-                        + (hi & !lo) * self.pal[p + 2] as u64 + (lo & hi) * self.pal[p + 3] as u64;
-                    let i = (x + m + PAD as i32) as usize;
-                    put(row, i, color);
-                    put(opaque, i, any);
+                if lo | hi != 0 {
+                    let (lo, hi, c) = (SPREAD[lo as usize], SPREAD[hi as usize], &colors[p]);
+                    row8[i] = (back & !(lo | hi) | c[0] & lo & !hi | c[1] & hi & !lo | c[2] & lo & hi).to_le_bytes();
+                    opaque8[i] = (lo | hi).to_le_bytes();
                 }
             }
-            wc += 1;
+            i += 1;
         }
         // Tiles overlap the edges of a plain picture by up to 7 pixels.
         if !wide {
-            let back = self.pal[0] as u64 * ONES;
             let plain = self.cells[((cam >> 3) - first) as usize - 1] == NOTHING;
             if plain { put(row, M, back); }
             if self.cells[((cam + 255 >> 3) - first) as usize + 1] == NOTHING { put(row, PAD + M + 256, back); }
@@ -316,7 +332,7 @@ impl Nes {
     /// Tiles and palettes of a row, used for its 8 lines: what the console holds,
     /// else what was last seen at this place of the level.
     #[inline(never)]
-    const fn fetch_row(&mut self, first: i32, x1: i32, ty: usize, pages: [usize; 2], from: i32, mark: bool) {
+    const fn fetch_row(&mut self, first: i32, x1: i32, ty: usize, pages: [usize; 2], from: i32, mark: bool, table: u16) {
         let [cam, place, flags] = self.cells_for;
         let (hidden, wide) = (flags & 0x20 != 0, flags & 0x40 != 0);
         let mut i = 0;
@@ -342,25 +358,40 @@ impl Nes {
             } else if wide && self.seen_at[slot] == here { self.seen[slot] } else { NOTHING };
             i += 1;
         }
-        if !wide && !(self.mapper == 5 && self.m5[4] & 3 == 1) { self.extend(first, cam); }
+        if !wide && !(self.mapper == 5 && self.m5[4] & 3 == 1) { self.extend(first, cam, ty); }
+        i = 0;
+        while i < 56 {
+            let cell = self.cells[i];
+            let t = table | (cell & 0xFF) << 4;
+            self.tiles[i] = if cell == NOTHING { u32::MAX } else { (self.chr_map[(t >> 10) as usize] + (t & 0x3F0) as usize) as u32 | (cell >> 10 & 3) as u32 };
+            i += 1;
+        }
     }
 
-    /// Fixed screens: a side whose tiles repeat, one or two columns wide, goes on into the margin.
-    const fn extend(&mut self, first: i32, cam: i32) {
+    /// Fixed screens: a side whose tiles repeat, one or two columns wide, goes on into the margin,
+    /// provided that nearly every row of the previous picture did.
+    const fn extend(&mut self, first: i32, cam: i32, ty: usize) {
         let c = &mut self.cells;
         // The left mask often hides an unfinished column.
         let mut i = ((cam >> 3) - first) as usize + (self.mask & 2 == 0) as usize;
-        if c[i] == c[i + 2] && c[i + 1] == c[i + 3] { while i > 0 { i -= 1; c[i] = c[i + 2]; } }
+        if c[i] != c[i + 2] || c[i + 1] != c[i + 3] { self.uneven[0] |= 1 << ty; }
+        else if self.open[0] { while i > 0 { i -= 1; c[i] = c[i + 2]; } }
         let mut i = ((cam + 255 >> 3) - first) as usize;
-        if c[i] == c[i - 2] && c[i - 1] == c[i - 3] { while i < 55 { i += 1; c[i] = c[i - 2]; } }
+        if c[i] != c[i - 2] || c[i - 1] != c[i - 3] { self.uneven[1] |= 1 << ty; }
+        else if self.open[1] { while i < 55 { i += 1; c[i] = c[i - 2]; } }
     }
 
     const fn sprites(&mut self, row: &mut Row, opaque: &Row, y: i32, wide: bool) {
         let tall = self.ctrl & 0x20 != 0;
         let h = if tall { 16 } else { 8 };
+        if self.oam_new || self.tall != tall { self.sort_sprites(tall, h as usize); }
+        let mut left = self.on_line[y as usize];
+        if left == 0 { return; }
         let mut taken = [false; W + 2 * PAD];
-        let (mut i, mut count, mut first, mut same) = (0, 0, 0, true);
-        while i < 64 {
+        let (mut count, mut first, mut same) = (0, 0, true);
+        while left != 0 {
+            let i = left.trailing_zeros() as usize;
+            left &= left - 1;
             let o = i * 4;
             let mut r = y - 1 - self.oam[o] as i32;
             if r >= 0 && r < h {
@@ -392,6 +423,19 @@ impl Nes {
                     b += 1;
                 }
             }
+        }
+    }
+
+    /// Which sprites each line shows, worked out once per picture.
+    #[inline(never)]
+    const fn sort_sprites(&mut self, tall: bool, h: usize) {
+        (self.oam_new, self.tall) = (false, tall);
+        self.on_line = [0; 240];
+        let mut i = 0;
+        while i < 64 {
+            let mut y = self.oam[i * 4] as usize + 1;
+            let end = y + h;
+            while y < end && y < 240 { self.on_line[y] |= 1 << i; y += 1; }
             i += 1;
         }
     }
