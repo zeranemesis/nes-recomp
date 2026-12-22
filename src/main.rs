@@ -21,7 +21,7 @@ fn decode(prg: &[u8], off: usize, pc: u16, odd: bool) -> Option<Ins> {
 
 /// Instructions after which the bank being executed or the pending interrupts may have changed.
 fn may_switch(r: &Rom, i: &Ins) -> bool {
-    let store = matches!(i.op, 0x81 | 0x8C | 0x8D | 0x8E | 0x91 | 0x99 | 0x9D | 0x9C | 0x9E)
+    let store = matches!(i.op, 0x81 | 0x8C | 0x8D | 0x8E | 0x91 | 0x99 | 0x9D | 0x93 | 0x9B | 0x9C | 0x9E | 0x9F)
         || i.op & 7 == 6 && i.op & 0xC0 != 0x80 && len(i.op) == 3
         || i.op & 3 == 3 && i.op & 0xE0 != 0xA0 && (len(i.op) == 3 || i.op & 0xF == 3);
     if matches!(i.op, 0x28 | 0x58) || store && len(i.op) == 3 && matches!(i.arg, 0x2000 | 0x4010 | 0x4014 | 0x4015 | 0x4017) { return true; }
