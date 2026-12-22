@@ -252,3 +252,27 @@ const _: () = {
     n.wr(0x4015, 0);
     assert!(n.apu_status() & 1 == 0);
 };
+
+// Scenery already shown stays in the margin after a single-width map has been redrawn for what comes next.
+const _: () = {
+    let mut n = scene(0);
+    n.ppu_wr(1, 0x0A);
+    let mut x = 0;
+    while x <= 40 { scroll(&mut n, x); frame(&mut n); x += 8; }
+    ppu(&mut n, 0x2001, 0);
+    scroll(&mut n, 40);
+    n.ppu_wr(1, 0x0A);
+    frame(&mut n);
+    assert!(n.fb[M + 8 - 40] == 0x16);        // tile 1, remembered on the left
+    assert!(n.fb[M + 33 * 8 - 40] == 0x21);   // same cell of the map, now showing tile 33
+};
+
+// European timing: 312 lines at 3.2 dots per cycle.
+const _: () = {
+    let mut n = scene(1);
+    n.europe();
+    frame(&mut n);
+    let c = n.cyc;
+    frame(&mut n);
+    assert!(n.cyc - c >= 33247 && n.cyc - c <= 33248);
+};

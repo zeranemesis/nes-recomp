@@ -2,7 +2,6 @@ use crate::{Band, Nes, BANDS, M, W};
 
 pub(crate) const NO_HIT: u64 = u64::MAX / 2;
 
-const FRAME_DOTS: u64 = 341 * 262;
 
 /// Room for tiles that overlap the edges of a line.
 const PAD: usize = 8;
@@ -22,8 +21,15 @@ const fn put(row: &mut Row, i: usize, v: u64) {
 
 /// Dot of each PPU event: 240 visible lines, vblank, flag clear, pre-render line.
 // shortcut: whole lines are drawn at dot 257, so register writes in mid-line apply to the whole line.
-pub(crate) const fn ev_dot(ev: u16) -> u64 {
-    match ev { 240 => 241 * 341 + 1, 241 => 261 * 341 + 1, 242 => 261 * 341 + 257, l => l as u64 * 341 + 257 }
+impl Nes {
+    const fn lines(&self) -> u64 { if self.pal50 { 312 } else { 262 } }
+    pub(crate) const fn ev_dot(&self, ev: u16) -> u64 {
+        let last = (self.lines() - 1) * 341;
+        match ev { 240 => 241 * 341 + 1, 241 => last + 1, 242 => last + 257, l => l as u64 * 341 + 257 }
+    }
+    /// First CPU clock at or after a dot: 3 dots per cycle, 3.2 on European consoles.
+    pub(crate) const fn clock_at(&self, dot: u64) -> u64 { if self.pal50 { (dot * 5).div_ceil(16) } else { dot.div_ceil(3) } }
+    const fn dot(&self) -> u64 { if self.pal50 { self.cyc * 16 / 5 } else { self.cyc * 3 } }
 }
 
 /// Shortest signed distance between two scroll positions on the 512-pixel ring.
@@ -50,8 +56,8 @@ impl Nes {
                 }
             }
             self.ev += 1;
-            if self.ev == 243 { self.ev = 0; self.frame_start += FRAME_DOTS; }
-            self.next = (self.frame_start + ev_dot(self.ev)).div_ceil(3);
+            if self.ev == 243 { self.ev = 0; self.frame_start += 341 * self.lines(); }
+            self.next = self.clock_at(self.frame_start + self.ev_dot(self.ev));
             self.set_limit();
         }
     }
@@ -77,7 +83,7 @@ impl Nes {
     }
 
     /// Finds the band of line `y`, following each band's camera from the previous frame.
-    const fn band(&mut self, y: i32, sx: i32) -> Option<Band> {
+    const fn band(&mut self, y: i32, sx: i32, sy: i32) -> Option<Band> {
         if self.cur_n > 0 && self.cur[self.cur_n - 1].sx == sx { return Some(self.cur[self.cur_n - 1]); }
         if self.cur_n == BANDS { return None; }
         // Same band = small move, then closest on screen (a status bar at 0 must not capture the playfield).
@@ -90,10 +96,13 @@ impl Nes {
         let b = if best < BANDS {
             let o = self.old[best];
             let d = ring(sx, o.sx);
-            Band { start: y, sx, world: o.world + d, scrolled: o.scrolled || d != 0, left: if d == 0 { o.left } else { d < 0 } }
+            // A vertical jump leads to another place of the memorised map.
+            let dy = (sy - o.sy + 720) % 480 - 240;
+            let wy = o.wy + if dy.abs() <= 16 { dy } else { dy + 4800 };
+            Band { start: y, sx, sy, wy, world: o.world + d, scrolled: o.scrolled || d != 0, left: if d == 0 { o.left } else { d < 0 } }
         } else {
             if self.old_n > 0 { self.new_scene(); }
-            Band { start: y, sx, world: self.epoch + sx, scrolled: false, left: false }
+            Band { start: y, sx, sy, wy: sy, world: self.epoch + sx, scrolled: false, left: false }
         };
         self.cur[self.cur_n] = b;
         self.cur_n += 1;
@@ -104,9 +113,9 @@ impl Nes {
     const fn poll_hit(&mut self) {
         let line = self.frame_start + self.ev as u64 * 341;
         let r = self.ev as i32 - 1 - self.oam[0] as i32;
-        if self.ev < 240 && self.status & 0x40 == 0 && self.mask & 0x18 == 0x18 && r >= 0 && r < 16 && self.cyc * 3 >= line {
+        if self.ev < 240 && self.status & 0x40 == 0 && self.mask & 0x18 == 0x18 && r >= 0 && r < 16 && self.dot() >= line {
             self.line(self.ev as usize);
-            if self.cyc * 3 >= line + self.hit_x + 2 { self.status |= 0x40; }
+            if self.dot() >= line + self.hit_x + 2 { self.status |= 0x40; }
         }
     }
 
@@ -186,15 +195,16 @@ impl Nes {
         if self.mask & 0x18 != 0 {
             let mut opaque = [0u8; W + 2 * PAD];
             let sx = ((self.va >> 5 & 32 | self.va & 31) << 3) as i32 + self.line_fx as i32;
-            let band = self.band(y as i32, sx);
+            let sy = ((self.va >> 11 & 1) * 240 + (self.va >> 5 & 31) * 8 + (self.va >> 12 & 7)) as i32;
+            let band = self.band(y as i32, sx, (sy + 480 - y as i32) % 480);
             // A band that never scrolled (status bar, menu) keeps plain margins.
-            let wide = matches!(band, Some(Band { scrolled: true, .. })) && self.nt[0] != self.nt[1];
+            let wide = matches!(band, Some(Band { scrolled: true, .. }));
             if self.mask & 8 != 0 {
-                let cam = if let Some(b) = band {
+                let (cam, place) = if let Some(b) = band {
                     if self.va >> 12 == 0 || y == 0 { self.rows[(self.va >> 5 & 31) as usize] = (b.world >> 3, b.left); }
-                    b.world
-                } else { sx };
-                self.background(&mut row, &mut opaque, cam, y, band.is_some(), wide);
+                    (b.world, b.wy + y as i32)
+                } else { (sx, 0) };
+                self.background(&mut row, &mut opaque, cam, y, place >> 3, band.is_some(), wide);
             }
             if self.mask & 16 != 0 { self.sprites(&mut row, &opaque, y as i32, wide); }
         }
@@ -202,8 +212,11 @@ impl Nes {
     }
 
     /// Draws eight pixels at a time, already coloured: one multiplication per palette entry.
-    const fn background(&mut self, row: &mut Row, opaque: &mut Row, cam: i32, y: usize, near: bool, wide: bool) {
+    const fn background(&mut self, row: &mut Row, opaque: &mut Row, cam: i32, y: usize, place: i32, near: bool, wide: bool) {
         let m = M as i32;
+        // Games with a single-width map hide the column they are redrawing under the left mask.
+        let hidden = wide && self.mask & 2 == 0 && self.nt[0] == self.nt[1];
+        let from = if hidden { 0 } else { -8 };
         let (x0, x1) = if wide { (-m, 256 + m) } else { (0, 256) };
         let (ty, fy) = ((self.va >> 5 & 31) as usize, self.va >> 12 & 7);
         let table = (self.ctrl as u16 & 0x10) << 8;
@@ -217,15 +230,25 @@ impl Nes {
             let col = (wc & 31) as usize;
             let page = pages[(wc >> 5 & 1) as usize];
             let ti = (page | ty << 5 | col) & 0xFFF;
-            let visible = x > -8 && x < 256;
-            if visible && mark { self.tags[ti] = wc as i16; }
-            if visible || self.tags[ti] == wc as i16 {
-                let t = table | (self.vram[ti] as u16) << 4 | fy;
+            let visible = x > from && x < 256;
+            let slot = (wc & 511) as usize | (place & 63) as usize * 512;
+            let here = (wc as u32 & 0xFFFF) << 16 | place as u32 & 0xFFFF;
+            // What the console holds, else what was last seen at this place of the level.
+            let live = visible || self.tags[ti] == wc as i16 && !(hidden && x > -8 && x <= 0);
+            if live || wide && self.seen_at[slot] == here {
+                let (tile, p) = if live {
+                    let at = self.vram[(page | 0x3C0 | ty >> 2 << 3 | col >> 2) & 0xFFF];
+                    (self.vram[ti] as u16, ((at >> ((ty & 2) << 1 | col & 2) & 3) << 2) as usize)
+                } else { (self.seen[slot] & 0xFF, (self.seen[slot] >> 8) as usize) };
+                if visible && mark {
+                    self.tags[ti] = wc as i16;
+                    self.seen_at[slot] = here;
+                    self.seen[slot] = tile | (p as u16) << 8;
+                }
+                let t = table | tile << 4 | fy;
                 let (lo, hi) = (SPREAD[self.chr_rd(t) as usize], SPREAD[self.chr_rd(t + 8) as usize]);
                 let any = lo | hi;
                 if any != 0 {
-                    let at = self.vram[(page | 0x3C0 | ty >> 2 << 3 | col >> 2) & 0xFFF];
-                    let p = ((at >> ((ty & 2) << 1 | col & 2) & 3) << 2) as usize;
                     let color = (ONES & !any) * self.pal[0] as u64 + (lo & !hi) * self.pal[p + 1] as u64
                         + (hi & !lo) * self.pal[p + 2] as u64 + (lo & hi) * self.pal[p + 3] as u64;
                     let i = (x + m + PAD as i32) as usize;

@@ -139,9 +139,12 @@ fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)]) -> (String, usize) {
 }
 
 fn build(out: &Path, path: &Path) -> Result<String, String> {
-    let rom = fs::read(path).map_err(|e| e.to_string())?;
-    let r = parse(&rom)?;
+    let mut rom = fs::read(path).map_err(|e| e.to_string())?;
     let title = path.file_stem().ok_or("nom de fichier")?.to_string_lossy();
+    // Few headers tell European games apart, but file names do.
+    if ["(E)", "(Europe", "(PAL", "(Germany", "(France", "(Spain", "(Italy", "(Sweden", "(Australia"].iter().any(|k| title.contains(k))
+        && rom.len() > 16 && rom[7] & 0x0C != 8 { rom[9] |= 1; }
+    let r = parse(&rom)?;
     let mut name: String = title.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     name.insert_str(0, "nes-");
     let dir = out.join(&name);
@@ -192,7 +195,7 @@ mod tests {
         prg[..11].copy_from_slice(&[0xA2, 3, 0xCA, 0xD0, 0xFD, 0x20, 0x10, 0x80, 0x4C, 0x08, 0x80]);
         prg[0x10] = 0x60;
         for v in [0x3FFA, 0x3FFC, 0x3FFE] { prg[v + 1] = 0x80; }
-        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0 };
+        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, pal: false };
         let got: Vec<_> = discover(&r, &[]).into_iter().collect();
         assert_eq!(got, [(0, 0x8000), (2, 0x8002), (8, 0x8008), (0x10, 0x8010)]);
         let (code, n) = generate(&r, "t", &[]);
@@ -207,7 +210,7 @@ mod tests {
         let mut prg = vec![0u8; 0x4000];
         prg[..5].copy_from_slice(&[0xA5, 0x10, 0xF0, 0xFC, 0x60]); // LDA $10; BEQ $8000; RTS
         for v in [0x3FFA, 0x3FFC, 0x3FFE] { prg[v + 1] = 0x80; }
-        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0 };
+        let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, pal: false };
         assert!(generate(&r, "t", &[]).0.contains("if n.pc!=0x8004{n.idle(6);if n.pc==0x8000"));
     }
 }

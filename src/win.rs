@@ -147,7 +147,7 @@ pub fn run(rom: &'static [u8], blocks: &[Entry], title: &str) {
         let hwnd = CreateWindowExW(0, class.as_ptr(), name.as_ptr(), 0x10CF_0000, 100, 100, 1296, 759, null(), null(), null(), null());
         assert!(!hwnd.is_null(), "fenetre refusee par Windows");
         let (mut sound, mut pad) = (Sound::open(), Pad::open());
-        let period = Duration::from_nanos(16_639_267); // 60.0988 Hz
+        let period = Duration::from_nanos(if n.pal50 { 19_997_194 } else { 16_639_267 }); // 50.007 or 60.0988 Hz
         let mut due = Instant::now();
         let mut m: Msg = std::mem::zeroed();
         'game: loop {

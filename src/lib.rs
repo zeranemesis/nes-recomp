@@ -21,7 +21,7 @@ pub const H: usize = 240;
 pub const M: usize = (W - 256) / 2;
 
 /// Longest block, in cycles: shorter than a scanline, so that a block never runs past two events.
-pub const MAX_CYCLES: u64 = 108;
+pub const MAX_CYCLES: u64 = 100;
 
 pub type Block = fn(&mut Nes);
 /// (PRG offset, CPU address, code)
@@ -31,11 +31,15 @@ pub type Entry = (u32, u16, Block);
 #[derive(Clone, Copy)]
 struct Band {
     start: i32, sx: i32,
+    /// Vertical scroll of the band brought back to line 0, and its unwrapped position.
+    sy: i32, wy: i32,
     /// Unwrapped camera position in pixels; always equals `sx` modulo 512.
     world: i32,
     scrolled: bool, left: bool,
 }
 const BANDS: usize = 16;
+/// 512 columns by 64 rows of remembered tiles.
+const SEEN: usize = 512 * 64;
 
 pub struct Nes {
     pub a: u8, pub x: u8, pub y: u8, pub sp: u8, pub pc: u16,
@@ -67,11 +71,15 @@ pub struct Nes {
     /// First sprite-0 collision on the line being drawn (`NO_HIT` if none).
     hit_x: u64,
     pub pad: [u8; 2], shift: [u8; 2], strobe: bool,
+    /// European console: slower CPU, 50 pictures per second.
+    pub pal50: bool,
+    /// Scenery already shown, by world position: `seen_at` tells which place a slot holds.
+    seen_at: [u32; SEEN], seen: [u16; SEEN],
     /// NES colour indices (0..64).
     pub fb: [u8; W * H],
 }
 
-pub struct Rom<'a> { pub prg: &'a [u8], pub chr: &'a [u8], pub mapper: u8, pub flags: u8 }
+pub struct Rom<'a> { pub prg: &'a [u8], pub chr: &'a [u8], pub mapper: u8, pub flags: u8, pub pal: bool }
 
 pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
     if rom.len() < 16 || &rom[..4] != b"NES\x1a" { return Err("pas un fichier iNES".into()); }
@@ -81,7 +89,8 @@ pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
     let c = p + rom[4] as usize * 0x4000;
     let e = c + rom[5] as usize * 0x2000;
     if rom[4] == 0 || rom.len() < e { return Err("ROM tronquee".into()); }
-    Ok(Rom { prg: &rom[p..c], chr: &rom[c..e], mapper, flags: rom[6] })
+    Ok(Rom { prg: &rom[p..c], chr: &rom[c..e], mapper, flags: rom[6],
+        pal: if rom[7] & 0x0C == 8 { rom[12] & 3 == 1 } else { rom[9] & 1 != 0 } })
 }
 
 type Table = Vec<Option<(u16, Block)>>;
@@ -90,7 +99,9 @@ pub fn load(rom: &'static [u8], blocks: &[Entry]) -> Result<(Box<Nes>, Table), S
     let r = parse(rom)?;
     let mut table = vec![None; r.prg.len()];
     for &(off, pc, f) in blocks { table[off as usize] = Some((pc, f)); }
-    Ok((Box::new(Nes::new(r.prg, r.chr, r.mapper, r.flags)), table))
+    let mut n = Box::new(Nes::new(r.prg, r.chr, r.mapper, r.flags));
+    if r.pal { n.europe(); }
+    Ok((n, table))
 }
 
 /// Entry point of a game: a window, or `--bench <frames> [image.bmp]` without one.
@@ -129,12 +140,13 @@ impl Nes {
             ctrl: 0, mask: 0, status: 0, oam_addr: 0, buf: 0, va: 0, ta: 0, fx: 0, line_fx: 0, latch: false,
             ev: 0, frame_start: 0, frame: 0,
             tags: [i16::MIN; 0x1000], rows: [(0, false); 32],
-            cur: [Band { start: 0, sx: 0, world: 0, scrolled: false, left: false }; BANDS], cur_n: 0,
-            old: [Band { start: 0, sx: 0, world: 0, scrolled: false, left: false }; BANDS], old_n: 0, epoch: 0,
+            cur: [Band { start: 0, sx: 0, sy: 0, wy: 0, world: 0, scrolled: false, left: false }; BANDS], cur_n: 0,
+            old: [Band { start: 0, sx: 0, sy: 0, wy: 0, world: 0, scrolled: false, left: false }; BANDS], old_n: 0, epoch: 0,
             hit_x: ppu::NO_HIT,
-            pad: [0; 2], shift: [0; 2], strobe: false, fb: [0x0F; W * H],
+            pad: [0; 2], shift: [0; 2], strobe: false,
+            pal50: false, seen_at: [u32::MAX; SEEN], seen: [0; SEEN], fb: [0x0F; W * H],
         };
-        n.next = ppu::ev_dot(0).div_ceil(3);
+        n.next = n.clock_at(n.ev_dot(0));
         n.limit = n.next;
         n.mapper_reset(flags & 1 != 0);
         n.pc = n.rd16(0xFFFC);

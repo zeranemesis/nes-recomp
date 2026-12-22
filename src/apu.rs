@@ -3,11 +3,17 @@
 use crate::Nes;
 
 pub const SAMPLE_RATE: u32 = 48000;
-/// Samples per CPU cycle, 24-bit fixed point.
-const STEP: u64 = ((SAMPLE_RATE as u64) << 24) / 1_789_773;
+/// Samples per CPU cycle, 24-bit fixed point: American then European console.
+const STEP: [u64; 2] = [((SAMPLE_RATE as u64) << 24) / 1_789_773, ((SAMPLE_RATE as u64) << 24) / 1_662_607];
 const LEN: [u8; 32] = [10,254,20,2,40,4,80,6,160,8,60,10,14,12,26,14,12,16,24,18,48,20,96,22,192,24,72,26,16,28,32,30];
-const NOISE: [u16; 16] = [4,8,16,32,64,96,128,160,202,254,380,508,762,1016,2034,4068];
-const DMC: [u16; 16] = [428,380,340,320,286,254,226,214,190,160,142,128,106,84,72,54];
+const NOISE: [[u16; 16]; 2] = [
+    [4,8,16,32,64,96,128,160,202,254,380,508,762,1016,2034,4068],
+    [4,8,14,30,60,88,118,148,188,236,354,472,708,944,1890,3778]];
+const DMC: [[u16; 16]; 2] = [
+    [428,380,340,320,286,254,226,214,190,160,142,128,106,84,72,54],
+    [398,354,316,298,276,236,210,198,176,148,132,118,98,78,66,50]];
+/// Sequencer steps: two quarters, third quarter, last clock of the short and long sequences.
+const SEQ: [[u64; 5]; 2] = [[7457, 14913, 22371, 29829, 37281], [8313, 16627, 24939, 33253, 41565]];
 const DUTY: [u8; 4] = [0x40, 0x60, 0x78, 0x9F];
 const GAIN: [i32; 5] = [195, 195, 221, 128, 87];
 const FRAME_IRQ: u8 = 2;
@@ -25,6 +31,8 @@ struct Chan {
 
 pub(crate) struct Apu {
     ch: [Chan; 4],
+    /// 1 on European consoles: index of the tables above.
+    pal: usize,
     now: u64, seq_base: u64, seq: usize, five: bool, inhibit: bool,
     linear: u8, linear_set: u8, linear_reload: bool,
     lfsr: u16, noise_short: bool,
@@ -37,7 +45,7 @@ impl Apu {
     pub const fn new() -> Apu {
         const C: Chan = Chan { at: 0, period: 0, step: 0, len: 0, halt: false, on: false, vol: 0, start: false, div: 0, decay: 0, sweep: 0, sweep_div: 0, sweep_reload: false, out: 0 };
         Apu {
-            ch: [C; 4], now: 0, seq_base: 0, seq: 0, five: false, inhibit: false,
+            ch: [C; 4], pal: 0, now: 0, seq_base: 0, seq: 0, five: false, inhibit: false,
             linear: 0, linear_set: 0, linear_reload: false, lfsr: 1, noise_short: false,
             dmc_at: 0, dmc_ctrl: 0, dmc_addr: 0, dmc_len: 0, dmc_ptr: 0xC000, dmc_left: 0,
             dmc_buf: None, dmc_bits: 8, dmc_shift: 0, dmc_quiet: true, dmc_level: 0, dmc_out: 0,
@@ -46,12 +54,13 @@ impl Apu {
     }
 
     const fn seq_time(&self) -> u64 {
-        self.seq_base + match self.seq { 0 => 7457, 1 => 14913, 2 => 22371, 3 if self.five => 37281, s => 29825 + s as u64 }
+        let t = &SEQ[self.pal];
+        self.seq_base + match self.seq { 3 if self.five => t[4], 3 => t[3] - 1, 4 => t[3], 5 => t[3] + 1, s => t[s] }
     }
 
     /// Adds an output change at clock `t`, spread over two samples.
     const fn emit(&mut self, gain: i32, change: i32, t: u64) {
-        let p = t * STEP;
+        let p = t * STEP[self.pal];
         let i = ((p >> 24) - self.first) as usize;
         if change != 0 && i < 1023 {
             let f = (p >> 16 & 255) as i32;
@@ -118,7 +127,7 @@ impl Apu {
             let tap = if self.noise_short { 6 } else { 1 };
             self.lfsr = self.lfsr >> 1 | ((self.lfsr ^ self.lfsr >> tap) & 1) << 14;
             self.level(3, if self.lfsr & 1 == 0 { vol } else { 0 }, at);
-            at += NOISE[(h.period & 15) as usize] as u64;
+            at += NOISE[self.pal][(h.period & 15) as usize] as u64;
         }
         self.ch[3].at = at;
     }
@@ -131,8 +140,8 @@ impl Apu {
             _ => {}
         }
         self.seq += 1;
-        if self.five && self.seq == 4 { self.seq = 0; self.seq_base += 37282; }
-        else if self.seq == 6 { self.seq = 0; self.seq_base += 29830; }
+        if self.five && self.seq == 4 { self.seq = 0; self.seq_base += SEQ[self.pal][4] + 1; }
+        else if self.seq == 6 { self.seq = 0; self.seq_base += SEQ[self.pal][3] + 1; }
     }
 
     /// Envelopes and linear counter; with `half`, lengths and sweeps too.
@@ -163,7 +172,7 @@ impl Apu {
 
     /// Turns the finished samples of a frame into PCM, through a 30 Hz high-pass.
     const fn mix(&mut self, pcm: &mut [i16; 1024]) -> usize {
-        let total = (self.now * STEP >> 24) - self.first;
+        let total = (self.now * STEP[self.pal] >> 24) - self.first;
         let n = if total > 1022 { 1022 } else { total as usize };
         let mut i = 0;
         while i < n {
@@ -187,9 +196,9 @@ impl Nes {
     /// Earliest clock at which an audio interrupt may fire.
     pub(crate) const fn apu_irq_at(&self) -> u64 {
         let a = &self.apu;
-        let frame = if a.five || a.inhibit { u64::MAX } else { a.seq_base + 29828 };
+        let frame = if a.five || a.inhibit { u64::MAX } else { a.seq_base + SEQ[a.pal][3] - 1 };
         let dmc = if a.dmc_ctrl & 0x80 == 0 || a.dmc_left == 0 { u64::MAX }
-            else { a.dmc_at + (a.dmc_left as u64 - 1) * 8 * DMC[(a.dmc_ctrl & 15) as usize] as u64 };
+            else { a.dmc_at + (a.dmc_left as u64 - 1) * 8 * DMC[a.pal][(a.dmc_ctrl & 15) as usize] as u64 };
         if frame < dmc { frame } else { dmc }
     }
 
@@ -236,7 +245,7 @@ impl Nes {
         self.apu.emit(GAIN[4], v as i32 - old, t);
     }
     const fn dmc(&mut self, end: u64) {
-        let rate = DMC[(self.apu.dmc_ctrl & 15) as usize] as u64;
+        let rate = DMC[self.apu.pal][(self.apu.dmc_ctrl & 15) as usize] as u64;
         while self.apu.dmc_at < end {
             if self.apu.dmc_quiet && self.apu.dmc_buf.is_none() && self.apu.dmc_left == 0 {
                 // Idle: skip whole bits at once, keeping the phase.
@@ -319,6 +328,14 @@ impl Nes {
             }
             _ => {}
         }
+        self.set_limit();
+    }
+
+    /// Switches to the timings of a European console; to be called before the first instruction.
+    pub(crate) const fn europe(&mut self) {
+        self.pal50 = true;
+        self.apu.pal = 1;
+        self.next = self.clock_at(self.ev_dot(0));
         self.set_limit();
     }
 
