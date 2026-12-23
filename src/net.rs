@@ -258,6 +258,7 @@ fn codes_and_answers() {
 }
 
 /// Two games through a network that loses one packet in four, delays the others and mixes them up.
+#[cfg(not(target_arch = "wasm32"))] // see `tests/online.mjs`
 #[test]
 fn both_games_stay_the_same() {
     // Adds up the buttons A of both pads, differently, as fast as it can.

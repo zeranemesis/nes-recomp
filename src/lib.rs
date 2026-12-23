@@ -14,7 +14,9 @@ pub mod filter;
 pub mod pack;
 mod png;
 #[cfg_attr(not(windows), allow(dead_code))]
-mod mods;
+pub mod mods;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod image;
 mod mapper;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod net;

@@ -250,7 +250,9 @@ struct Window { hwnd: Ptr, dib: Dib, filter: Filter, kind: u8, sound: Sound, pad
     /// Buttons held on the pad, as numbered there; number of the palette in use; where the next picture is to be saved.
     raw: u32, palette: u8, shot: Option<PathBuf>,
     /// Message shown over the picture, for how many more, and that picture.
-    note: (String, u32), noted: Vec<u32> }
+    note: (String, u32), noted: Vec<u32>,
+    /// Picture laid over the launcher, and its place.
+    art: Option<(std::sync::Arc<crate::image::Picture>, (i32, i32, i32, i32))> }
 
 impl Window {
     unsafe fn open(title: &str) -> Window {
@@ -262,7 +264,7 @@ impl Window {
         RegisterClassW(&WndClass { style: 3, proc, cls: 0, wnd: 0, inst: null(), icon: null(), cursor: LoadCursorW(null(), 32512 as Ptr), brush: null(), menu: null(), name: class.as_ptr() });
         let hwnd = CreateWindowExW(0, class.as_ptr(), name.as_ptr(), 0x10CF_0000, 100, 100, 1296, 759, null(), null(), null(), null());
         assert!(!hwnd.is_null(), "fenetre refusee par Windows");
-        Window { hwnd, dib, filter: Filter::default(), kind: 0, sound: Sound::open(), pad: Pad::open(), due: Instant::now(), full: false, place: [0; 4], input: Input::default(), held: 0, repeat: 0, raw: 0, palette: 0, shot: None, note: (String::new(), 0), noted: vec![] }
+        Window { hwnd, dib, filter: Filter::default(), kind: 0, sound: Sound::open(), pad: Pad::open(), due: Instant::now(), full: false, place: [0; 4], input: Input::default(), held: 0, repeat: 0, raw: 0, palette: 0, shot: None, note: (String::new(), 0), noted: vec![], art: None }
     }
 
     /// Reads messages into `input`; false once the window is closed.
@@ -364,13 +366,21 @@ impl Window {
             let seen: Vec<u32> = dots.chunks(p.w).flat_map(|l| l[p.left..p.left + p.wide].iter().map(|c| c | 0xFF00_0000)).collect();
             self.note = (match write_whole(&path, &png::plain(p.wide, &seen)) { Ok(()) => "CAPTURE DANS IMAGES\\NES-RECOMP", Err(_) => "CAPTURE IMPOSSIBLE" }.into(), 90);
         }
+        let art = self.art.take();
+        let over = art.is_some() || self.note.1 > 0;
+        if over { self.noted.clear(); self.noted.extend_from_slice(dots); }
+        if let Some((pic, (ax, ay, aw, ah))) = art {
+            // The first of the 428 columns is not shown.
+            let place = |v: i32, to: usize, of: usize| v.max(0) as usize * to / of;
+            let (x0, y0) = (p.left + place(ax - 1, p.wide, sw as usize), place(ay, p.h, H));
+            let (x1, y1) = (p.left + place(ax - 1 + aw, p.wide, sw as usize), place(ay + ah, p.h, H));
+            pic.draw(&mut self.noted, p.w, (x0, y0, x1 - x0, y1 - y0));
+        }
         if self.note.1 > 0 {
             self.note.1 -= 1;
-            self.noted.clear();
-            self.noted.extend_from_slice(dots);
             ui::stamp(&mut self.noted, p.w, p.left, &self.note.0);
-            dots = &self.noted;
         }
+        if over { dots = &self.noted; }
         (self.dib.w, self.dib.h) = (p.w as i32, -(p.h as i32));
         let dc = GetDC(self.hwnd);
         SetStretchBltMode(dc, 3);
@@ -900,6 +910,7 @@ pub fn launcher(tools: Tools) {
                 None => Err("..."),
             };
             l.draw(&mut screen, shown.map(|f| &*f));
+            w.art = l.art();
             w.show(&screen, &[0; H], Shape::Whole, None);
             w.wait(TICK);
         }

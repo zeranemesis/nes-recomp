@@ -56,7 +56,8 @@ Check 'recompilation depuis le lanceur' (Test-Path "$games\target\release\nes-ze
 $z = Get-Process nes-zeta -ErrorAction SilentlyContinue; Check 'reprise du jeu recompile' ($null -ne $z)
 if ($z) { [void][U]::MoveWindow($z.MainWindowHandle, 0, 0, 976, 579, $true); [void][U]::SetForegroundWindow($z.MainWindowHandle); Start-Sleep 1; Shot '8-reprise-recompile'; [void]$z.CloseMainWindow(); [void]$z.WaitForExit(5000); Start-Sleep 1 }
 # The site is only asked what it has: nothing is downloaded.
-[void][U]::SetForegroundWindow($h); Start-Sleep 1; Key 27; foreach ($k in 83,85,80,69,82) { Key $k }; Key 13; Shot '9-actions'; Key 40; Key 40; Key 40; Key 13; Start-Sleep 8; Shot '9a-mods'; Key 13; Start-Sleep 8; Shot '9b-fichiers'; Key 27
+[void][U]::SetForegroundWindow($h); Start-Sleep 1; Key 27; foreach ($k in 83,85,80,69,82) { Key $k }; Key 13; Shot '9-actions'; Key 40; Key 40; Key 40; Key 13; Start-Sleep 8; Shot '9a-mods'; Key 13; Start-Sleep 8; Shot '9b-fiche'; Key 27; Key 27
+Key 13; foreach ($i in 1..4) { Key 40 }; Key 13; Start-Sleep 1; Shot '9b2-disque'; Key 27
 Key 9; Shot '9c-reglages'; foreach ($i in 1..11) { Key 40 }; Key 13; Shot '9d-manette'; Key 27; Key 27
 [void]$p.CloseMainWindow(); Check 'fermeture' ($p.WaitForExit(5000))
 $t = [IO.File]::ReadAllText("$cfg\reglages.txt"); Check 'reglages gardes' ($t.Contains('recent=zeta') -and $t.Contains($roms))

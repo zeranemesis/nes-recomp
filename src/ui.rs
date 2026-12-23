@@ -1,8 +1,8 @@
 //! Famicom-style interface, drawn with the console's own palette: launcher, pause menu, settings.
 //! Nothing here depends on Windows, so that every screen can be drawn and tested anywhere.
 use crate::net::{decode, CODE};
-use crate::{filter::{NAMES, PALETTES}, mods::{Ask, Found}, parse, H, M, W};
-use std::path::{Path, PathBuf};
+use crate::{filter::{NAMES, PALETTES}, image::Picture, mods::{size, Ask, Disk, Found, Page as Sheet}, parse, H, M, W};
+use std::{path::{Path, PathBuf}, sync::Arc};
 
 pub type Screen = [u8; W * H];
 
@@ -437,15 +437,20 @@ pub struct Game {
     pub state: bool, pub pack: bool,
 }
 #[derive(Clone, Copy)]
-enum Action { Play, Resume, Online, Recompile, Star, Mods, Textures, Cheats, All, Stop }
+enum Action { Play, Resume, Online, Recompile, Star, Mods, Disk, Textures, Cheats, All, Stop }
 
 enum View { List, Actions(usize), Settings(Settings), Folder { path: PathBuf, list: Vec<String>, at: usize },
     /// Looking for another player: on the local network or not, once chosen; both codes, and whether theirs was called.
     Online { rom: PathBuf, local: Option<bool>, at: usize, code: String, typed: String, called: bool },
     /// Before recompiling many games.
     Sure { list: Vec<PathBuf>, yes: bool },
-    /// Mods of a game, then files of a mod if `mod_name` is set. An empty list: the answer is awaited.
-    Mods { rom: PathBuf, mod_name: Option<String>, list: Vec<(String, u64)>, at: usize } }
+    /// Mods of a game. An empty list: the answer is awaited.
+    Mods { rom: PathBuf, list: Vec<(String, u64)>, at: usize },
+    /// One of them, once known: the picture shown, the first line of its text, and the file pointed at if there is a choice.
+    /// `back`: the mods it came from, and its place among them.
+    Page { rom: PathBuf, page: Option<Box<Sheet>>, art: usize, top: usize, file: Option<usize>, back: (Vec<(String, u64)>, usize) },
+    /// Packs installed, once known, and whether to remove the chosen one.
+    Disk { rom: PathBuf, disk: Option<Disk>, at: usize, sure: Option<bool> } }
 #[derive(PartialEq, Debug)]
 /// `Play`: from its saved state or not.
 pub enum Order { Nothing, Play(PathBuf, bool), Textures(PathBuf), Recompile(PathBuf), RecompileAll(Vec<PathBuf>), Stop, Cheats(PathBuf), Mods(PathBuf, Ask),
@@ -465,6 +470,28 @@ pub struct Launcher {
     pub still: u32,
     /// Games waiting to be recompiled.
     pub busy: usize,
+    /// Last picture of a mod received, and whether another is on its way.
+    art: Option<(String, Option<Arc<Picture>>)>, loading: bool,
+}
+/// Where the picture of a mod goes.
+const ART: (i32, i32, i32, i32) = (12, 28, 200, 116);
+/// Lines of its text on screen, and characters in each.
+const TEXT: (usize, usize) = (5, 50);
+fn wrapped(t: &str, n: usize) -> Vec<String> {
+    let mut out = vec![];
+    for line in t.lines() {
+        let mut now = String::new();
+        for w in line.split_whitespace() {
+            // A word longer than a line, an address for example, is cut.
+            for part in w.chars().collect::<Vec<_>>().chunks(n) {
+                if !now.is_empty() && now.chars().count() + 1 + part.len() > n { out.push(std::mem::take(&mut now)); }
+                if !now.is_empty() { now.push(' '); }
+                now.extend(part);
+            }
+        }
+        out.push(now);
+    }
+    out
 }
 
 /// Games of a folder, in alphabetical order.
@@ -488,7 +515,7 @@ fn folders(p: &Path) -> Vec<String> {
 
 impl Launcher {
     pub fn new(cfg: Config, games: Vec<Game>) -> Launcher {
-        let mut l = Launcher { cfg, games, shown: vec![], at: 0, tab: 0, search: String::new(), view: View::List, status: String::new(), tick: 0, still: 0, busy: 0 };
+        let mut l = Launcher { cfg, games, shown: vec![], at: 0, tab: 0, search: String::new(), view: View::List, status: String::new(), tick: 0, still: 0, busy: 0, art: None, loading: false };
         l.filter();
         if l.games.is_empty() { l.browse(); }
         l
@@ -517,6 +544,7 @@ impl Launcher {
         l.push((Action::Recompile, if g.old { "METTRE A JOUR" } else if g.recompiled { "RECOMPILER A NOUVEAU" } else { "RECOMPILER" }));
         l.push((Action::Star, if self.cfg.favorites.contains(&g.name) { "RETIRER DES FAVORIS" } else { "AJOUTER AUX FAVORIS" }));
         l.push((Action::Mods, "TEXTURES DE GAMEBANANA"));
+        l.push((Action::Disk, "MODS INSTALLES ET DISQUE"));
         l.push((Action::Textures, "DOSSIER DES TEXTURES HD"));
         l.push((Action::Cheats, "CODES DE TRICHE"));
         l.push((Action::Online, "JOUER A DEUX EN RESEAU"));
@@ -530,15 +558,28 @@ impl Launcher {
     pub fn found_player(&mut self) { if matches!(self.view, View::Online { .. }) { self.view = View::List; } }
     /// What the site answered; too late if the player went elsewhere.
     pub fn found(&mut self, rom: &Path, answer: Result<Found, String>) {
-        self.still = 0;
-        let waiting = matches!(&self.view, View::Mods { rom: r, list, .. } if r == rom && list.is_empty());
-        match answer {
-            Ok(Found::Done) => self.status = "TEXTURES HD INSTALLEES".into(),
-            Err(e) => self.status = e,
-            Ok(Found::Mods(list)) => { if waiting { self.view = View::Mods { rom: rom.into(), mod_name: None, list, at: 0 }; } return; }
-            Ok(Found::Files(name, list)) => { if waiting { self.view = View::Mods { rom: rom.into(), mod_name: Some(name), list, at: 0 }; } return; }
+        match (answer, &mut self.view) {
+            (Ok(Found::Picture(url, p)), _) => { self.loading = false; self.art = Some((url, p.map(Arc::new))); }
+            (Ok(Found::Done(n)), _) => self.status = format!("TEXTURES HD INSTALLEES: {}", size(n)),
+            (Ok(Found::Mods(new)), View::Mods { rom: r, list, .. }) if r == rom && list.is_empty() => { *list = new; self.still = 0; }
+            (Ok(Found::Page(new)), View::Page { rom: r, page, .. }) if r == rom && page.is_none() => { *page = Some(new); self.still = 0; }
+            (Ok(Found::Disk(new)), View::Disk { disk, at, .. }) => { *at = (*at).min(new.packs.len().saturating_sub(1)); *disk = Some(new); self.still = 0; }
+            (Ok(_), _) => {}
+            (Err(e), v) => {
+                self.status = e;
+                if matches!(v, View::Mods { list, .. } if list.is_empty()) || matches!(v, View::Page { page: None, .. } | View::Disk { disk: None, .. }) { self.view = View::List; }
+            }
         }
-        if waiting { self.view = View::List; }
+    }
+    /// The picture to lay over the screen, in its own colours, and its place.
+    pub fn art(&self) -> Option<(Arc<Picture>, (i32, i32, i32, i32))> {
+        let View::Page { page: Some(p), art, file: None, .. } = &self.view else { return None };
+        let (url, Some(pic)) = self.art.as_ref()? else { return None };
+        if p.pictures.get(*art) != Some(url) { return None; }
+        let (x, y, w, h) = ART;
+        let (pw, ph) = (pic.w as i32, pic.h as i32);
+        let (sw, sh) = if pw * h > ph * w { (w, (ph * w / pw).max(1)) } else { ((pw * h / ph).max(1), h) };
+        Some((pic.clone(), (x + (w - sw) / 2, y + (h - sh) / 2, sw, sh)))
     }
 
     pub fn update(&mut self, i: &Input) -> Order {
@@ -588,14 +629,58 @@ impl Launcher {
                     return order;
                 }
             }
-            View::Mods { rom, mod_name, list, at } => {
+            View::Mods { rom, list, at } => {
                 if i.back { self.view = View::List; return Order::Nothing; }
                 if i.page_down { *at = (*at + 10).min(list.len().saturating_sub(1)); } else if i.page_up { *at = at.saturating_sub(10); } else { *at = step(*at, list.len(), i); }
-                if let (true, Some((name, id))) = (i.ok, list.get(*at).cloned()) {
-                    let ask = if mod_name.is_some() { Ask::Install(id) } else { Ask::Files(id, name) };
-                    list.clear();
-                    return Order::Mods(rom.clone(), ask);
+                if let (true, Some(&(_, id))) = (i.ok, list.get(*at)) {
+                    let rom = rom.clone();
+                    self.view = View::Page { rom: rom.clone(), page: None, art: 0, top: 0, file: None, back: (std::mem::take(list), *at) };
+                    return Order::Mods(rom, Ask::Page(id));
                 }
+            }
+            View::Page { rom, page, art, top, file, back } => {
+                if i.back {
+                    if file.take().is_none() { self.view = View::Mods { rom: std::mem::take(rom), list: std::mem::take(&mut back.0), at: back.1 }; self.status.clear(); }
+                    return Order::Nothing;
+                }
+                let Some(p) = page else { return Order::Nothing };
+                let mut chosen = None;
+                if let Some(k) = file { *k = step(*k, p.files.len(), i); if i.ok { chosen = p.files.get(*k); } }
+                else {
+                    let last = wrapped(&p.text, TEXT.1).len().saturating_sub(TEXT.0);
+                    if i.down || i.page_down { *top = (*top + if i.down { 1 } else { TEXT.0 }).min(last); } else if i.up || i.page_up { *top = top.saturating_sub(if i.up { 1 } else { TEXT.0 }); }
+                    let n = p.pictures.len();
+                    if n > 1 && i.left != i.right { *art = (*art + if i.right { 1 } else { n - 1 }) % n; }
+                    if i.ok { match p.files.len() {
+                        0 => self.status = "PAS DE TEXTURES HD DANS CE MOD".into(),
+                        _ if p.installed > 0 => self.status = "CE JEU A DEJA DES TEXTURES HD: ENLEVEZ-LES D'ABORD (MODS ET DISQUE)".into(),
+                        1 => chosen = p.files.first(),
+                        _ => *file = Some(0),
+                    } }
+                    if let (false, Some(url)) = (self.loading, p.pictures.get(*art)) {
+                        if chosen.is_none() && self.art.as_ref().is_none_or(|a| a.0 != *url) { self.loading = true; return Order::Mods(rom.clone(), Ask::Picture(url.clone())); }
+                    }
+                }
+                if let Some((name, id, n)) = chosen {
+                    self.status = format!("TELECHARGEMENT DE {name} ({})...", size(*n));
+                    let order = Order::Mods(rom.clone(), Ask::Install(*id));
+                    self.view = View::List;
+                    return order;
+                }
+            }
+            View::Disk { rom, disk, at, sure } => {
+                let Some(d) = disk else { if i.back { self.view = View::List; } return Order::Nothing };
+                if let Some(yes) = sure {
+                    if i.up || i.down { *yes = !*yes; }
+                    if !i.back && !i.ok { return Order::Nothing; }
+                    let go = i.ok && *yes;
+                    *sure = None;
+                    if let (true, Some(p)) = (go, d.packs.get(*at)) { let ask = Ask::Remove(p.0.clone()); *disk = None; return Order::Mods(rom.clone(), ask); }
+                    return Order::Nothing;
+                }
+                if i.back { self.view = View::List; return Order::Nothing; }
+                if i.page_down { *at = (*at + 10).min(d.packs.len().saturating_sub(1)); } else if i.page_up { *at = at.saturating_sub(10); } else { *at = step(*at, d.packs.len(), i); }
+                if i.ok && !d.packs.is_empty() { *sure = Some(false); }
             }
             View::Actions(k) => {
                 let k = *k;
@@ -617,7 +702,8 @@ impl Launcher {
                         Action::Cheats => return Order::Cheats(path),
                         Action::Online => { self.status.clear(); self.view = View::Online { rom: path, local: None, at: 0, code: String::new(), typed: String::new(), called: false }; }
                         Action::Stop => return Order::Stop,
-                        Action::Mods => { self.view = View::Mods { rom: path.clone(), mod_name: None, list: vec![], at: 0 }; return Order::Mods(path, Ask::Mods); }
+                        Action::Mods => { self.view = View::Mods { rom: path.clone(), list: vec![], at: 0 }; return Order::Mods(path, Ask::Mods); }
+                        Action::Disk => { self.view = View::Disk { rom: path.clone(), disk: None, at: 0, sure: None }; return Order::Mods(path, Ask::Disk); }
                         Action::All => {
                             let list: Vec<_> = self.shown.iter().map(|&i| &self.games[i]).filter(|g| !g.recompiled || g.old).map(|g| g.path.clone()).collect();
                             if list.is_empty() { self.status = "TOUTE LA LISTE EST DEJA RECOMPILEE".into(); } else { self.view = View::Sure { list, yes: false }; }
@@ -688,6 +774,12 @@ impl Launcher {
         rect(s, 0, 216, w, 1, GOLD);
         let help = "ENTREE:JOUER  TAB:REGLAGES  LETTRES:CHERCHER";
         let help = if let View::Settings(Settings { page: Page::Settings, .. }) = self.view { "TAB:CHANGER DE DOSSIER  ECHAP:RETOUR" } else { help };
+        let help = match &self.view {
+            View::Page { page: Some(p), file: None, .. } => if p.pictures.len() > 1 { "ENTREE:INSTALLER  GAUCHE/DROITE:IMAGES  ECHAP:RETOUR" } else { "ENTREE:INSTALLER  HAUT/BAS:TEXTE  ECHAP:RETOUR" },
+            View::Disk { sure: None, .. } => "ENTREE:ENLEVER CE MOD  ECHAP:RETOUR",
+            View::Page { .. } | View::Disk { .. } | View::Mods { .. } => "ENTREE:CHOISIR  ECHAP:RETOUR",
+            _ => help,
+        };
         text(s, 8, 224, &if self.status.is_empty() { help.into() } else { fitted(&self.status, 51, Some(self.tick)) }, if self.status.is_empty() { CREAM } else { GOLD });
         match &self.view {
             View::List => {}
@@ -713,11 +805,53 @@ impl Launcher {
                 let lines = [("NON".to_string(), String::new()), ("OUI, CELA PEUT DURER".to_string(), String::new())];
                 menu(s, &format!("RECOMPILER {} JEUX ?", list.len()), &lines, *yes as usize, self.tick);
             }
-            View::Mods { mod_name, list, at, .. } => {
+            View::Mods { list, at, .. } => {
                 let from = at.saturating_sub(4).min(list.len().saturating_sub(10));
                 let mut lines: Vec<_> = list.iter().enumerate().skip(from).take(10).map(|(k, l)| (fitted(&l.0, 25, (k == *at).then_some(self.still)), String::new())).collect();
                 if lines.is_empty() { lines.push(("UN INSTANT...".into(), String::new())); }
-                menu(s, &mod_name.as_ref().map_or("MODS DE GAMEBANANA".into(), |n| format!("TELECHARGER: {n}")), &lines, at - from, self.still);
+                menu(s, "MODS DE GAMEBANANA", &lines, at - from, self.still);
+            }
+            View::Page { page: None, .. } | View::Disk { disk: None, .. } => menu(s, "MODS", &[("UN INSTANT...".into(), String::new())], 0, self.still),
+            View::Page { page: Some(p), art, top, file, .. } => {
+                window(s, 4, 4, 420, 208);
+                text(s, 12, 14, &fitted(&p.name, TEXT.1, Some(self.still)), GOLD);
+                let (x, y, w, h) = ART;
+                rect(s, x - 1, y - 1, w + 2, h + 2, GREY);
+                rect(s, x, y, w, h, BLACK);
+                let why = match (p.pictures.get(*art), &self.art) { (None, _) => "PAS D'IMAGE", (Some(u), Some((v, None))) if u == v => "IMAGE ILLISIBLE", _ => "..." };
+                text(s, x + w / 2 - why.len() as i32 * 4, y + h / 2 - 4, why, GREY);
+                let mut y = 28;
+                let mut line = |t: String, c| { text(s, 222, y, &fitted(&t, 24, Some(self.still)), c); y += 13; };
+                line(format!("PAR {}", p.author), CREAM);
+                line(format!("TELECHARGE {} FOIS", p.count), GREY);
+                if p.pictures.len() > 1 { line(format!("IMAGE {} SUR {}", art + 1, p.pictures.len()), GREY); }
+                y = 80;
+                let mut line = |t: String, c| { text(s, 222, y, &fitted(&t, 24, Some(self.still)), c); y += 13; };
+                match &p.files[..] { [] => line("SANS TEXTURES HD".into(), RED), [f] => line(format!("PACK HD: {}", size(f.2)), WHITE), l => line(format!("{} PACKS HD AU CHOIX", l.len()), WHITE) }
+                if p.installed > 0 { line(format!("DEJA INSTALLE: {}", size(p.installed)), GOLD); }
+                if let Some(n) = p.free { line(format!("PLACE LIBRE: {}", size(n)), GREY); }
+                let lines = wrapped(&p.text, TEXT.1);
+                for (k, l) in lines.iter().skip(*top).take(TEXT.0).enumerate() { text(s, 12, 154 + k as i32 * 11, l, WHITE); }
+                if lines.is_empty() { text(s, 12, 154, "SANS DESCRIPTION", GREY); }
+                // More above, more below.
+                if *top > 0 { text(s, 412, 154, "^", GOLD); }
+                if top + TEXT.0 < lines.len() { text(s, 412, 198, "V", GOLD); }
+                if let Some(k) = file {
+                    let from = k.saturating_sub(4).min(p.files.len().saturating_sub(10));
+                    let lines: Vec<_> = p.files.iter().enumerate().skip(from).take(10).map(|(j, f)| (fitted(&f.0, 17, (j == *k).then_some(self.still)), size(f.2))).collect();
+                    menu(s, "QUEL FICHIER ?", &lines, k - from, self.still);
+                }
+            }
+            View::Disk { disk: Some(d), at, sure, .. } => {
+                let from = at.saturating_sub(4).min(d.packs.len().saturating_sub(9));
+                let mut lines: Vec<_> = d.packs.iter().enumerate().skip(from).take(9).map(|(k, p)| (fitted(&p.0, 17, (k == *at).then_some(self.still)), size(p.1))).collect();
+                if lines.is_empty() { lines.push(("AUCUN MOD INSTALLE".into(), String::new())); }
+                lines.push((format!("TOTAL ({})", d.packs.len()), size(d.packs.iter().map(|p| p.1).sum())));
+                if let Some(n) = d.free { lines.push(("PLACE LIBRE".into(), size(n))); }
+                match (sure, d.packs.get(*at)) {
+                    (Some(yes), Some(p)) => menu(s, &format!("ENLEVER {} ({}) ?", p.0, size(p.1)), &[("NON".into(), String::new()), ("OUI, POUR DE BON".into(), String::new())], *yes as usize, self.still),
+                    _ => menu(s, "MODS INSTALLES", &lines, if d.packs.is_empty() { usize::MAX } else { at - from }, self.still),
+                }
             }
             View::Folder { path, list, at } => {
                 let from = at.saturating_sub(4).min(list.len().saturating_sub(10));
@@ -780,11 +914,48 @@ mod tests {
         assert_eq!(list.len(), 3); // Zelda is done
         press(&mut l, |i| i.ok = true); for _ in 0..3 { press(&mut l, |i| i.down = true); }
         let Order::Mods(rom, Ask::Mods) = press(&mut l, |i| i.ok = true) else { panic!() };
-        l.found(&rom, Ok(Found::Mods(vec![("HD".into(), 5)])));
-        assert_eq!(press(&mut l, |i| i.ok = true), Order::Mods(rom.clone(), Ask::Files(5, "HD".into())));
+        l.found(&rom, Ok(Found::Mods(vec![("X".into(), 4), ("HD".into(), 5)])));
+        press(&mut l, |i| i.down = true);
+        assert_eq!(press(&mut l, |i| i.ok = true), Order::Mods(rom.clone(), Ask::Page(5)));
+        let page = |installed, files: &[(&str, u64)]| Ok(Found::Page(Box::new(Sheet { text: "mot ".repeat(100), pictures: vec!["a".into(), "b".into()], installed, files: files.iter().map(|f| (f.0.into(), f.1, 9)).collect(), ..Default::default() })));
+        l.found(&rom, page(0, &[("a.zip", 6), ("b.zip", 7)]));
+        // Its first picture, then the second one, once each.
+        assert_eq!(press(&mut l, |_| ()), Order::Mods(rom.clone(), Ask::Picture("a".into())));
+        assert_eq!((press(&mut l, |i| i.right = true), l.art().is_none()), (Order::Nothing, true));
+        let pic = || Some(Picture { w: 400, h: 100, dots: vec![0; 40000] });
+        l.found(&rom, Ok(Found::Picture("a".into(), pic())));
+        assert_eq!(press(&mut l, |_| ()), Order::Mods(rom.clone(), Ask::Picture("b".into())));
+        l.found(&rom, Ok(Found::Picture("b".into(), pic())));
+        assert_eq!((press(&mut l, |i| i.page_down = true), l.art().unwrap().1), (Order::Nothing, (12, 61, 200, 50)));
+        l.draw(&mut [0; W * H], Err(""));
+        // Two files: which one?
+        press(&mut l, |i| i.ok = true); press(&mut l, |i| i.down = true);
+        l.draw(&mut [0; W * H], Err(""));
+        assert_eq!(press(&mut l, |i| i.ok = true), Order::Mods(rom.clone(), Ask::Install(7)));
+        assert!(matches!(l.view, View::List) && l.status.contains("b.zip"));
+        // Back to the same place in the list; nothing to install, or something already there.
+        for (installed, files, why) in [(0, &[][..], "PAS DE"), (3, &[("a", 1)][..], "DEJA")] {
+            l.view = View::Page { rom: rom.clone(), page: None, art: 0, top: 0, file: None, back: (vec![("X".into(), 4), ("HD".into(), 5)], 1) };
+            l.found(&rom, page(installed, files));
+            assert!(!matches!(press(&mut l, |i| i.ok = true), Order::Mods(_, Ask::Install(_))) && l.status.contains(why), "{}", l.status);
+            press(&mut l, |i| i.back = true);
+            assert!(matches!(&l.view, View::Mods { list, at: 1, .. } if list.len() == 2));
+        }
+        press(&mut l, |i| i.back = true);
+        // The disk: nothing goes without a yes.
+        press(&mut l, |i| i.ok = true); for _ in 0..4 { press(&mut l, |i| i.down = true); }
+        assert_eq!(press(&mut l, |i| i.ok = true), Order::Mods(rom.clone(), Ask::Disk));
+        l.found(&rom, Ok(Found::Disk(Disk { packs: vec![("Zelda".into(), 9), ("Contra".into(), 3)], free: Some(1) })));
+        press(&mut l, |i| i.down = true); press(&mut l, |i| i.ok = true);
+        l.draw(&mut [0; W * H], Err(""));
+        assert_eq!(press(&mut l, |i| i.ok = true), Order::Nothing);
+        press(&mut l, |i| i.ok = true); press(&mut l, |i| i.down = true);
+        assert_eq!(press(&mut l, |i| i.ok = true), Order::Mods(rom.clone(), Ask::Remove("Contra".into())));
+        l.found(&rom, Ok(Found::Disk(Disk::default())));
+        l.draw(&mut [0; W * H], Err(""));
         press(&mut l, |i| i.back = true);
         // Another player, through the Internet.
-        press(&mut l, |i| i.ok = true); for _ in 0..6 { press(&mut l, |i| i.down = true); } press(&mut l, |i| i.ok = true);
+        press(&mut l, |i| i.ok = true); for _ in 0..7 { press(&mut l, |i| i.down = true); } press(&mut l, |i| i.ok = true);
         press(&mut l, |i| i.down = true);
         assert!(matches!(press(&mut l, |i| i.ok = true), Order::Online(_, false)));
         press(&mut l, |i| i.text = "zzzzz-zzzzzz".into());
@@ -796,7 +967,7 @@ mod tests {
         press(&mut l, |i| i.ok = true);
         // Left before the answer: nothing opens.
         press(&mut l, |i| i.back = true);
-        l.found(&rom, Ok(Found::Files("HD".into(), vec![("a.zip".into(), 6)])));
+        l.found(&rom, page(0, &[]));
         assert!(matches!(l.view, View::List));
     }
 

@@ -58,6 +58,15 @@ Certaines connexions, surtout mobiles, ne permettent pas cette liaison.
 La partie en réseau n'est pas sauvegardée par la pile du jeu.
 
 
+MODS (TEXTURES HD)
+------------------
+TEXTURES DE GAMEBANANA, dans le menu d'un jeu, montre les mods de ce jeu avec
+leurs images, leur description, leur taille et la place libre. Entrée installe.
+Seuls les packs de textures HD (format Mesen) sont pris en charge.
+MODS INSTALLES ET DISQUE montre la place prise par chacun et permet de les
+enlever, pour de bon.
+
+
 VOS FICHIERS
 ------------
 Sauvegardes, réglages et textures : %APPDATA%\nes-recomp

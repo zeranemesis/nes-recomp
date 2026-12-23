@@ -283,6 +283,27 @@ pub extern "C" fn interface(which: u32) -> *const u8 {
         p.draw(out, &cfg, names.lines().next().unwrap_or(""), 5);
         return out.as_ptr();
     }
+    // A page of the site given instead of the names: the mod, the choice of a file, the disk, before removing a pack.
+    if (7..=10).contains(&which) {
+        use nes_recomp::mods::{sheet, Disk, Found, Json, Page};
+        let mut l = Launcher::new(cfg, vec![Game { name: "Super Mario Bros. 2 (USA)".into(), path: "smb2".into(), ..Default::default() }]);
+        press(&mut l, |i| i.ok = true);
+        for _ in 0..if which < 9 { 3 } else { 4 } { press(&mut l, |i| i.down = true); }
+        press(&mut l, |i| i.ok = true);
+        let rom = std::path::Path::new("smb2");
+        if which < 9 {
+            l.found(rom, Ok(Found::Mods(vec![("un mod".into(), 1)])));
+            press(&mut l, |i| i.ok = true);
+            let files = vec![("goomba_paratroopa_in_mario_bros_2.zip".into(), 1, 292141), ("grand.zip".into(), 2, 45_000_000)];
+            l.found(rom, Ok(Found::Page(Box::new(Page { files: files[..which as usize - 6].to_vec(), free: Some(75 << 30), ..sheet(&Json::read(&names).unwrap_or(Json::Other)) }))));
+            if which == 8 { press(&mut l, |i| i.ok = true); }
+        } else {
+            l.found(rom, Ok(Found::Disk(Disk { packs: vec![("Zelda II - The Adventure of Link (USA)".into(), 157_000_000), ("Super Mario Bros. 2 (USA)".into(), 300_000)], free: Some(75 << 30) })));
+            if which == 10 { press(&mut l, |i| i.ok = true); }
+        }
+        l.draw(out, Ok(game));
+        return out.as_ptr();
+    }
     let mut l = Launcher::new(cfg, games);
     for _ in 0..3 { press(&mut l, |i| i.down = true); }
     match which {
