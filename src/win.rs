@@ -2,7 +2,7 @@
 use crate::{cheats::Cheats, filter, mods};
 use crate::ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen, DEFAULT_KEYS};
 use crate::net::{Link, Lobby, Peer, Turn};
-use crate::{devices, filter::Filter, load, pack::Pack, png, state::Rewind, repair, Entry, Misses, Nes, Table, H, SAMPLE_RATE, W};
+use crate::{devices, filter::Filter, load, pack::Pack, png, scout::Scout, state::Rewind, repair, Entry, Misses, Nes, Table, H, SAMPLE_RATE, W};
 use std::io::Write as _;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::{ffi::c_void, mem::size_of, path::{Path, PathBuf}, ptr::null, sync::mpsc, time::{Duration, Instant}};
@@ -514,6 +514,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
     let mut effect: Option<(u32, Option<Box<Screen>>)> = None;
     // Console that plays a little ahead.
     let mut ahead: Option<Box<Nes>> = None;
+    let mut scout = Scout::default();
     let mut was_front = false;
     let mut screen: Box<Screen> = Box::new([0; W * H]);
     let (mut tick, mut combo) = (0u32, false);
@@ -701,6 +702,11 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         }
         if let Some((t, photo)) = &mut effect { *t += 1; if *t >= if photo.is_some() { ui::PHOTO } else { ui::IRIS } { effect = None; } }
         let period = if pal50 { Duration::from_nanos(19_997_194) } else { TICK }; // 50.007 Hz in Europe
+        // Only with the time left before the next picture, and some to spare: a slow PC keeps emptier sides.
+        if cfg.wide && !fast && !back && !opening {
+            let end = w.due + period - Duration::from_millis(5);
+            scout.step(g.n.as_mut().expect("console"), &g.table, &mut g.miss, |n| codes.hold(n), || Instant::now() < end);
+        }
         w.wait(period);
     };
     w.filter.pack = None;

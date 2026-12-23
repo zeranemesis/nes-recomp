@@ -479,16 +479,20 @@ impl Nes {
             let visible = x > from && x < 256;
             let slot = (wc & 511) as usize | (place & 63) as usize * 512;
             let here = (wc as u32 & 0xFFFF) << 16 | place as u32 & 0xFFFF;
-            self.cells[i] = if visible || wide && self.tags[ti] == wc as i16 && !(hidden && x > -8 && x <= 0) {
+            // Games clear or half draw what is off screen: what was really seen there comes first,
+            // except on the boards whose tiles have more to them than `seen` keeps.
+            let known = wide && self.seen_at[slot] == here;
+            let live = wide && self.tags[ti] == wc as i16 && !(hidden && x > -8 && x <= 0) && (!known || matches!(self.mapper, 5 | 547));
+            self.cells[i] = if visible || live {
                 let at = self.vram[(page | 0x3C0 | ty >> 2 << 3 | col >> 2) & 0x1FFF];
                 let cell = self.vram[ti] as u16 | ((at >> ((ty & 2) << 1 | col & 2) & 3) as u16) << 10;
                 if visible && mark {
                     self.tags[ti] = wc as i16;
-                    self.seen_at[slot] = here;
-                    self.seen[slot] = cell;
+                    // At the edges, the game may still be drawing: tiles first, colours later.
+                    if !self.scout || x > 8 && x < 240 { self.seen_at[slot] = here; self.seen[slot] = cell; }
                 }
                 cell | LIVE
-            } else if wide && self.seen_at[slot] == here { self.seen[slot] } else { NOTHING };
+            } else if known { self.seen[slot] } else { NOTHING };
             i += 1;
         }
         if !wide && !(self.mapper == 5 && self.m5[4] & 3 == 1) { self.extend(first, cam, ty); }

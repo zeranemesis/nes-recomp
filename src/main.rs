@@ -252,12 +252,17 @@ pub fn pieces(r: &Rom, seeds: &[(usize, u16)], seen: &Loose) -> Vec<Piece> {
     let mut loose = BTreeMap::new();
     for ((pc0, _), all) in versions {
         let fixed: Vec<u8> = (0..all[0].len()).map(|k| if all.iter().all(|c| c[k] == all[0][k]) { 255 } else { 0 }).collect();
-        let mut at = 0;
-        while let Some(mut p) = piece(r, &all[0][at..], 0, pc0 + at as u16, false, &fixed[at..], |_, _, _| false) {
-            let end = at + p.code.iter().map(|(i, _)| len(i.op) as usize).sum::<usize>();
-            (p.start, p.bytes, p.fixed) = (r.prg.len() + place(p.pc), all[0][at..end].to_vec(), fixed[at..end].to_vec());
-            at = end;
-            loose.insert((p.pc, p.bytes.clone(), p.fixed.clone()), p);
+        // Then a slower version for operands never seen: only the instructions have to be the same.
+        let (mut any, mut at) = (vec![0; fixed.len()], 0);
+        while at < any.len() { any[at] = 255; at += len(all[0][at]) as usize; }
+        for (late, fixed) in [fixed, any].into_iter().enumerate() {
+            let mut at = 0;
+            while let Some(mut p) = piece(r, &all[0][at..], 0, pc0 + at as u16, false, &fixed[at..], |_, _, _| false) {
+                let end = at + p.code.iter().map(|(i, _)| len(i.op) as usize).sum::<usize>();
+                (p.start, p.bytes, p.fixed) = (r.prg.len() + place(p.pc), all[0][at..end].to_vec(), fixed[at..end].to_vec());
+                at = end;
+                loose.insert((p.pc, late, p.bytes.clone(), p.fixed.clone()), p);
+            }
         }
     }
     out.extend(loose.into_values());
@@ -271,6 +276,8 @@ pub fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)], seen: &Loose, ran:
     let pieces = pieces(r, seeds, seen);
     // Blocks may overlap: whichever is asked, it knows the instructions of all.
     let known: BTreeMap<usize, (&Piece, &Ins)> = pieces.iter().filter(|p| p.bytes.is_empty()).flat_map(|p| p.code.iter().map(move |(i, _)| (p.start + (i.pc - p.pc) as usize, (p, i)))).collect();
+    // In RAM, the instructions one by one of all the versions at one place, and the longest.
+    let (mut each, mut far) = (String::new(), 0);
     for (k, p) in pieces.iter().enumerate() {
         let Piece { start, pc, code, next, bytes, fixed, .. } = p;
         let rom = bytes.is_empty();
@@ -308,10 +315,18 @@ pub fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)], seen: &Loose, ran:
             // Several versions: the time of the longest. A function that finds none of them does nothing.
             let time = pieces[k..].iter().take_while(|q| same(Some(q))).map(|q| q.time).max().unwrap();
             write!(s, "fn b{start:x}(n:&mut N){{").unwrap();
-            write!(table, "({start:#x},{time},b{start:x},0,N::step),").unwrap();
+            write!(table, "({start:#x},{time},b{start:x},").unwrap();
+            (each, far) = (format!("fn o{start:x}(n:&mut N)->u16{{"), 0);
         }
         write!(s, "if n.same({pc:#x},&{bytes:?},&{fixed:?}){{loop{{{body}return}}}}").unwrap();
-        if !same(pieces.get(k + 1)) { s.push_str("}\n"); }
+        write!(each, "if n.same({pc:#x},&{bytes:?},&{fixed:?}){{match n.pc{{").unwrap();
+        for (i, _) in code {
+            if p.moving(i) { write!(each, "{:#x}=>{{let a=n.{}({:#x});return n.z::<{:#x}>({:#x},a)}}", i.pc, if len(i.op) == 2 { "rd8" } else { "rd16" }, i.pc + 1, i.op, i.nx).unwrap(); }
+            else { write!(each, "{:#x}=>return n.z::<{:#x}>({:#x},{:#x}),", i.pc, i.op, i.nx, i.arg).unwrap(); }
+        }
+        each.push_str("_=>{}}}");
+        far = far.max(bytes.len());
+        if !same(pieces.get(k + 1)) { write!(s, "}}\n{each}n.other()}}\n").unwrap(); write!(table, "{far},o{start:x}),").unwrap(); }
     }
     writeln!(s, "static BLOCKS:&[Entry]=&[{table}];\nfn main(){{nes_recomp::run(include_bytes!(\"../rom.nes\"),BLOCKS,{title:?})}}").unwrap();
     (s, pieces.len())
@@ -494,6 +509,8 @@ mod tests {
         let seen = Loose::from([(0x10, vec![0xA5, 2, 0xF0, 0xFC, 0x60]), (0x600, copy(4)), (0x600, copy(5))]);
         let code = generate(&r, "t", &[], &seen, &all()).0;
         for part in ["fn b4010(n:&mut N){if n.same(0x10,&[165, 2, 240, 252, 96],&[255, 255, 255, 255, 255]){loop{n.x::<0xa5>(0x12,0x2);n.x::<0xf0>(0x14,0xfc);if n.pc!=0x14{n.idle(6);",
-            "let a=n.rd16(0x601);n.x::<0xad>(0x603,a);n.x::<0x8d>(0x606,0x2007);n.x::<0xee>(0x609,0x601);n.x::<0xee>(0x60c,0x600);n.pc=0x60c;return}}}\n", "fn b460c("] { assert!(code.contains(part), "{part}\n{code}"); }
+            "let a=n.rd16(0x601);n.x::<0xad>(0x603,a);n.x::<0x8d>(0x606,0x2007);n.x::<0xee>(0x609,0x601);n.x::<0xee>(0x60c,0x600);n.pc=0x60c;return}}", "fn b460c(",
+            // The same with operands never seen, and one by one.
+            "&[255, 0, 0, 255, 0, 0]){loop{let a=n.rd16(0x601);", "0x600=>{let a=n.rd16(0x601);return n.z::<0xad>(0x603,a)}"] { assert!(code.contains(part), "{part}\n{code}"); }
     }
 }

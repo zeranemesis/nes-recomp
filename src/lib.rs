@@ -14,6 +14,7 @@ pub mod filter;
 pub mod pack;
 mod png;
 #[cfg_attr(not(windows), allow(dead_code))]
+pub mod scout;
 pub mod mods;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod image;
@@ -76,7 +77,7 @@ const WRAM: usize = 0x10000;
 /// Largest cartridge RAM for patterns.
 const CHR_RAM: usize = 0x10000;
 
-crate::state::fields!(Nes: a x y sp pc nr zr c v i d cyc next limit ev_at timer_at timer_every low sub wide_regs m5 m5_line m5_status m5_mul chr_b count count_from count_mask counting nt_from chr_off ee steps nmi irq late_at sei_at apu ram wram wmap ram_len chr_ram prg_map chr_map nt mapper four battery mr msel mshift mlast irq_latch irq_cnt irq_reload irq_en a12 vram pal oam ctrl mask status oam_addr buf bus bus_at va ta fx line_fx latch ev frame_start frame tags rows cur cur_n old old_n epoch hit_x pad shift strobe device tint aim trigger keys code serial device_row device_half device_out pal50 dendy boost extra hold unheard seen_at seen open uneven on_line oam_new tall tiles cells cells_for cells_stale; prg chr lines fb pcm pcm_len);
+crate::state::fields!(Nes: a x y sp pc nr zr c v i d cyc next limit ev_at timer_at timer_every low sub wide_regs m5 m5_line m5_status m5_mul chr_b count count_from count_mask counting nt_from chr_off ee steps nmi irq late_at sei_at apu ram wram wmap ram_len chr_ram prg_map chr_map nt mapper four battery mr msel mshift mlast irq_latch irq_cnt irq_reload irq_en a12 vram pal oam ctrl mask status oam_addr buf bus bus_at va ta fx line_fx latch ev frame_start frame tags rows cur cur_n old old_n epoch hit_x pad shift strobe device tint aim trigger keys code serial device_row device_half device_out pal50 dendy boost extra hold unheard seen_at seen open uneven on_line oam_new tall tiles cells cells_for cells_stale; prg chr lines fb pcm pcm_len scout);
 #[derive(Clone)]
 pub struct Nes {
     pub a: u8, pub x: u8, pub y: u8, pub sp: u8, pub pc: u16,
@@ -139,6 +140,8 @@ pub struct Nes {
     pub pal50: bool, dendy: bool,
     /// Empty lines added before each vblank, to give slow games more time: wanted, and in use in this picture.
     pub boost: u64, extra: u64,
+    /// Copy sent ahead to find scenery.
+    scout: bool,
     /// Sound does not hear them: when they begin and how long they last, then the total of the previous ones.
     hold: (u64, u64), unheard: u64,
     /// Scenery already shown, by world position: `seen_at` tells which place a slot holds.
@@ -212,7 +215,7 @@ pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
 pub struct Table { first: Vec<Option<(u8, Block)>>, inside: Vec<Option<One>> }
 impl Table {
     pub fn new(size: usize, blocks: &[Entry]) -> Table {
-        let mut t = Table { first: vec![None; size + 0x2800], inside: vec![None; size] };
+        let mut t = Table { first: vec![None; size + 0x2800], inside: vec![None; size + 0x2800] };
         for &(off, time, f, len, one) in blocks {
             for k in 0..len as usize { if let Some(i) = t.inside.get_mut(off as usize + k) { *i = Some(one); } }
             t.first[off as usize] = Some((time, f));
@@ -247,6 +250,8 @@ impl Misses {
             end += len(op) as usize;
             if ends(op) { break; }
         }
+        // Code without a jump for longer than that: the rest is another piece.
+        if end >= 250 && !ops.last().is_some_and(|o| ends(o.1)) { self.note(pc.wrapping_add(end as u16), &memory[end..]); }
         let known: Vec<_> = self.ram.range((pc, vec![])..(pc + 1, vec![])).map(|v| &v.1).collect();
         let same: Vec<_> = known.iter().filter(|v| v.len() == end && ops.iter().all(|&(at, op)| v[at] == op)).collect();
         // Kept only if it shows one more operand that moves.
@@ -332,7 +337,7 @@ impl Nes {
             hit_x: ppu::NO_HIT,
             pad: [0; 4], shift: [0; 2], strobe: false, device: devices::PADS, tint: [0; H], lines: std::ptr::null_mut(), aim: (-99, -99), trigger: false, keys: 0,
             code: ([0; 2], 0, 1, 0), serial: [0; 2], device_row: 0, device_half: 0, device_out: 0,
-            pal50: false, dendy: false, boost: 0, extra: 0, hold: (u64::MAX, 0), unheard: 0, seen_at: [u32::MAX; SEEN], seen: [0; SEEN],
+            pal50: false, dendy: false, boost: 0, extra: 0, scout: false, hold: (u64::MAX, 0), unheard: 0, seen_at: [u32::MAX; SEEN], seen: [0; SEEN],
             open: [false; 2], uneven: [0; 2], on_line: [0; 240], oam_new: true, tall: false, tiles: [0; 56],
             cells: [0; 56], cells_for: [0; 3], cells_stale: true, fb: [0x0F; W * H],
         };
@@ -431,8 +436,14 @@ impl Nes {
         [self.next, self.limit, self.timer_at, self.apu_irq_at(), self.late_at, self.irq as u64, self.irq_cnt as u64, self.irq_en as u64, self.i as u64, self.ev as u64]
     }
 
-    /// Place in the ROM of the code about to run.
-    pub const fn code_offset(&self) -> usize { self.prg_map[(self.pc >> 13 & 3) as usize] + (self.pc & 0x1FFF) as usize }
+    /// Place in the ROM of the code about to run, or after it if it is in RAM: see `place`.
+    pub const fn code_offset(&self) -> usize {
+        let low = (self.pc & 0x1FFF) as usize;
+        if self.pc >= 0x8000 { return self.prg_map[(self.pc >> 13 & 3) as usize] + low; }
+        // A bank of the ROM shown in place of the cartridge RAM, but for the boards that put something else there: see `low_rd`.
+        if self.pc >= 0x6000 && self.wmap >= WRAM && !matches!(self.mapper, 16 | 157 | 159 | 188 | 515 | 547) { return (self.wmap - WRAM + low) % self.prg.len(); }
+        self.prg.len() + place(self.pc)
+    }
 
     /// From now on, what each line shows is noted there too.
     /// # Safety
@@ -483,8 +494,8 @@ impl Nes {
             }
             let pc = self.pc;
             let mut why = 2;
-            let ram = pc < 0x8000;
-            let off = if ram { self.prg.len() + place(pc) } else { self.code_offset() };
+            let off = self.code_offset();
+            let ram = pc < 0x8000 && off >= self.prg.len();
             // Beyond: cartridge RAM seen in the window of the ROM.
             if ram || off < self.prg.len() {
                 if let Some(&(mut block)) = table.first.get(off) {
