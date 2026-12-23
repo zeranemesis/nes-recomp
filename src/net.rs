@@ -1,7 +1,11 @@
 //! Two players on two PCs. Each one runs the whole game and only sends buttons: those of the other are guessed
 //! until they arrive, then the pictures since are played again. Packets come from strangers: anything odd is dropped.
 use crate::Nes;
-use std::{io::ErrorKind, net::{Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket}, sync::mpsc, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{io::ErrorKind, net::{Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs}, sync::mpsc, time::{Duration, SystemTime, UNIX_EPOCH}};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{net::UdpSocket, time::Instant};
+#[cfg(target_arch = "wasm32")]
+use crate::air::{Instant, UdpSocket};
 
 /// To change whenever two versions could not play together.
 const VERSION: u8 = 1;
@@ -10,7 +14,7 @@ const DELAY: usize = 2;
 /// Pictures played without news from the other.
 const GUESSED: usize = 10;
 /// Pictures between two comparisons of the games.
-const CHECK: usize = 60;
+pub const CHECK: usize = 60;
 const HEAD: usize = 18;
 const PORTS: std::ops::Range<u16> = 47800..47804;
 const HELLO: u8 = 0;
@@ -33,7 +37,7 @@ fn receive(s: &UdpSocket, buf: &mut [u8]) -> Option<(usize, SocketAddr)> {
 
 impl Nes {
     /// What this memory adds up to: two games that agree have the same.
-    fn digest(&self) -> u32 { self.ram.iter().fold(0x811C_9DC5, |h, &b| (h ^ b as u32).wrapping_mul(0x0100_0193)) }
+    pub fn digest(&self) -> u32 { self.ram.iter().fold(0x811C_9DC5, |h, &b| (h ^ b as u32).wrapping_mul(0x0100_0193)) }
 }
 
 /// The other player, once found. `id` is ours, `other` theirs; the smaller of both plays first.
@@ -57,15 +61,15 @@ pub struct Link {
     mine: Vec<u8>, theirs: Vec<u8>, acked: usize,
     /// Pictures played with the right buttons on both sides, and what memory was at some of them.
     sure: usize, sums: Vec<u32>, their_sum: Option<(usize, u32)>,
-    /// How far they were ahead of our news at their last packet.
-    lead: usize, skipped: usize,
+    /// How far they were ahead of our news at their last packet; by how much we are further, added up over some pictures.
+    lead: usize, drift: usize, turns: usize,
     heard: Option<Instant>, begun: Instant, left: bool,
 }
 impl Link {
     pub fn open(peer: Peer, game: u32) -> std::io::Result<Link> {
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, peer.port))?;
         socket.set_nonblocking(true)?;
-        Ok(Link { socket, peer, game, mine: vec![0; DELAY], theirs: vec![0; DELAY], acked: DELAY, sure: 0, sums: vec![], their_sum: None, lead: 0, skipped: 0, heard: None, begun: Instant::now(), left: false })
+        Ok(Link { socket, peer, game, mine: vec![0; DELAY], theirs: vec![0; DELAY], acked: DELAY, sure: 0, sums: vec![], their_sum: None, lead: 0, drift: 0, turns: 0, heard: None, begun: Instant::now(), left: false })
     }
     fn send(&self, kind: u8) {
         let mut d = head(self.game, self.peer.id, kind);
@@ -107,9 +111,16 @@ impl Link {
         if self.left || silent > Duration::from_secs(10) { return Turn::Gone; }
         if self.their_sum.is_some_and(|(k, s)| self.sums.get(k).is_some_and(|&m| m != s)) { return Turn::Apart; }
         let lead = self.mine.len().saturating_sub(self.theirs.len());
-        // The one who started first waits a little now and then, until both guess as much.
-        self.skipped += 1;
-        if lead >= GUESSED || lead > self.lead + 1 && self.skipped > 10 { self.skipped = 0; return Turn::Wait; }
+        if lead >= GUESSED { return Turn::Wait; }
+        // The one who started first waits a little now and then, until both guess as much. A late packet is no reason to:
+        // only half a second of them tells.
+        self.drift += lead + GUESSED - self.lead.min(GUESSED);
+        self.turns += 1;
+        if self.turns == 30 {
+            let ahead = self.drift > 30 * GUESSED + 45;
+            (self.drift, self.turns) = (0, 0);
+            if ahead { return Turn::Wait; }
+        }
         self.mine.push(buttons);
         Turn::Go
     }
@@ -127,6 +138,8 @@ impl Link {
             if self.sure % CHECK == 0 { self.sums.push(n.digest()); }
         }
     }
+    /// Buttons of the pictures played for good, and what memory was now and then.
+    pub fn story(&self) -> (Vec<[u8; 4]>, &[u32]) { ((0..self.sure).map(|k| self.pads(k)).collect(), &self.sums) }
     /// Buttons, guessed for the other, from there to the picture to show.
     pub fn guesses(&self) -> Vec<[u8; 4]> { (self.sure..self.mine.len() - DELAY).map(|k| self.pads(k)).collect() }
 }

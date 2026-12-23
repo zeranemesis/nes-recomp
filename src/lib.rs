@@ -17,7 +17,10 @@ mod png;
 mod mods;
 mod mapper;
 #[cfg_attr(not(windows), allow(dead_code))]
-mod net;
+pub mod net;
+#[cfg(target_arch = "wasm32")]
+#[allow(static_mut_refs)]
+pub mod air;
 mod ppu;
 mod rare;
 pub mod state;

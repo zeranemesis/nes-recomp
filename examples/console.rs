@@ -214,6 +214,54 @@ pub extern "C" fn error() -> *const u8 { unsafe { ERROR.as_ptr() } }
 #[no_mangle]
 pub extern "C" fn error_len() -> usize { unsafe { ERROR.len() } }
 
+/// Two players through a bad network (see `air`), one native and one interpreted, for that many pictures.
+/// Result: pictures played for good, comparisons, pictures played again, most of them at once, waits; negative first if anything differs.
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+pub extern "C" fn online(pictures: u32, lost: u32, late: u32, more: u32) -> *const i32 {
+    use nes_recomp::{air, net::{Link, Peer, Turn, CHECK}};
+    static mut OUT: [i32; 5] = [0; 5];
+    unsafe {
+        air::clear([lost, late, more]);
+        let start = SIDES[0].n.clone();
+        let game = start.game();
+        let mut links: Vec<Link> = (0..2).map(|k| Link::open(Peer { port: 1 + k as u16, addr: ([127, 0, 0, 1], 2 - k as u16).into(), me: k, id: k as u64, other: 1 - k as u64 }, game).unwrap()).collect();
+        let (mut games, mut shown, mut held) = ([start.clone(), start.clone()], start.clone(), [0u8; 2]);
+        OUT = [0; 5];
+        for t in 0..pictures {
+            air::NOW = t;
+            for k in 0..2 {
+                // The second one starts later, then both press anything, Start above all at the beginning.
+                if k == 1 && t < 40 { continue; }
+                if t % 9 == 0 { held[k] = match air::chance(if t < pictures / 3 { 3 } else { 12 }) { 0 => 8, _ => 1 << [0, 1, 4, 5, 6, 7, 7, 0][air::chance(8) as usize] }; }
+                let s = &mut SIDES[1 - k];
+                match links[k].turn(held[k]) {
+                    Turn::Go => {
+                        links[k].settle(&mut games[k], |n| n.run_frame(&s.table, &mut s.miss));
+                        shown.clone_from(&games[k]);
+                        let g = links[k].guesses();
+                        OUT[2] += g.len() as i32; OUT[3] = OUT[3].max(g.len() as i32);
+                        for p in g { shown.pad = p; shown.run_frame(&s.table, &mut s.miss); }
+                    }
+                    Turn::Wait => OUT[4] += 1,
+                    Turn::Gone => { OUT[0] = -1; return OUT.as_ptr(); }
+                    Turn::Apart => { OUT[0] = -2; return OUT.as_ptr(); }
+                }
+            }
+        }
+        // The same buttons in one go must lead to the same place.
+        let ((a, x), (b, y)) = (links[0].story(), links[1].story());
+        let same = a.len().min(b.len());
+        let (mut n, s) = (start, &mut SIDES[0]);
+        for (k, p) in a[..same].iter().enumerate() {
+            n.pad = *p; n.run_frame(&s.table, &mut s.miss);
+            if (k + 1) % CHECK == 0 { let at = k / CHECK; OUT[1] += 1; if [x[at], y[at]] != [n.digest(); 2] { OUT[0] = -3; return OUT.as_ptr(); } }
+        }
+        OUT[0] = if a[..same] == b[..same] { same as i32 } else { -4 };
+        OUT.as_ptr()
+    }
+}
+
 fn main() {}
 
 /// Draws a screen of the interface over the running game: 0 launcher, 1 its action box, 2 settings, 3 keys, 4 folders, 5 pause menu.
