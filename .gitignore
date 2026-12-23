@@ -4,3 +4,4 @@ games/
 *.zip
 *.sav
 boards/
+dist/

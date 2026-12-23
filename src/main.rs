@@ -1,6 +1,6 @@
 //! nes-recomp <dossier_sortie> <jeu.nes>... : one Rust crate per game, in one workspace so that they share the runtime build.
 use nes_recomp::{COPIER, cycles, ends, len, missed, mode, official, load, parse, place, repair, Loose, Misses, Rom, MAX_CYCLES, REL};
-use std::{collections::{BTreeMap, BTreeSet}, fmt::Write, fs, path::Path, process::ExitCode};
+use std::{collections::{BTreeMap, BTreeSet}, fmt::Write, fs, path::{Path, PathBuf}, process::ExitCode};
 
 const MAX_BLOCK: usize = 32;
 
@@ -292,6 +292,12 @@ fn crate_name(path: &Path) -> String {
     format!("nes-{name}")
 }
 
+/// Sources the games are compiled with: in `moteur` beside the program once given to someone, above it while developing.
+fn home() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_default();
+    exe.ancestors().skip(1).flat_map(|d| [d.join("moteur"), d.into()]).find(|d| d.join("src/boards.rs").is_file()).unwrap_or_default()
+}
+
 /// Workspace shared by the games.
 fn workspace(root: &Path) -> std::io::Result<()> {
     let workspace = "[workspace]\nmembers = [\"nes-*\"]\nresolver = \"2\"\n\n[profile.release]\nopt-level = 3\ncodegen-units = 1\nlto = \"fat\"\npanic = \"abort\"\n";
@@ -336,7 +342,7 @@ fn build(out: &Path, path: &Path) -> Result<String, String> {
         }
     });
     let (code, count) = generate(&r, &title, &seeds, &seen);
-    let manifest = format!("[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nnes-recomp = {{ path = {:?} }}\n", env!("CARGO_MANIFEST_DIR"));
+    let manifest = format!("[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nnes-recomp = {{ path = {:?} }}\n", home());
     fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
     for (f, d) in [("rom.nes", &rom[..]), ("Cargo.toml", manifest.as_bytes()), ("src/main.rs", code.as_bytes()), ("misses.txt", misses.as_bytes())] {
         fs::write(dir.join(f), d).map_err(|e| format!("{f}: {e}"))?;
@@ -348,7 +354,7 @@ fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(windows)]
     if args.is_empty() {
-        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("games");
+        let out = home().join("games");
         nes_recomp::with_room(|| nes_recomp::launcher(nes_recomp::Tools { out, name: crate_name, build }));
         return ExitCode::SUCCESS;
     }

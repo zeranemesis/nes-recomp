@@ -1,0 +1,65 @@
+NES RECOMP
+==========
+
+Joue aux jeux NES et Famicom sur Windows 10 et 11.
+Aucun jeu n'est fourni : il vous faut vos propres fichiers .nes.
+
+
+COMMENCER
+---------
+1. Décompressez tout le dossier où vous voulez (dans Documents, par exemple).
+   Ne lancez pas le programme depuis l'intérieur du fichier zip.
+2. Ouvrez nes-recomp.exe. Sur un Windows 32 bits, prenez nes-recomp-32bits.exe.
+3. Au premier démarrage, allez jusqu'au dossier de vos jeux avec les flèches et
+   Entrée, puis validez CHOISIR CE DOSSIER. Pour en changer : Tab deux fois.
+4. Choisissez un jeu, puis Entrée.
+
+Le programme n'est pas signé : Windows ou votre antivirus peut vous avertir.
+Ne l'autorisez que si vous l'avez reçu de quelqu'un de confiance.
+
+
+TOUCHES (modifiables dans les réglages)
+---------------------------------------
+                 Joueur 1            Joueur 2
+Direction        flèches             I J K L
+A                X                   G
+B                W ou Z              F
+Select           Maj                 T
+Start            Entrée              Y
+
+Les manettes marchent aussi.
+
+Échap            menu                F5   sauver l'état
+Tab              avance rapide       F6   changer d'emplacement
+Retour arrière   revenir en arrière  F7   charger l'état
+                                     F9   capture d'écran
+
+
+RECOMPILER UN JEU (facultatif)
+------------------------------
+Tous les jeux se jouent tout de suite. Les recompiler en vrais programmes
+Windows les rend plus rapides et plus légers pour le processeur. Il faut
+pour cela installer Rust, gratuit : https://rustup.rs
+Son installateur propose aussi les outils de Microsoft nécessaires.
+Ensuite, dans le menu d'un jeu : RECOMPILER.
+Un jeu recompilé contient le jeu lui-même : ne le distribuez pas.
+
+
+JOUER À DEUX EN RÉSEAU
+----------------------
+Les deux joueurs ont la même version du programme et le même jeu, puis
+choisissent JOUER A DEUX EN RESEAU dans le menu du jeu.
+- Même réseau : les deux PC se trouvent seuls.
+- Par Internet : chacun donne son code à l'autre. Ce code contient votre
+  adresse Internet : ne le donnez qu'à quelqu'un de confiance. Le trouver
+  demande une question à un serveur de Google et à un de Cloudflare.
+Si Windows demande l'autorisation pour le pare-feu, elle est nécessaire.
+Certaines connexions, surtout mobiles, ne permettent pas cette liaison.
+La partie en réseau n'est pas sauvegardée par la pile du jeu.
+
+
+VOS FICHIERS
+------------
+Sauvegardes, réglages et textures : %APPDATA%\nes-recomp
+Captures d'écran : Images\nes-recomp
+Pour tout enlever, supprimez ces dossiers et celui du programme.
