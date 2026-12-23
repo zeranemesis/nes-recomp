@@ -71,9 +71,11 @@ Search $a 0 (78,79,86,65); Key 13; Start-Sleep 5
 $c = Child; Check 'deux joueurs se trouvent' ($null -ne $c)
 if ($c) {
     Front $c.MainWindowHandle 0; Shot '10c-a-deux'
-    # Only the first window has the keyboard: the other must follow.
-    Key 13; Start-Sleep 3; Shot '10d-start'; Key 13; Start-Sleep 4; Shot '10e-suite'
-    Start-Sleep 12; Shot '10f-plus-tard'
+    # The one who waited is the first player. Only that window has the keyboard: the other must follow.
+    Front $b 488
+    foreach ($n in 'd', 'e', 'f') { [U]::keybd_event(13,0,0,[UIntPtr]::Zero); Start-Sleep -m 150; [U]::keybd_event(13,0,2,[UIntPtr]::Zero); Start-Sleep 3; Shot "10$n-start" }
+    [U]::keybd_event(88,0,0,[UIntPtr]::Zero); Start-Sleep -m 150; [U]::keybd_event(88,0,2,[UIntPtr]::Zero); Start-Sleep 5; Shot '10f2-niveau'
+    [U]::keybd_event(39,0,0,[UIntPtr]::Zero); Start-Sleep 2; Shot '10f3-marche'; [U]::keybd_event(39,0,2,[UIntPtr]::Zero); Start-Sleep 1; Shot '10f4-arret'
     [void]$c.CloseMainWindow(); [void]$c.WaitForExit(5000); Start-Sleep -m 500; Shot '10g-parti'
 }
 $two | ForEach-Object { if (!$_.HasExited) { [void]$_.CloseMainWindow() }; Check 'fermeture a deux' ($_.WaitForExit(5000)) }

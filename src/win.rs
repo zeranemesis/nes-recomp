@@ -443,8 +443,9 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
     // With another PC, both start from the same point: neither save, nor cheat codes, nor lines added against slowdowns.
     let online = peer.is_some();
     let game = g.n().game();
+    let me = peer.map_or(0, |p| p.me + 1);
     let mut link = peer.and_then(|p| Link::open(p, game).ok());
-    if online { w.say(if link.is_some() { "PARTIE EN RESEAU, NON SAUVEGARDEE" } else { "RESEAU INDISPONIBLE, PARTIE NON SAUVEGARDEE" }); }
+    if online { w.say(&if link.is_some() { format!("JOUEUR {me}, PARTIE NON SAUVEGARDEE") } else { "RESEAU INDISPONIBLE, PARTIE NON SAUVEGARDEE".into() }); w.note.1 = 300; }
     let mut stuck = 0;
     let mut battery = if online { Battery { path: PathBuf::new(), last: vec![], job: None, on: false } } else { Battery::open(g.n(), save_path(title, "sav"), beside) };
     if !battery.on && !online { w.say("SAUVEGARDE ILLISIBLE, NON REMPLACEE"); }
