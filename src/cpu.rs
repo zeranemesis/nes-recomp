@@ -52,6 +52,10 @@ impl Nes {
     #[inline]
     pub const fn x<const OP: u8>(&mut self, nx: u16, arg: u16) { self.exec(OP, nx, arg) }
 
+    /// The same shared by all the blocks, for the code never seen running: light, and quick to compile.
+    #[inline(never)]
+    pub const fn y<const OP: u8>(&mut self, nx: u16, arg: u16) { self.exec(OP, nx, arg) }
+
     /// The same alone, shared by all the blocks to stay light: see `One`.
     #[inline(never)]
     pub const fn z<const OP: u8>(&mut self, nx: u16, arg: u16) -> u16 {

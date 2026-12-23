@@ -1,5 +1,5 @@
 //! nes-recomp <dossier_sortie> <jeu.nes>... : one Rust crate per game, in one workspace so that they share the runtime build.
-use nes_recomp::{COPIER, cycles, ends, len, missed, mode, official, load, parse, place, repair, Loose, Misses, Rom, MAX_CYCLES, REL};
+use nes_recomp::{COPIER, cycles, ends, len, missed, mode, official, load, parse, place, repair, Loose, Misses, Rom, MAX_CYCLES, RAN, REL};
 use std::{collections::{BTreeMap, BTreeSet}, fmt::Write, fs, path::{Path, PathBuf}, process::ExitCode};
 
 const MAX_BLOCK: usize = 32;
@@ -13,7 +13,7 @@ pub struct Ins { pub op: u8, pub pc: u16, pub nx: u16, pub arg: u16 }
 fn decode(prg: &[u8], off: usize, pc: u16, odd: bool) -> Option<Ins> {
     let op = prg[off];
     let l = len(op) as usize;
-    // An instruction straddling an 8K bank is left to the interpreter.
+    // An instruction straddling an 8K bank: see `piece`.
     if !official(op) && (!odd || matches!(op & 0x9F, 0x02 | 0x12 | 0x92)) || (off & 0x1FFF) + l > 0x2000 { return None; }
     let arg = match l { 1 => 0, 2 => prg[off + 1] as u16, _ => prg[off + 1] as u16 | (prg[off + 2] as u16) << 8 };
     Some(Ins { op, pc, nx: pc.wrapping_add(l as u16), arg })
@@ -25,6 +25,8 @@ fn may_switch(r: &Rom, i: &Ins) -> bool {
         || i.op & 7 == 6 && i.op & 0xC0 != 0x80 && len(i.op) == 3
         || i.op & 3 == 3 && i.op & 0xE0 != 0xA0 && (len(i.op) == 3 || i.op & 0xF == 3);
     if matches!(i.op, 0x28 | 0x58) || store && len(i.op) == 3 && matches!(i.arg, 0x2000 | 0x4010 | 0x4014 | 0x4015 | 0x4017) { return true; }
+    // The address given to the PPU clocks the interrupt counter of these: same list as `mmc3_clock`.
+    if len(i.op) == 3 && i.arg & 0xE006 == 0x2006 && matches!(r.mapper, 4 | 37 | 47 | 48 | 115 | 116 | 118 | 119 | 176 | 189 | 192 | 250 | 262 | 268 | 512 | 516) { return true; }
     // Here loads switch too.
     if r.mapper == 234 && len(i.op) == 3 && i.arg >= 0xFE81 { return true; }
     // Lowest register of the board, minus the reach of an index.
@@ -40,10 +42,7 @@ fn resolve(r: &Rom, from: Option<(usize, u16)>, t: u16) -> (Vec<usize>, bool) {
     if t < 0x8000 { return (vec![], false); }
     let (t, size) = (t as usize, r.prg.len());
     if matches!(r.mapper, 0 | 355) || size <= 0x4000 { return (vec![(t - 0x8000) % size], true); }
-    let win = match r.mapper {
-        105 | 168 | 188 | 389 | 515 | 517 | 521 | 553 | 1 | 2 | 10 | 16 | 67 | 68 | 70..=73 | 78 | 89 | 92 | 93 | 94 | 97 | 152 | 153 | 155..=157 | 159 | 178 | 180 | 190 | 225 | 228 | 62 | 232 => 0x4000,
-        COPIER | 116 | 176 | 192 | 262 | 268 | 512 | 516 | 547 | 4 | 5 | 9 | 15 | 18 | 19 | 21..=26 | 32 | 33 | 37 | 47 | 48 | 64 | 65 | 69 | 75 | 76 | 80 | 82 | 85 | 88 | 95 | 112 | 115 | 118 | 119 | 151 | 154 | 158 | 189 | 193 | 206 | 207 | 210 | 246 | 250 => 0x2000,
-        _ => 0x8000 }.min(size);
+    let win = window(r);
     if let Some((off, pc)) = from {
         if pc as usize / win == t / win { return (vec![off - pc as usize % win + t % win], true); }
     }
@@ -51,6 +50,44 @@ fn resolve(r: &Rom, from: Option<(usize, u16)>, t: u16) -> (Vec<usize>, bool) {
     else if r.mapper == 97 { if t < 0xC000 { return (vec![size - 0x4000 + t - 0x8000], false); } }
     else if !several(r) && win < 0x8000 && t >= 0x10000 - win { return (vec![size - win + t % win], from.is_none()); }
     ((0..size / win).map(|b| b * win + t % win).collect(), false)
+}
+/// Size of the banks switched by the board.
+fn window(r: &Rom) -> usize {
+    match r.mapper {
+        105 | 168 | 188 | 389 | 515 | 517 | 521 | 553 | 1 | 2 | 10 | 16 | 67 | 68 | 70..=73 | 78 | 89 | 92 | 93 | 94 | 97 | 152 | 153 | 155..=157 | 159 | 178 | 180 | 190 | 225 | 228 | 62 | 232 => 0x4000,
+        COPIER | 116 | 176 | 192 | 262 | 268 | 512 | 516 | 547 | 4 | 5 | 9 | 15 | 18 | 19 | 21..=26 | 32 | 33 | 37 | 47 | 48 | 64 | 65 | 69 | 75 | 76 | 80 | 82 | 85 | 88 | 95 | 112 | 115 | 118 | 119 | 151 | 154 | 158 | 189 | 193 | 206 | 207 | 210 | 246 | 250 => 0x2000,
+        _ => 0x8000 }.min(r.prg.len())
+}
+
+/// Whatever looks like code and was not reached: jumps through tables, places nobody played to.
+/// Mistaking data for code only costs room, as a block runs when the game gets there and never otherwise.
+fn sweep(r: &Rom, leaders: &BTreeSet<(usize, u16)>, odd: bool) -> Vec<(usize, u16)> {
+    let win = window(r);
+    let (mut done, mut at) = (vec![false; r.prg.len()], vec![None; r.prg.len().div_ceil(win)]);
+    for &(start, pc) in leaders {
+        at[start / win] = Some(pc as usize / win * win);
+        let mut off = start;
+        while let Some(i) = (off < r.prg.len() && !(done[off] && off != start)).then(|| decode(r.prg, off, 0, odd)).flatten() {
+            done[off..off + i.nx as usize].fill(true);
+            off += i.nx as usize;
+            if ends(i.op) { break; }
+        }
+    }
+    let mut out = vec![];
+    for (b, known) in at.into_iter().enumerate() {
+        // A bank never seen: anywhere the board can put it.
+        let w = known.or_else(|| (0x8000..0x10000).step_by(win).find(|&w| resolve(r, None, w as u16).0.contains(&(b * win)))).unwrap_or(0x8000);
+        let mut off = b * win;
+        while off < ((b + 1) * win).min(r.prg.len()) {
+            if done[off] || !plausible(r.prg, off) { off += 1; continue; }
+            out.push((off, (w + off % win) as u16));
+            while let Some(i) = (off < r.prg.len() && !done[off]).then(|| decode(r.prg, off, 0, false)).flatten() {
+                off += i.nx as usize;
+                if ends(i.op) { break; }
+            }
+        }
+    }
+    out
 }
 
 /// Reads RAM or an immediate and changes nothing but A and the flags.
@@ -106,16 +143,18 @@ fn discover(r: &Rom, seeds: &[(usize, u16)]) -> BTreeSet<(usize, u16)> {
             add(&mut todo, &mut guesses, true, if banks > 1 { Some((end - 1, 0xFFFF)) } else { None }, t);
         }
     }
+    let mut swept = None;
     loop {
         let sure = !todo.is_empty();
-        let Some((start, pc0)) = todo.pop().or_else(|| guesses.pop()) else { break };
+        if !sure && guesses.is_empty() && swept.is_none() { swept = Some(sweep(r, &leaders, odd)); }
+        let Some((start, pc0)) = todo.pop().or_else(|| guesses.pop()).or_else(|| swept.as_mut()?.pop()) else { break };
         if start >= r.prg.len() || !sure && leaders.range((start, 0)..=(start, 0xFFFF)).next().is_some() || !leaders.insert((start, pc0)) { continue; }
         let (mut off, mut pc) = (start, pc0);
         let mut spent = 0;
         loop {
             if off != start && leaders.contains(&(off, pc)) { break; }
             let Some(i) = decode(r.prg, off, pc, odd) else {
-                // The interpreter runs an instruction astride two banks, then the code goes on.
+                // After an instruction astride two banks, the code goes on.
                 let (op, left) = (r.prg[off], 0x2000 - (off & 0x1FFF));
                 if official(op) && !ends(op) && len(op) as usize > left { add(&mut todo, &mut guesses, sure, Some((off, pc)), pc.wrapping_add(len(op) as u16)); }
                 break
@@ -147,8 +186,9 @@ pub struct Piece {
 }
 impl Piece {
     /// The operand is to be read when the instruction runs.
-    pub fn moving(&self, i: &Ins) -> bool { moving(&self.fixed, (i.pc - self.pc) as usize, i) }
+    pub fn moving(&self, i: &Ins) -> bool { if self.fixed.is_empty() { astride(self.start + (i.pc - self.pc) as usize, i.op) } else { moving(&self.fixed, (i.pc - self.pc) as usize, i) } }
 }
+fn astride(off: usize, op: u8) -> bool { (off & 0x1FFF) + len(op) as usize > 0x2000 }
 fn moving(fixed: &[u8], at: usize, i: &Ins) -> bool { !fixed.is_empty() && fixed[at + 1..at + len(i.op) as usize].contains(&0) }
 
 /// May write over the fixed bytes of the code at `pc`, or anywhere if the operand moves.
@@ -165,7 +205,16 @@ fn piece(r: &Rom, bytes: &[u8], start: usize, pc0: u16, odd: bool, fixed: &[u8],
     let (mut off, mut pc, mut code, mut idle, mut next, mut turn, mut spent) = (start, pc0, vec![], true, None, 0, 0);
     while off < bytes.len() {
         if off != start && cut(off, pc, idle) { break; }
-        let Some(i) = decode(bytes, off, pc, odd) else { break };
+        let Some(i) = decode(bytes, off, pc, odd) else {
+            // Astride two banks: the second one is only known when it runs.
+            let op = bytes[off];
+            if fixed.is_empty() && official(op) && astride(off, op) && spent + cost(op) <= MAX_CYCLES {
+                let nx = pc.wrapping_add(len(op) as u16);
+                (spent, next) = (spent + cost(op), (!ends(op) && mode(op) != REL).then_some(nx));
+                code.push((Ins { op, pc, nx, arg: 0 }, None));
+            }
+            break
+        };
         // `discover` cuts here too, but may have dropped that place for a surer one.
         if spent + cost(i.op) > MAX_CYCLES { break; }
         spent += cost(i.op);
@@ -187,10 +236,12 @@ fn piece(r: &Rom, bytes: &[u8], start: usize, pc0: u16, odd: bool, fixed: &[u8],
 
 /// Blocks in the order of their places: ROM, then RAM where several may share one.
 pub fn pieces(r: &Rom, seeds: &[(usize, u16)], seen: &Loose) -> Vec<Piece> {
-    let (leaders, odd) = (discover(r, seeds), odd(r, seeds));
+    let odd = odd(r, seeds);
+    // Whatever the address a bank runs at.
+    let leaders: BTreeMap<_, _> = discover(r, seeds).into_iter().collect();
     // An interrupt may return inside a waiting loop: that must not cut it, or the wait could no longer be skipped.
-    let mut out: Vec<_> = leaders.iter().filter_map(|&(start, pc0)|
-        piece(r, r.prg, start, pc0, odd, &[], |off, pc, idle| leaders.contains(&(off, pc)) && !(idle && waits(r.prg, off, pc, pc0)))).collect();
+    let mut out: Vec<_> = leaders.iter().filter_map(|(&start, &pc0)|
+        piece(r, r.prg, start, pc0, odd, &[], |off, pc, idle| leaders.contains_key(&off) && !(idle && waits(r.prg, off, pc, pc0)))).collect();
     // Same instructions at the same address: the operands that differ are rewritten by the game.
     let mut versions = BTreeMap::<_, Vec<&[u8]>>::new();
     for (pc, code) in seen {
@@ -213,43 +264,54 @@ pub fn pieces(r: &Rom, seeds: &[(usize, u16)], seen: &Loose) -> Vec<Piece> {
     out
 }
 
-pub fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)], seen: &Loose) -> (String, usize) {
+/// `ran`: PRG offsets seen running, whose blocks are made as fast as can be.
+pub fn generate(r: &Rom, title: &str, seeds: &[(usize, u16)], seen: &Loose, ran: &BTreeSet<usize>) -> (String, usize) {
     let mut s = String::from("// Genere par nes-recomp, ne pas modifier.\n#![windows_subsystem = \"windows\"]\nuse nes_recomp::{Entry, Nes as N};\n");
     let mut table = String::new();
     let pieces = pieces(r, seeds, seen);
+    // Blocks may overlap: whichever is asked, it knows the instructions of all.
+    let known: BTreeMap<usize, (&Piece, &Ins)> = pieces.iter().filter(|p| p.bytes.is_empty()).flat_map(|p| p.code.iter().map(move |(i, _)| (p.start + (i.pc - p.pc) as usize, (p, i)))).collect();
     for (k, p) in pieces.iter().enumerate() {
         let Piece { start, pc, code, next, bytes, fixed, .. } = p;
+        let rom = bytes.is_empty();
+        let x = if !rom || ran.contains(start) { 'x' } else { 'y' };
+        // In ROM, places are told from the 8K window the block runs in, `w`.
+        let at = |a: u16| if rom { format!("w+{:#x}", (start & 0x1FFF) as u16 + (a - pc)) } else { format!("{a:#x}") };
         let mut body = String::new();
         for (i, wait) in code {
             let moving = p.moving(i);
-            if moving { write!(body, "let a=n.{}({:#x});n.x::<{:#x}>({:#x},a);", if len(i.op) == 2 { "rd8" } else { "rd16" }, i.pc + 1, i.op, i.nx).unwrap(); }
-            else { write!(body, "n.x::<{:#x}>({:#x},{:#x});", i.op, i.nx, i.arg).unwrap(); }
+            if moving { write!(body, "let a=n.{}({});n.{x}::<{:#x}>({},a);", if len(i.op) == 2 { "rd8" } else { "rd16" }, at(i.pc + 1), i.op, at(i.nx)).unwrap(); }
+            else { write!(body, "n.{x}::<{:#x}>({},{:#x});", i.op, at(i.nx), i.arg).unwrap(); }
             // Loops back to the block start stay inside the function.
             if mode(i.op) == REL {
                 let wait = wait.map(|len| format!("n.idle({len});")).unwrap_or_default();
-                write!(body, "if n.pc!={:#x}{{{wait}if n.pc=={pc:#x}&&n.go(){{continue}}return}}", i.nx).unwrap();
+                let again = if moving || i.nx.wrapping_add(i.arg as u8 as i8 as u16) == *pc { format!("if n.pc=={}&&n.go(){{continue}}", at(*pc)) } else { String::new() };
+                write!(body, "if n.pc!={}{{{wait}{again}return}}", at(i.nx)).unwrap();
             }
-            if i.op == 0x4C && i.arg == *pc && !moving { write!(body, "if n.go(){{continue}}").unwrap(); }
+            if i.op == 0x4C && !moving && if rom { (i.arg ^ pc) & 0x1FFF == 0 } else { i.arg == *pc } { write!(body, "if n.pc=={}&&n.go(){{continue}}", at(*pc)).unwrap(); }
         }
-        if let Some(next) = next { write!(body, "n.pc={next:#x};").unwrap(); }
-        let same = |q: Option<&Piece>| q.is_some_and(|q| q.start == *start && q.pc == *pc);
-        if k == 0 || !same(pieces.get(k - 1)) {
-            write!(s, "fn b{start:x}_{pc:x}(n:&mut N){{").unwrap();
-            // Several versions in RAM: the time of the longest.
-            let time = pieces[k..].iter().take_while(|q| same(Some(q))).map(|q| q.time).max().unwrap();
-            let one = if bytes.is_empty() { format!("o{start:x}_{pc:x}") } else { "N::step".into() };
-            let long = if bytes.is_empty() { code.iter().map(|(i, _)| len(i.op)).sum() } else { 0 };
-            write!(table, "({start:#x},{pc:#x},{time},b{start:x}_{pc:x},{long},{one}),").unwrap();
-        }
-        // In RAM, a function that finds none of its versions does nothing.
-        if !bytes.is_empty() { write!(s, "if n.same({pc:#x},&{bytes:?},&{fixed:?})").unwrap(); }
-        write!(s, "{}loop{{{body}return}}{}", if bytes.is_empty() { "" } else { "{" }, if bytes.is_empty() { "" } else { "}" }).unwrap();
-        if !same(pieces.get(k + 1)) { s.push_str("}\n"); }
-        if bytes.is_empty() {
-            write!(s, "fn o{start:x}_{pc:x}(n:&mut N)->u16{{match n.pc{{").unwrap();
-            for (i, _) in code { write!(s, "{:#x}=>n.z::<{:#x}>({:#x},{:#x}),", i.pc, i.op, i.nx, i.arg).unwrap(); }
+        if let Some(next) = next { write!(body, "n.pc={};", at(*next)).unwrap(); }
+        if rom {
+            let long: u16 = code.iter().map(|(i, _)| len(i.op)).sum();
+            write!(table, "({start:#x},{},b{start:x},{long},o{start:x}),", p.time).unwrap();
+            write!(s, "fn b{start:x}(n:&mut N){{let w=n.pc&0xe000;loop{{{body}return}}}}\nfn o{start:x}(n:&mut N)->u16{{match n.pc&0x1fff{{").unwrap();
+            for (off, (p, i)) in known.range(start..&(start + long as usize)) {
+                let low = off & 0x1FFF;
+                if p.moving(i) { write!(s, "{low:#x}=>{{let a=n.{}(n.pc+1);n.z::<{:#x}>(n.pc+{},a)}}", if len(i.op) == 2 { "rd8" } else { "rd16" }, i.op, len(i.op)).unwrap(); }
+                else { write!(s, "{low:#x}=>n.z::<{:#x}>(n.pc+{},{:#x}),", i.op, len(i.op), i.arg).unwrap(); }
+            }
             s.push_str("_=>n.other()}}\n");
+            continue;
         }
+        let same = |q: Option<&Piece>| q.is_some_and(|q| q.start == *start);
+        if k == 0 || !same(pieces.get(k - 1)) {
+            // Several versions: the time of the longest. A function that finds none of them does nothing.
+            let time = pieces[k..].iter().take_while(|q| same(Some(q))).map(|q| q.time).max().unwrap();
+            write!(s, "fn b{start:x}(n:&mut N){{").unwrap();
+            write!(table, "({start:#x},{time},b{start:x},0,N::step),").unwrap();
+        }
+        write!(s, "if n.same({pc:#x},&{bytes:?},&{fixed:?}){{loop{{{body}return}}}}").unwrap();
+        if !same(pieces.get(k + 1)) { s.push_str("}\n"); }
     }
     writeln!(s, "static BLOCKS:&[Entry]=&[{table}];\nfn main(){{nes_recomp::run(include_bytes!(\"../rom.nes\"),BLOCKS,{title:?})}}").unwrap();
     (s, pieces.len())
@@ -330,6 +392,7 @@ fn build(out: &Path, path: &Path) -> Result<String, String> {
         let (pc, code) = l.strip_prefix('r')?.split_once(' ')?;
         Some((u16::from_str_radix(pc, 16).ok()?, code.as_bytes().chunks(2).map(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()).collect::<Option<_>>()?))
     }).collect();
+    let mut ran: BTreeSet<usize> = seeds.iter().map(|s| s.0).collect();
     let misses: String = lines.iter().map(|l| format!("{l}\n")).collect();
     let played: &'static [u8] = rom.clone().leak();
     // shortcut: three minutes of play in each way, the rest comes from `misses.txt`.
@@ -338,10 +401,11 @@ fn build(out: &Path, path: &Path) -> Result<String, String> {
         for t in runs.into_iter().flatten() {
             let met = t.join().unwrap_or_default();
             seeds.extend(missed(&met.rom));
+            ran.extend(met.rom.iter().enumerate().filter(|m| m.1 & RAN != 0).map(|m| m.0));
             seen.extend(met.ram);
         }
     });
-    let (code, count) = generate(&r, &title, &seeds, &seen);
+    let (code, count) = generate(&r, &title, &seeds, &seen, &ran);
     let manifest = format!("[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nnes-recomp = {{ path = {:?} }}\n", home());
     fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
     for (f, d) in [("rom.nes", &rom[..]), ("Cargo.toml", manifest.as_bytes()), ("src/main.rs", code.as_bytes()), ("misses.txt", misses.as_bytes())] {
@@ -373,6 +437,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn all() -> BTreeSet<usize> { (0..0x4000).collect() }
 
     #[test]
     fn loop_and_call_become_blocks() {
@@ -387,24 +452,34 @@ mod tests {
         // LAX $45; SAX $46; RTS: code only once seen running.
         prg[0x20..0x25].copy_from_slice(&[0xA7, 0x45, 0x87, 0x46, 0x60]);
         let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, region: 0, ram: 0x2000, device: 1 };
-        let all = pieces(&r, &[(0x20, 0x8020)], &Loose::new());
-        assert_eq!(all.iter().find(|p| p.pc == 0x8020).unwrap().code.len(), 3);
+        let list = pieces(&r, &[(0x20, 0x8020)], &Loose::new());
+        assert_eq!(list.iter().find(|p| p.pc == 0x8020).unwrap().code.len(), 3);
         assert!(decode(&[0x12], 0, 0, true).is_none());
         // LDA $1234 astride two banks: the code goes on behind it.
         let mut wide = prg.clone();
         wide[0x1FFE..0x2002].copy_from_slice(&[0xAD, 0x34, 0x12, 0x60]);
         assert!(discover(&Rom { prg: &wide, ..r }, &[(0x1FFE, 0x9FFE)]).contains(&(0x2001, 0xA001)));
-        let (code, n) = generate(&r, "t", &[], &Loose::new());
-        assert_eq!(n, 4);
-        assert!(code.contains("fn o2_8002(n:&mut N)->u16{match n.pc{0x8002=>n.z::<0xca>(0x8003,0x0),0x8003=>n.z::<0xd0>(0x8005,0xfd),0x8005=>n.z::<0x20>(0x8008,0x8010),_=>n.other()}}"));
+        assert!(generate(&Rom { prg: &wide, ..r }, "t", &[(0x1FFE, 0x9FFE)], &Loose::new(), &all()).0.contains("let a=n.rd16(w+0x1fff);n.x::<0xad>(w+0x2001,a);n.pc=w+0x2001;"));
+        // Code that nothing leads to is found all the same, and serves at any address.
+        let mut lost = prg.clone();
+        lost[0x100..0x106].copy_from_slice(&[0xA9, 1, 0x85, 0x10, 0x60, 0xFF]);
+        assert!(discover(&Rom { prg: &lost, ..r }, &[]).contains(&(0x100, 0x8100)));
+        let (code, n) = generate(&r, "t", &[], &Loose::new(), &all());
+        // The last byte of the instructions above is an RTS.
+        assert_eq!(n, 5);
+        assert!(code.contains("fn o2(n:&mut N)->u16{match n.pc&0x1fff{0x2=>n.z::<0xca>(n.pc+1,0x0),0x3=>n.z::<0xd0>(n.pc+2,0xfd),0x5=>n.z::<0x20>(n.pc+3,0x8010),_=>n.other()}}"));
         assert!(!code.contains("idle"));
+        assert!(generate(&r, "t", &[], &Loose::new(), &BTreeSet::from([0])).0.contains("n.x::<0xa2>(w+0x2,0x3);n.pc=w+0x2;return}}") && !generate(&r, "t", &[], &Loose::new(), &BTreeSet::new()).0.contains("n.x::"));
+        // Setting the address of the PPU may interrupt an MMC3 game at once.
+        let ppu = [0x8D, 6, 0x20, 0xEA, 0x60];
+        for (mapper, count) in [(0, 3), (4, 1)] { assert_eq!(piece(&Rom { mapper, ..r }, &ppu, 0, 0x8000, false, &[], |_, _, _| false).unwrap().code.len(), count); }
         // A write through a pointer does not cut a block of the ROM.
         let mut prg = prg.clone();
         prg[..4].copy_from_slice(&[0x91, 4, 0xC8, 0x60]);
         let r = Rom { prg: &prg, ..r };
-        assert!(generate(&r, "t", &[], &Loose::new()).0.contains("n.x::<0x91>(0x8002,0x4);n.x::<0xc8>(0x8003,0x0);"));
-        assert!(code.contains("fn b0_8000(n:&mut N){loop{n.x::<0xa2>(0x8002,0x3);n.pc=0x8002;return}}"));
-        assert!(code.contains("fn b2_8002(n:&mut N){loop{n.x::<0xca>(0x8003,0x0);n.x::<0xd0>(0x8005,0xfd);if n.pc!=0x8005{if n.pc==0x8002&&n.go(){continue}return}"));
+        assert!(generate(&r, "t", &[], &Loose::new(), &all()).0.contains("n.x::<0x91>(w+0x2,0x4);n.x::<0xc8>(w+0x3,0x0);"));
+        assert!(code.contains("fn b0(n:&mut N){let w=n.pc&0xe000;loop{n.x::<0xa2>(w+0x2,0x3);n.pc=w+0x2;return}}"));
+        assert!(code.contains("fn b2(n:&mut N){let w=n.pc&0xe000;loop{n.x::<0xca>(w+0x3,0x0);n.x::<0xd0>(w+0x5,0xfd);if n.pc!=w+0x5{if n.pc==w+0x2&&n.go(){continue}return}"));
     }
 
     #[test]
@@ -413,12 +488,12 @@ mod tests {
         prg[..5].copy_from_slice(&[0xA5, 0x10, 0xF0, 0xFC, 0x60]); // LDA $10; BEQ $8000; RTS
         for v in [0x3FFA, 0x3FFC, 0x3FFE] { prg[v + 1] = 0x80; }
         let r = Rom { prg: &prg, chr: &[], mapper: 0, flags: 0, region: 0, ram: 0x2000, device: 1 };
-        for seeds in [&[][..], &[(2, 0x8002)]] { assert!(generate(&r, "t", seeds, &Loose::new()).0.contains("if n.pc!=0x8004{n.idle(6);if n.pc==0x8000")); }
+        for seeds in [&[][..], &[(2, 0x8002)]] { assert!(generate(&r, "t", seeds, &Loose::new(), &all()).0.contains("if n.pc!=w+0x4{n.idle(6);if n.pc==w+0x0")); }
         // The same in RAM; then a copy whose source moves, ended by a write over its own code.
         let copy = |from| vec![0xAD, from, 3, 0x8D, 7, 0x20, 0xEE, 1, 6, 0xEE, 0, 6, 0x60];
         let seen = Loose::from([(0x10, vec![0xA5, 2, 0xF0, 0xFC, 0x60]), (0x600, copy(4)), (0x600, copy(5))]);
-        let code = generate(&r, "t", &[], &seen).0;
-        for part in ["fn b4010_10(n:&mut N){if n.same(0x10,&[165, 2, 240, 252, 96],&[255, 255, 255, 255, 255]){loop{n.x::<0xa5>(0x12,0x2);n.x::<0xf0>(0x14,0xfc);if n.pc!=0x14{n.idle(6);",
-            "let a=n.rd16(0x601);n.x::<0xad>(0x603,a);n.x::<0x8d>(0x606,0x2007);n.x::<0xee>(0x609,0x601);n.x::<0xee>(0x60c,0x600);n.pc=0x60c;return}}}\n", "fn b460c_60c("] { assert!(code.contains(part), "{part}\n{code}"); }
+        let code = generate(&r, "t", &[], &seen, &all()).0;
+        for part in ["fn b4010(n:&mut N){if n.same(0x10,&[165, 2, 240, 252, 96],&[255, 255, 255, 255, 255]){loop{n.x::<0xa5>(0x12,0x2);n.x::<0xf0>(0x14,0xfc);if n.pc!=0x14{n.idle(6);",
+            "let a=n.rd16(0x601);n.x::<0xad>(0x603,a);n.x::<0x8d>(0x606,0x2007);n.x::<0xee>(0x609,0x601);n.x::<0xee>(0x60c,0x600);n.pc=0x60c;return}}}\n", "fn b460c("] { assert!(code.contains(part), "{part}\n{code}"); }
     }
 }

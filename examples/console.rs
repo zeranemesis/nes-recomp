@@ -11,8 +11,8 @@ struct Side { n: Box<Nes>, table: Table, miss: Misses }
 static mut ROM: Vec<u8> = Vec::new();
 static mut ERROR: String = String::new();
 static mut SIDES: Vec<Side> = Vec::new();
-/// By PRG offset, then by 8K window.
-static mut CODE: Vec<[Option<Piece>; 4]> = Vec::new();
+/// By PRG offset.
+static mut CODE: Vec<Option<Piece>> = Vec::new();
 /// Blocks in RAM, by `place`.
 static mut LOOSE: Vec<Vec<Piece>> = Vec::new();
 static mut SOURCE: String = String::new();
@@ -21,32 +21,37 @@ static mut NATIVE: u64 = 0;
 /// Same steps as the generated source: see `generate`.
 fn block(n: &mut Nes) {
     let p = unsafe {
-        if n.pc >= 0x8000 { CODE[n.code_offset()][(n.pc >> 13 & 3) as usize].as_ref() } else { LOOSE[place(n.pc)].iter().find(|p| n.same(p.pc, &p.bytes, &p.fixed)) }
+        if n.pc >= 0x8000 { CODE[n.code_offset()].as_ref() } else { LOOSE[place(n.pc)].iter().find(|p| n.same(p.pc, &p.bytes, &p.fixed)) }
     };
     let Some(p) = p else { return };
+    // Its bank may run at another address.
+    let (home, moved) = (n.pc, n.pc.wrapping_sub(p.pc));
     'turn: loop {
         for (i, wait) in &p.code {
             let moving = p.moving(i);
-            let arg = if !moving { i.arg } else if len(i.op) == 2 { n.rd8(i.pc + 1) } else { n.rd16(i.pc + 1) };
-            n.exec(i.op, i.nx, arg);
+            let (at, nx) = (i.pc.wrapping_add(moved).wrapping_add(1), i.nx.wrapping_add(moved));
+            let arg = if !moving { i.arg } else if len(i.op) == 2 { n.rd8(at) } else { n.rd16(at) };
+            n.exec(i.op, nx, arg);
             unsafe { NATIVE += 1; }
-            if mode(i.op) == REL && n.pc != i.nx {
+            if mode(i.op) == REL && n.pc != nx {
                 if let Some(len) = wait { n.idle(*len); }
-                if n.pc == p.pc && n.go() { continue 'turn; }
+                if n.pc == home && n.go() { continue 'turn; }
                 return;
             }
-            if i.op == 0x4C && i.arg == p.pc && !moving && n.go() { continue 'turn; }
+            if i.op == 0x4C && n.pc == home && !moving && n.go() { continue 'turn; }
         }
-        if let Some(next) = p.next { n.pc = next; }
+        if let Some(next) = p.next { n.pc = next.wrapping_add(moved); }
         return;
     }
 }
 
-/// By PRG offset, then by 8K window: the instructions of the blocks.
-static mut INSIDE: Vec<[Option<(u8, u16, u16)>; 4]> = Vec::new();
+/// By PRG offset: the instructions of the blocks, with their operands but for those astride two banks.
+static mut INSIDE: Vec<Option<(u8, Option<u16>)>> = Vec::new();
 fn one(n: &mut Nes) -> u16 {
-    let Some((op, nx, arg)) = (unsafe { INSIDE[n.code_offset()][(n.pc >> 13 & 3) as usize] }) else { return n.other() };
+    let Some((op, arg)) = (unsafe { INSIDE[n.code_offset()] }) else { return n.other() };
     unsafe { NATIVE += 1; }
+    let (at, nx) = (n.pc.wrapping_add(1), n.pc.wrapping_add(len(op)));
+    let arg = arg.unwrap_or_else(|| if len(op) == 2 { n.rd8(at) } else { n.rd16(at) });
     n.pc = nx;
     n.exec(op, nx, arg);
     n.after(op, nx)
@@ -66,23 +71,24 @@ pub extern "C" fn start(pictures: u32) -> i32 {
         repair(rom);
         let rom: &'static [u8] = rom;
         let r = match parse(rom) { Ok(r) => r, Err(e) => { ERROR = e; return -1; } };
-        CODE = (0..r.prg.len()).map(|_| [const { None }; 4]).collect();
+        CODE = (0..r.prg.len()).map(|_| None).collect();
         LOOSE = (0..0x2800).map(|_| vec![]).collect();
-        let (mut seeds, mut seen) = (vec![], Loose::new());
+        let (mut seeds, mut seen, mut ran) = (vec![], Loose::new(), std::collections::BTreeSet::new());
         for way in 0..if pictures == 0 { 0 } else { 4 } {
             let met = explore(rom, way, pictures);
             seeds.extend(places(&met.rom));
+            ran.extend(met.rom.iter().enumerate().filter(|m| m.1 & nes_recomp::RAN != 0).map(|m| m.0));
             seen.extend(met.ram);
         }
-        SOURCE = generate(&r, "jeu", &seeds, &seen).0;
+        SOURCE = generate(&r, "jeu", &seeds, &seen, &ran).0;
         let list = pieces(&r, &seeds, &seen);
         let count = list.len() as i32;
-        let entries: Vec<_> = list.iter().map(|p| (p.start as u32, p.pc, if p.pc >= 0x8000 { p.time } else { list.iter().filter(|q| q.pc == p.pc).map(|q| q.time).fold(p.time, u8::max) }, block as Block, if p.pc < 0x8000 { 0 } else { p.code.iter().map(|(i, _)| nes_recomp::len(i.op) as u8).sum() }, one as nes_recomp::One)).collect();
-        INSIDE = vec![[None; 4]; r.prg.len()];
-        for p in list.iter().filter(|p| p.pc >= 0x8000) { for (i, _) in &p.code { INSIDE[p.start + (i.pc - p.pc) as usize][(i.pc >> 13 & 3) as usize] = Some((i.op, i.nx, i.arg)); } }
+        let entries: Vec<_> = list.iter().map(|p| (p.start as u32, if p.pc >= 0x8000 { p.time } else { list.iter().filter(|q| q.pc == p.pc).map(|q| q.time).fold(p.time, u8::max) }, block as Block, if p.pc < 0x8000 { 0 } else { p.code.iter().map(|(i, _)| nes_recomp::len(i.op) as u8).sum() }, one as nes_recomp::One)).collect();
+        INSIDE = vec![None; r.prg.len()];
+        for p in list.iter().filter(|p| p.pc >= 0x8000) { for (i, _) in &p.code { INSIDE[p.start + (i.pc - p.pc) as usize] = Some((i.op, (!p.moving(i)).then_some(i.arg))); } }
         for p in list {
             if p.pc < 0x8000 { LOOSE[place(p.pc)].push(p); continue; }
-            let at = p.start; let w = (p.pc >> 13 & 3) as usize; CODE[at][w] = Some(p);
+            let at = p.start; CODE[at] = Some(p);
         }
         for blocks in [&[][..], &entries[..]] {
             let (n, table) = load(rom, blocks).unwrap();
@@ -190,10 +196,19 @@ pub extern "C" fn together() -> bool {
         let (a, b) = (&mut a.n, &mut b.n);
         if !b.go() { b.service(); }
         let before = b.cyc;
-        if b.go() && (b.pc < 0x800 || b.pc >= 0x6000) && (b.pc < 0x8000 || CODE.get(b.code_offset()).is_some_and(|c| c[(b.pc >> 13 & 3) as usize].is_some())) { block(b); }
+        if b.go() && (b.pc < 0x800 || b.pc >= 0x6000) && (b.pc < 0x8000 || CODE.get(b.code_offset()).is_some_and(|c| c.is_some())) { block(b); }
         if b.cyc == before { b.step(); }
         while a.cyc < b.cyc { if !a.go() { a.service(); } a.step(); }
         a.cyc == b.cyc && a.pc == b.pc
+    }
+}
+/// First byte of their states that differs, or -1: finer than pictures and sounds.
+#[no_mangle]
+pub extern "C" fn differ() -> i32 {
+    unsafe {
+        for s in SIDES.iter_mut() { s.n.steps = [0; 3]; }
+        let (a, b) = (SIDES[0].n.state(), SIDES[1].n.state());
+        a.iter().zip(&b).skip(12).position(|(a, b)| a != b).map_or(-1, |k| k as i32 + 12)
     }
 }
 #[no_mangle]

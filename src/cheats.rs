@@ -62,7 +62,7 @@ fn codes() {
     rom[16..23].copy_from_slice(&[0xA9, 1, 0x85, 0, 0x4C, 4, 0x80]);
     rom[16 + 0x3FFD] = 0x80;
     fn never(_: &mut Nes) { panic!("bloc perime") }
-    let (mut n, mut table) = crate::load(rom.leak(), &[(0, 0x8000, 9, never, 7, Nes::step)]).unwrap();
+    let (mut n, mut table) = crate::load(rom.leak(), &[(0, 9, never, 7, Nes::step)]).unwrap();
     n.prg = Cheats::read("8001?01:63\n0010:07").rom(&n, &mut table).unwrap().leak();
     let mut miss = table.misses();
     n.run_frame(&table, &mut miss);

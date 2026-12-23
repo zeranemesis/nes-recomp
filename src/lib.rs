@@ -51,9 +51,9 @@ pub const COPIER: u16 = 0xFFFF;
 pub const MAX_CYCLES: u64 = 100;
 
 pub type Block = fn(&mut Nes);
-/// (PRG offset, CPU address, longest time in cycles, code)
+/// (PRG offset, longest time in cycles, code). The same block serves wherever the game puts its bank.
 /// The last two: length in bytes, and its instructions one by one, for those next to an event.
-pub type Entry = (u32, u16, u8, Block, u8, One);
+pub type Entry = (u32, u8, Block, u8, One);
 /// Runs the instruction at `pc`; same result as `Nes::step`.
 pub type One = fn(&mut Nes) -> u16;
 
@@ -206,17 +206,16 @@ pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
         region: if nes2 { rom[12] & 3 } else { rom[9] & 1 }, device: if nes2 { rom[15] & 0x3F } else { devices::PADS }, ram: ram.next_power_of_two().clamp(0x2000, WRAM) })
 }
 
-/// Blocks by PRG offset. A bank may run at several addresses: the block's number in `others`, plus one, leads to the next.
+/// Blocks by PRG offset, with their longest time.
 /// The code in RAM comes after the ROM: see `place`.
 #[derive(Default)]
-pub struct Table { first: Vec<Option<(u16, u8, u32, Block)>>, others: Vec<(u16, u8, u32, Block)>, inside: Vec<Option<One>> }
+pub struct Table { first: Vec<Option<(u8, Block)>>, inside: Vec<Option<One>> }
 impl Table {
     pub fn new(size: usize, blocks: &[Entry]) -> Table {
-        let mut t = Table { first: vec![None; size + 0x2800], others: vec![], inside: vec![None; size] };
-        for &(off, pc, time, f, len, one) in blocks {
-            for k in 0..len as usize { t.inside[off as usize + k] = Some(one); }
-            let next = t.first[off as usize].map_or(0, |b| { t.others.push(b); t.others.len() as u32 });
-            t.first[off as usize] = Some((pc, time, next, f));
+        let mut t = Table { first: vec![None; size + 0x2800], inside: vec![None; size] };
+        for &(off, time, f, len, one) in blocks {
+            for k in 0..len as usize { if let Some(i) = t.inside.get_mut(off as usize + k) { *i = Some(one); } }
+            t.first[off as usize] = Some((time, f));
         }
         t
     }
@@ -233,7 +232,8 @@ pub const fn place(pc: u16) -> usize { match pc { 0..=0x7FF => pc as usize, 0x60
 
 /// Code seen in RAM: address and bytes, up to the instruction that leaves.
 pub type Loose = BTreeSet<(u16, Vec<u8>)>;
-/// Code met without a block. In ROM, one bit for each 8K window it was seen in.
+/// Code met without a block. In ROM, one bit for each 8K window it was seen in, and `RAN` for each instruction.
+pub const RAN: u8 = 0x80;
 #[derive(Default)]
 pub struct Misses { pub rom: Vec<u8>, pub ram: Loose }
 impl Misses {
@@ -487,15 +487,10 @@ impl Nes {
             let off = if ram { self.prg.len() + place(pc) } else { self.code_offset() };
             // Beyond: cartridge RAM seen in the window of the ROM.
             if ram || off < self.prg.len() {
-                if let Some(first) = table.first.get(off) {
-                    let mut block = *first;
-                    while let Some((p, _, next, _)) = block {
-                        if p == pc { break; }
-                        block = table.others.get((next as usize).wrapping_sub(1)).copied();
-                    }
+                if let Some(&(mut block)) = table.first.get(off) {
                     // `limit` keeps room for the longest block: this one may be short enough. None at all if it is 0.
-                    if self.cyc < self.limit || self.limit != 0 && block.is_some_and(|b| self.cyc + b.1 as u64 <= self.next) {
-                        if let Some((.., b)) = block {
+                    if self.cyc < self.limit || self.limit != 0 && block.is_some_and(|b| self.cyc + b.0 as u64 <= self.next) {
+                        if let Some((_, b)) = block {
                             let before = self.cyc;
                             b(self);
                             if self.cyc != before { continue; }
@@ -508,6 +503,7 @@ impl Nes {
                     if block.is_none() && (pc != fallthrough || place_after.is_some_and(|p| p != off)) {
                         if ram { miss.note(pc, self.memory(pc)); } else { miss.rom[off] |= 1 << (pc >> 13 & 3); }
                     }
+                    if block.is_none() { miss.rom[off] |= RAN; }
                 }
             }
             fallthrough = match table.inside.get(off) {
