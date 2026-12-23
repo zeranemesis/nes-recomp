@@ -62,6 +62,8 @@ impl Nes {
         let names = [Nes::FIELDS, Band::FIELDS, Apu::FIELDS, Chan::FIELDS, Fm::FIELDS, Slot::FIELDS, Eeprom::FIELDS];
         [sum(&names.map(str::as_bytes)), sum(&[self.prg, self.chr]), sum(&[body])]
     }
+    /// Two PCs may play together if they agree on this.
+    pub(crate) fn game(&self) -> u32 { let s = self.seal(&[]); s[0].rotate_left(1) ^ s[1] }
     /// The console between two pictures, as kept in a file.
     pub fn state(&self) -> Vec<u8> {
         let (mut out, mut body) = (vec![], vec![]);

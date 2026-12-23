@@ -1,6 +1,7 @@
 //! Minimal Win32 front end: no dependency, and GDI does the scaling.
 use crate::{cheats::Cheats, filter, mods};
 use crate::ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen, DEFAULT_KEYS};
+use crate::net::{Link, Lobby, Peer, Turn};
 use crate::{devices, filter::Filter, load, pack::Pack, png, state::Rewind, repair, Entry, Misses, Nes, Table, H, SAMPLE_RATE, W};
 use std::io::Write as _;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -438,9 +439,15 @@ impl Drop for Loaded {
 const RESUME: &str = "--etat";
 
 /// Plays until the user leaves; false if the window was closed.
-unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, beside: &Path, from_launcher: bool, resume: bool) -> bool {
-    let mut battery = Battery::open(g.n(), save_path(title, "sav"), beside);
-    if !battery.on { w.say("SAUVEGARDE ILLISIBLE, NON REMPLACEE"); }
+unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, beside: &Path, from_launcher: bool, resume: bool, peer: Option<Peer>) -> bool {
+    // With another PC, both start from the same point: neither save, nor cheat codes, nor lines added against slowdowns.
+    let online = peer.is_some();
+    let game = g.n().game();
+    let mut link = peer.and_then(|p| Link::open(p, game).ok());
+    if online { w.say(if link.is_some() { "PARTIE EN RESEAU, NON SAUVEGARDEE" } else { "RESEAU INDISPONIBLE, PARTIE NON SAUVEGARDEE" }); }
+    let mut stuck = 0;
+    let mut battery = if online { Battery { path: PathBuf::new(), last: vec![], job: None, on: false } } else { Battery::open(g.n(), save_path(title, "sav"), beside) };
+    if !battery.on && !online { w.say("SAUVEGARDE ILLISIBLE, NON REMPLACEE"); }
     let (mut past, mut count) = (Rewind::default(), 0u32);
     let mut slot = latest(title).unwrap_or(0);
     let save = |w: &mut Window, n: &Nes, k: usize| w.say(&format!("ETAT {} {}", k + 1, match write_whole(&state_path(title, k), &n.state()) { Ok(()) => "SAUVE", Err(_) => "NON SAUVE" }));
@@ -480,7 +487,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
             Err(why) => { cfg.pack = "ILLISIBLE"; let _ = std::fs::write(dir.join("erreur.txt"), why); }
         }
     }
-    let codes = Cheats::read(&std::fs::read_to_string(cheats_path(title)).unwrap_or_default());
+    let codes = Cheats::read(&if online { String::new() } else { std::fs::read_to_string(cheats_path(title)).unwrap_or_default() });
     if codes.bad > 0 { w.say(&format!("{} CODE(S) DE TRICHE ILLISIBLE(S)", codes.bad)); } else if codes.count() > 0 { w.say(&format!("{} CODE(S) DE TRICHE", codes.count())); }
     if let Some(prg) = codes.rom(g.n.as_ref().expect("console"), &mut g.table) {
         let prg: &'static [u8] = Box::leak(prg.into_boxed_slice());
@@ -510,6 +517,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         // Every five seconds.
         if tick % 300 == 0 && !battery.keep(g.n()) { w.say("SAUVEGARDE IMPOSSIBLE"); }
         if let Some(p) = &mut pause {
+            if let Some(l) = &mut link { l.idle(); }
             stale = 0xFF;
             w.pad_input(&cfg.pad);
             let choice = p.update(&w.input, cfg);
@@ -553,6 +561,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
                     save(w, g.n(), slot);
                     if let Some(c) = p.cards.get_mut(slot) { *c = ui::Card { pic: Some(Box::new(g.n().fb)), when: ui::ago(0) }; }
                 }
+                Choice::Load | Choice::Reset if link.is_some() => { w.say("PAS A DEUX EN RESEAU"); pause = None; }
                 Choice::Load => { load(w, g.n(), slot); pause = None; }
                 Choice::Reset => {
                     // What the battery keeps survives the reset button.
@@ -570,9 +579,10 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         let typed_on = devices::keys(g.n().device);
         let free = |k: u16| !typed_on.contains(&(k as u8)) && !cfg.keys.iter().flatten().any(|&u| u == k);
         let front = GetForegroundWindow() == w.hwnd;
-        if was_front && !front && cfg.rest { pause = Some(Pause::new(from_launcher, slot)); }
+        if was_front && !front && cfg.rest && link.is_none() { pause = Some(Pause::new(from_launcher, slot)); }
         was_front = front;
         match w.input.key { Some(0x74) if free(0x74) => { save(w, g.n(), slot); effect = Some((0, Some(Box::new(g.n().fb)))); }
+            Some(0x76) if free(0x76) && link.is_some() => w.say("PAS A DEUX EN RESEAU"),
             Some(0x76) if free(0x76) => if load(w, g.n(), slot) { g.frame(); effect = Some((0, None)); },
             Some(0x75) if free(0x75) => {
                 slot = (slot + 1) % ui::SLOTS;
@@ -597,6 +607,30 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         w.held = w.pad.buttons(0, &cfg.pad);
         if w.input.back || w.held & 12 == 12 && !both && !combo { pause = Some(Pause::new(from_launcher, slot)); }
         combo = both;
+        if let Some(l) = &mut link {
+            let (n, a) = (g.n.as_mut().expect("console"), ahead.get_or_insert_with(|| start.clone()));
+            match l.turn(b) {
+                Turn::Go => {
+                    stuck = 0;
+                    l.settle(n, |n| n.run_frame(&g.table, &mut g.miss));
+                    a.as_mut().clone_from(n);
+                    a.note_lines(w.filter.pack.as_mut().filter(|_| cfg.textures).map(|p| &mut *p.lines));
+                    for pads in l.guesses() { a.pad = pads; a.run_frame(&g.table, &mut g.miss); }
+                    a.note_lines(None);
+                    w.sound.play(&a.pcm[..a.pcm_len], cfg.volume);
+                }
+                Turn::Wait => { stuck += 1; if stuck % 60 == 30 { w.say("ATTENTE DE L'AUTRE JOUEUR"); } }
+                end => {
+                    // The game goes on alone from what is on screen.
+                    n.as_mut().clone_from(a);
+                    (link, effect) = (None, None);
+                    w.say(if end == Turn::Apart { "LES DEUX PARTIES DIFFERENT: LIAISON COUPEE" } else { "L'AUTRE JOUEUR EST PARTI" });
+                }
+            }
+            w.show(&a.fb, &a.tint, shape, cfg.textures.then_some(&**a));
+            w.wait(if a.pal50 { Duration::from_nanos(19_997_194) } else { TICK });
+            continue;
+        }
         let four = matches!(g.n().device, 2 | 3);
         g.n().pad = [b, second, if four { w.pad.buttons(2, &cfg.pad) } else { 0 }, if four { w.pad.buttons(3, &cfg.pad) } else { 0 }];
         if g.n().device > devices::PADS {
@@ -673,7 +707,7 @@ pub fn run(rom: &'static [u8], blocks: &[Entry], title: &str) {
     let mut cfg = read_config();
     unsafe {
         let mut w = Window::open(title);
-        play(&mut w, &mut cfg, &mut g, title, &exe.with_extension("sav"), false, std::env::args().any(|a| a == RESUME));
+        play(&mut w, &mut cfg, &mut g, title, &exe.with_extension("sav"), false, std::env::args().any(|a| a == RESUME), Peer::from_args(&std::env::args().collect::<Vec<_>>()));
     }
     // Feeds the recompiler: `nes-recomp` reads this file at the next build.
     if let Err(e) = std::fs::write(exe.with_extension("misses.txt"), g.misses()) { eprintln!("misses.txt: {e}"); }
@@ -744,11 +778,31 @@ pub fn launcher(tools: Tools) {
         let mut screen: Box<Screen> = Box::new([0; W * H]);
         let mut preview: Option<(PathBuf, Result<Loaded, String>)> = None;
         let mut resumed = false;
+        // Search for another player, and the one found.
+        let (mut lobby, mut peer): (Option<(PathBuf, Lobby)>, Option<Peer>) = (None, None);
         while w.poll(&mut l.cfg) {
             w.pad_input(&l.cfg.pad);
             let input = std::mem::take(&mut w.input);
-            match l.update(&input) {
+            let mut order = l.update(&input);
+            if let Some((p, b)) = &mut lobby {
+                peer = b.poll();
+                if let Some(c) = &b.code { l.known(c); }
+                if let Some(t) = b.trouble() { l.status = t.into(); }
+                if peer.is_some() { order = Order::Play(p.clone(), false); }
+            }
+            // The game takes over the port.
+            if peer.is_some() { lobby = None; l.found_player(); l.status.clear(); }
+            match order {
                 Order::Nothing => {}
+                Order::Alone => lobby = None,
+                Order::Call(a) => if let Some((_, b)) = &mut lobby { b.call(a); },
+                Order::Online(p, local) => {
+                    let ready = Loaded::open(&p).and_then(|mut g| {
+                        if g.n().device > 3 { return Err("CE JEU NE SE JOUE PAS EN RESEAU".into()); }
+                        Lobby::open(g.n().game(), local).map_err(|e| format!("RESEAU INDISPONIBLE: {e}"))
+                    });
+                    match ready { Ok(b) => lobby = Some((p, b)), Err(why) => { l.found_player(); l.status = why.replace('\n', ": "); } }
+                }
                 Order::Quit => break,
                 Order::Rescan => { l.games = scan(&l.cfg); l.filter(); l.status.clear(); write_config(&l.cfg); }
                 Order::Recompile(p) => {
@@ -775,6 +829,7 @@ pub fn launcher(tools: Tools) {
                     };
                 }
                 Order::Play(p, resume) => {
+                    let with = peer.take();
                     preview = None;
                     write_config(&l.cfg);
                     let exe = tools.exe(&p);
@@ -784,7 +839,7 @@ pub fn launcher(tools: Tools) {
                     if made && !old {
                         // Our console is gone: there is nothing for the game to inherit.
                         let none = std::process::Stdio::null;
-                        match std::process::Command::new(&exe).args(resume.then_some(RESUME)).stdin(none()).stdout(none()).stderr(none()).spawn() {
+                        match std::process::Command::new(&exe).args(resume.then_some(RESUME)).args(with.iter().flat_map(Peer::args)).stdin(none()).stdout(none()).stderr(none()).spawn() {
                             Ok(mut child) => {
                                 ShowWindow(w.hwnd, 0);
                                 while matches!(child.try_wait(), Ok(None)) { if !w.poll(&mut l.cfg) { break; } std::thread::sleep(Duration::from_millis(50)); }
@@ -802,7 +857,7 @@ pub fn launcher(tools: Tools) {
                         // Not recompiled yet: the interpreter plays it at full speed all the same.
                         match Loaded::open(&p) {
                             Ok(mut g) => {
-                                let open = play(&mut w, &mut l.cfg, &mut g, &short(&p), &p.with_extension("sav"), true, resume);
+                                let open = play(&mut w, &mut l.cfg, &mut g, &short(&p), &p.with_extension("sav"), true, resume, with);
                                 let dir = tools.out.join((tools.name)(&p));
                                 let _ = std::fs::create_dir_all(&dir);
                                 let _ = std::fs::write(dir.join("vus.txt"), g.misses());

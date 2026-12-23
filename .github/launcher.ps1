@@ -60,4 +60,21 @@ if ($z) { [void][U]::MoveWindow($z.MainWindowHandle, 0, 0, 976, 579, $true); [vo
 Key 9; Shot '9c-reglages'; foreach ($i in 1..11) { Key 40 }; Key 13; Shot '9d-manette'; Key 27; Key 27
 [void]$p.CloseMainWindow(); Check 'fermeture' ($p.WaitForExit(5000))
 $t = [IO.File]::ReadAllText("$cfg\reglages.txt"); Check 'reglages gardes' ($t.Contains('recent=zeta') -and $t.Contains($roms))
+# Two players: the recompiled game in one launcher, the same game without recompilation in the other.
+function Front($h, $x) { [void][U]::MoveWindow($h, $x, 0, 488, 579, $true); [void][U]::SetForegroundWindow($h); Start-Sleep 1 }
+function Search($h, $x, $keys) { Front $h $x; foreach ($k in $keys) { Key $k }; Key 13; Key 38; Key 38; Key 13 }
+$two = foreach ($i in 1, 2) { Start-Process $exe -PassThru; Start-Sleep 4 }
+$two | ForEach-Object { $_.Refresh() }; $a, $b = $two | ForEach-Object { $_.MainWindowHandle }
+Search $b 488 (83,85,80,69,82); Key 40; Key 13; Start-Sleep 5; Shot '10a-internet'; Key 27
+Key 13; Key 38; Key 38; Key 13; Key 13; Start-Sleep 1; Shot '10b-local'
+Search $a 0 (78,79,86,65); Key 13; Start-Sleep 5
+$c = Child; Check 'deux joueurs se trouvent' ($null -ne $c)
+if ($c) {
+    Front $c.MainWindowHandle 0; Shot '10c-a-deux'
+    # Only the first window has the keyboard: the other must follow.
+    Key 13; Start-Sleep 3; Shot '10d-start'; Key 13; Start-Sleep 4; Shot '10e-suite'
+    Start-Sleep 12; Shot '10f-plus-tard'
+    [void]$c.CloseMainWindow(); [void]$c.WaitForExit(5000); Start-Sleep -m 500; Shot '10g-parti'
+}
+$two | ForEach-Object { if (!$_.HasExited) { [void]$_.CloseMainWindow() }; Check 'fermeture a deux' ($_.WaitForExit(5000)) }
 exit $bad

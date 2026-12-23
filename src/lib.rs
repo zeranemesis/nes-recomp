@@ -16,6 +16,8 @@ mod png;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mods;
 mod mapper;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod net;
 mod ppu;
 mod rare;
 pub mod state;

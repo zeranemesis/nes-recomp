@@ -1,5 +1,6 @@
 //! Famicom-style interface, drawn with the console's own palette: launcher, pause menu, settings.
 //! Nothing here depends on Windows, so that every screen can be drawn and tested anywhere.
+use crate::net::{decode, CODE};
 use crate::{filter::{NAMES, PALETTES}, mods::{Ask, Found}, parse, H, M, W};
 use std::path::{Path, PathBuf};
 
@@ -436,16 +437,20 @@ pub struct Game {
     pub state: bool, pub pack: bool,
 }
 #[derive(Clone, Copy)]
-enum Action { Play, Resume, Recompile, Star, Mods, Textures, Cheats, All, Stop }
+enum Action { Play, Resume, Online, Recompile, Star, Mods, Textures, Cheats, All, Stop }
 
 enum View { List, Actions(usize), Settings(Settings), Folder { path: PathBuf, list: Vec<String>, at: usize },
+    /// Looking for another player: on the local network or not, once chosen; both codes, and whether theirs was called.
+    Online { rom: PathBuf, local: Option<bool>, at: usize, code: String, typed: String, called: bool },
     /// Before recompiling many games.
     Sure { list: Vec<PathBuf>, yes: bool },
     /// Mods of a game, then files of a mod if `mod_name` is set. An empty list: the answer is awaited.
     Mods { rom: PathBuf, mod_name: Option<String>, list: Vec<(String, u64)>, at: usize } }
 #[derive(PartialEq, Debug)]
 /// `Play`: from its saved state or not.
-pub enum Order { Nothing, Play(PathBuf, bool), Textures(PathBuf), Recompile(PathBuf), RecompileAll(Vec<PathBuf>), Stop, Cheats(PathBuf), Mods(PathBuf, Ask), Rescan, Quit }
+pub enum Order { Nothing, Play(PathBuf, bool), Textures(PathBuf), Recompile(PathBuf), RecompileAll(Vec<PathBuf>), Stop, Cheats(PathBuf), Mods(PathBuf, Ask),
+    /// Looks for another player, on the local network or not; stops looking; calls the one with this code.
+    Online(PathBuf, bool), Alone, Call(std::net::SocketAddrV4), Rescan, Quit }
 
 const TABS: [&str; 4] = ["TOUS", "FAVORIS", "RECENTS", "RECOMPILES"];
 const ROWS: usize = 15;
@@ -514,10 +519,15 @@ impl Launcher {
         l.push((Action::Mods, "TEXTURES DE GAMEBANANA"));
         l.push((Action::Textures, "DOSSIER DES TEXTURES HD"));
         l.push((Action::Cheats, "CODES DE TRICHE"));
+        l.push((Action::Online, "JOUER A DEUX EN RESEAU"));
         l.push(if self.busy > 0 { (Action::Stop, "ARRETER DE RECOMPILER") } else { (Action::All, "RECOMPILER TOUTE LA LISTE") });
         l
     }
 
+    /// Our code, as soon as it is known.
+    pub fn known(&mut self, own: &str) { if let View::Online { code, .. } = &mut self.view { *code = own.into(); } }
+    /// The other player is there, or never will be.
+    pub fn found_player(&mut self) { if matches!(self.view, View::Online { .. }) { self.view = View::List; } }
     /// What the site answered; too late if the player went elsewhere.
     pub fn found(&mut self, rom: &Path, answer: Result<Found, String>) {
         self.still = 0;
@@ -555,6 +565,21 @@ impl Launcher {
                     *at = 0;
                 }
             }
+            View::Online { rom, local, at, typed, called, .. } => {
+                if i.back { let wait = local.is_some(); self.view = View::List; self.status.clear(); return if wait { Order::Alone } else { Order::Nothing }; }
+                let Some(near) = *local else {
+                    *at = step(*at, 2, i);
+                    if i.ok { *local = Some(*at == 0); return Order::Online(rom.clone(), *at == 0); }
+                    return Order::Nothing;
+                };
+                if near { return Order::Nothing; }
+                if i.erase { typed.pop(); }
+                for c in i.text.chars().filter(char::is_ascii_alphanumeric) { if typed.len() < CODE { typed.push(c.to_ascii_uppercase()); } }
+                if i.ok && typed.len() == CODE {
+                    if let Some(a) = decode(typed) { *called = true; self.status.clear(); return Order::Call(a); }
+                    self.status = "CE CODE EST FAUX".into();
+                }
+            }
             View::Sure { list, yes } => {
                 if i.up || i.down { *yes = !*yes; }
                 if i.back || i.ok {
@@ -590,6 +615,7 @@ impl Launcher {
                         Action::Recompile => return Order::Recompile(path),
                         Action::Textures => return Order::Textures(path),
                         Action::Cheats => return Order::Cheats(path),
+                        Action::Online => { self.status.clear(); self.view = View::Online { rom: path, local: None, at: 0, code: String::new(), typed: String::new(), called: false }; }
                         Action::Stop => return Order::Stop,
                         Action::Mods => { self.view = View::Mods { rom: path.clone(), mod_name: None, list: vec![], at: 0 }; return Order::Mods(path, Ask::Mods); }
                         Action::All => {
@@ -671,6 +697,18 @@ impl Launcher {
                 let lines: Vec<_> = self.actions(g).iter().map(|l| (l.1.to_string(), String::new())).collect();
                 menu(s, &g.name, &lines, *k, self.tick);
             }
+            View::Online { local, at, code, typed, called, .. } => {
+                let line = |a: &str, b: String| (a.to_string(), b);
+                let split = |c: &str| { let c: String = format!("{c:_<CODE$}"); format!("{}-{}", &c[..CODE / 2], &c[CODE / 2..]) };
+                let dots = ".".repeat(self.tick as usize / 20 % 4);
+                let lines = match local {
+                    None => vec![line("MEME RESEAU (LOCAL)", String::new()), line("PAR INTERNET", String::new())],
+                    Some(true) => vec![line(&format!("RECHERCHE{dots}"), String::new()), line("SUR L'AUTRE PC, CHOISISSEZ", String::new()), line("LE MEME JEU ET CE MENU", String::new())],
+                    Some(false) => vec![line("VOTRE CODE", if code.is_empty() { dots } else { split(code) }), line("SON CODE", split(typed)),
+                        line(&if *called { format!("APPEL{}", ".".repeat(self.tick as usize / 20 % 4)) } else { "TAPEZ SON CODE PUIS ENTREE".into() }, String::new())],
+                };
+                menu(s, "JOUER A DEUX EN RESEAU", &lines, match local { None => *at, Some(true) => 0, _ => 1 }, self.tick);
+            }
             View::Sure { list, yes } => {
                 let lines = [("NON".to_string(), String::new()), ("OUI, CELA PEUT DURER".to_string(), String::new())];
                 menu(s, &format!("RECOMPILER {} JEUX ?", list.len()), &lines, *yes as usize, self.tick);
@@ -744,6 +782,18 @@ mod tests {
         let Order::Mods(rom, Ask::Mods) = press(&mut l, |i| i.ok = true) else { panic!() };
         l.found(&rom, Ok(Found::Mods(vec![("HD".into(), 5)])));
         assert_eq!(press(&mut l, |i| i.ok = true), Order::Mods(rom.clone(), Ask::Files(5, "HD".into())));
+        press(&mut l, |i| i.back = true);
+        // Another player, through the Internet.
+        press(&mut l, |i| i.ok = true); for _ in 0..6 { press(&mut l, |i| i.down = true); } press(&mut l, |i| i.ok = true);
+        press(&mut l, |i| i.down = true);
+        assert!(matches!(press(&mut l, |i| i.ok = true), Order::Online(_, false)));
+        press(&mut l, |i| i.text = "zzzzz-zzzzzz".into());
+        assert_eq!((press(&mut l, |i| i.ok = true), l.status.as_str()), (Order::Nothing, "CE CODE EST FAUX"));
+        l.known("ABCDEFGHJK");
+        l.draw(&mut [0; W * H], Err(""));
+        assert_eq!(press(&mut l, |i| i.back = true), Order::Alone);
+        press(&mut l, |i| i.ok = true); for _ in 0..3 { press(&mut l, |i| i.down = true); }
+        press(&mut l, |i| i.ok = true);
         // Left before the answer: nothing opens.
         press(&mut l, |i| i.back = true);
         l.found(&rom, Ok(Found::Files("HD".into(), vec![("a.zip".into(), 6)])));
