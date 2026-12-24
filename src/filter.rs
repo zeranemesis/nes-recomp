@@ -129,6 +129,8 @@ impl Filter {
         let kind = if kind == CURVED { TUBE } else { kind };
         // Too small for lines to be seen.
         let kind = if kind == TUBE && th < 2 * s.h || kind == GRID && th < 3 * s.h { 0 } else { kind };
+        // Textures finer than what xBR makes, or that do not fall right in it, are shown as they are.
+        let kind = if kind == SMOOTH && s.scale[..s.h].iter().any(|a| 4 % a.0.max(1) != 0 || 4 % a.1.max(1) != 0) { 0 } else { kind };
         let fine = |y: usize| s.scale[y] != (1, 1);
         let k = if kind == SMOOTH { 4 } else { (0..s.h).map(|y| s.scale[y].0.max(s.scale[y].1)).max().unwrap_or(1) as usize };
         let wide = s.w + 2 * PAD;
@@ -314,6 +316,18 @@ fn filters_keep_the_picture() {
             assert!(partial == Filter::default().apply(kind, &s, (high * 4 / 3, high)).2, "{round} {kind}");
         }
         scale[50] = (4, 2);
+    }
+    // Texture packs go up to ten times larger.
+    for a in 1..=10usize {
+        let (w, h) = (16, 12);
+        let dots: Vec<u32> = (0..w * a * h * a).map(|k| if k % (w * a) / a % 2 == 0 { 0xFFFFFF } else { 0 }).collect();
+        let s = Source { dots: &dots, stride: w * a * a, sub: w * a, left: 0, w, h, scale: &vec![(a as u8, a as u8); h] };
+        for kind in [0, SMOOTH, TUBE, GRID, CURVED] {
+            let mut f = Filter::default();
+            let (tw, th, out) = f.apply(kind, &s, (320, 240));
+            // The middle of every dot, on every row that is not dark by design.
+            if matches!(kind, 0 | SMOOTH) && a != 1 { for y in 0..th { for x in 0..w { assert_eq!(out[y * tw + x * 20 + 10], if x % 2 == 0 { 0xFFFFFF } else { 0 }, "{a} {kind} {x} {y}"); } } }
+        }
     }
     let s = Source { dots: &dots, stride: w * 16, sub: w * 4, left: 0, w, h, scale: &scale };
     assert_eq!((s.small(0, 99, 100, 100), s.small(99, 0, 100, 100)), (0xF8F8F8, 0));

@@ -412,6 +412,8 @@ struct Window { hwnd: Ptr, dib: Dib,
     border: bool, png: Option<PathBuf>,
     /// See `Config::exact` and `Config::beam`; how much xBR smooths; a picture read back from the graphics card.
     whole: bool, beam: bool, back: Vec<u32>,
+    /// The last picture was shown on a curved glass.
+    bent: bool,
     /// To measure: pictures left, and when each one went.
     test: Option<(u32, Vec<Instant>)>,
     /// Likewise: the game is given the rate of the screen, whatever it is; filters by Direct3D even without a graphics card.
@@ -443,7 +445,7 @@ impl Window {
         let place = if full { fill(hwnd) } else { [0; 4] };
         ShowWindow(hwnd, 5);
         let (screen, pace) = (screen::Screen::open(hwnd), screen::Pace::new(TICK.as_secs_f64()));
-        Window { hwnd, dib, screen, again: None, period: TICK, every: 0, pace, free: None, sync: true, filter: Filter::default(), kind: 0, sound: Sound { quick: true, short: None, wave: None, again: 0 }, mixer: Mixer::new(), voice: vec![], pad: Pad::open(), due: Instant::now(), full, place, beat: 0, rate: 0, input: Input::default(), held: 0, raw: 0, repeat: 0, note: (String::new(), 0), effect: None, ra: Ra::start(), art: Art::start(config_path().with_file_name("images")), border: false, png: None, whole: false, beam: false, back: vec![], test: None, fake: false, forced: false }
+        Window { hwnd, dib, screen, again: None, period: TICK, every: 0, pace, free: None, sync: true, filter: Filter::default(), kind: 0, sound: Sound { quick: true, short: None, wave: None, again: 0 }, mixer: Mixer::new(), voice: vec![], pad: Pad::open(), due: Instant::now(), full, place, beat: 0, rate: 0, input: Input::default(), held: 0, raw: 0, repeat: 0, note: (String::new(), 0), effect: None, ra: Ra::start(), art: Art::start(config_path().with_file_name("images")), border: false, png: None, whole: false, beam: false, back: vec![], bent: false, test: None, fake: false, forced: false }
     }
 
     /// Reads messages into `input`; false once the window is closed.
@@ -527,7 +529,7 @@ impl Window {
         GetCursorPos(&mut p);
         ScreenToClient(self.hwnd, &mut p);
         // On the curved glass, the game is not where a flat one has it: as in filter.hlsl.
-        if self.kind == filter::CURVED && self.card() && w > 0 && h > 0 {
+        if self.bent && w > 0 && h > 0 {
             let [u, v] = [(p[0] - x, w), (p[1] - y, h)].map(|(d, n)| d as f32 * 2.0 / n as f32 - 1.0);
             p = [x + ((u * (1.0 + v * v * 0.030) + 1.0) * w as f32 / 2.0) as i32, y + ((v * (1.0 + u * u * 0.042) + 1.0) * h as f32 / 2.0) as i32];
         }
@@ -568,6 +570,7 @@ impl Window {
         let laid = self.note.1 > 0 || self.effect.is_some() || !self.ra.toasts.is_empty() || self.border || self.png.is_some();
         let mut back = std::mem::take(&mut self.back);
         let mut card = self.paint(s, to) && (!laid || self.screen.as_mut().is_some_and(|s| s.read(&mut back)));
+        self.bent = card && self.kind == filter::CURVED;
         let (mut pw, mut ph, mut dots) = if card { (to.0, to.1, &mut back[..]) } else { self.filter.apply(self.kind, s, to) };
         if let Some(path) = self.png.take() {
             let seen: Vec<u32> = dots.iter().map(|c| c | 0xFF00_0000).collect();
