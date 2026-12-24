@@ -166,7 +166,7 @@ pub fn repair(rom: &mut [u8]) {
     // The copier holds no game to start: it opens its menu instead.
     if parse(rom).is_ok_and(|r| r.mapper == COPIER) { rom[0x2622..0x2625].copy_from_slice(&[0x4C, 0x80, 0xFF]); }
     // Place, what is there now, first byte of what must be there.
-    const TRAPS: [&[(usize, [u8; 3], u8)]; 8] = [
+    const TRAPS: [&[(usize, [u8; 3], u8)]; 9] = [
         &[(0x3C7E2, [0xCF, 0x01, 0x09], 0x29)], // Final Fantasy (Japan)
         &[(0x3C7E0, [0xCF, 0x01, 0x09], 0x29)], // Final Fantasy (USA)
         &[(0x3C8C9, [0xCF, 0x01, 0x09], 0x29)], // Final Fantasy II
@@ -177,6 +177,7 @@ pub fn repair(rom: &mut [u8]) {
             (0x1F782, [0x9F, 0x85, 0x0A], 0x60)], // Ganbare Goemon 2
         &[(0xBF0E, [0x14, 0x8D, 0x03], 0x8D), (0xBF0F, [0x8D, 0x03, 0xA5], 0x02)], // AV Mei Shao Nv Zhan Shi: damaged, its eight other copies of this routine are not
         &[(0x1C0C8, [0xAD, 0xDA, 0x20], 0xE6), (0x1C0C9, [0xDA, 0x20, 0xE6], 0xFE), (0x1C0CB, [0xE6, 0xFE, 0x40], 0xAD), (0x1C0CC, [0xFE, 0x40, 0x20], 0xDA)], // Dash Yarou: when a pause ends, music before the wait for sprite 0; after it, it may last into the next picture and crash
+        &[(0x1A9B, [0x03, 0x0A, 0x10], 0x03), (0x1A9E, [0x02, 0x18, 0x60], 0x00)], // Kyuukyoku Harikiri Koushien: with an empty battery, goes on instead of waiting for the reset button
     ];
     for game in TRAPS {
         if game.iter().all(|(at, now, _)| rom.get(at + 16..at + 19) == Some(now)) { for (at, _, was) in game { rom[at + 16] = *was; } }

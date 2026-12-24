@@ -2,6 +2,7 @@
 // Checks the 16:9 sides without knowing the games: what they show must still be there once the camera reaches it.
 // With `scout`, also checks that the hidden console changes nothing in the original picture and in the sound.
 // The same is measured between two places of the middle picture: sprites and animations also change there.
+import { player } from './player.mjs'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
@@ -32,12 +33,9 @@ if (isMainThread) {
     const x = open(); let alone = null
     if (!x) return parentPort.postMessage({ rom, refused: true })
     if (workerData.scout) { x.scout(); alone = open(); r.changed = 0 }
-    let d = 7, held = 0; const before = new Uint8Array(W * 240), cam = new Int32Array(30), kept = Array.from({ length: 30 }, () => new Map())
+    const play = player(7), before = new Uint8Array(W * 240), cam = new Int32Array(30), kept = Array.from({ length: 30 }, () => new Map())
     for (let f = 0; f < workerData.pictures; f++) {
-      if (f % 16 === 0) { d ^= d << 13; d ^= d >>> 17; d ^= d << 5; d >>>= 0
-        const k = d % 32, go = [128, 128, 128, 128, 16, 32, 64, 128][d >>> 8 & 7]
-        held = k < (f < 3600 ? 6 : 1) ? 8 : k === 31 ? 4 : go | (d >>> 12 & 3) }
-      const pad = f % 8 < 4 ? held : held & ~(d >>> 16 & 3)
+      const pad = play(f)
       x.frame(pad, false)
       const p = new Uint8Array(x.memory.buffer, x.fb(), W * 240)
       if (alone) {

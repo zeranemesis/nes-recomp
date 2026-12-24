@@ -116,7 +116,7 @@ pub extern "C" fn start(pictures: u32) -> i32 {
 /// Device of the game, and what is done with it.
 #[no_mangle]
 pub extern "C" fn touch(key: u32, x: i32, y: i32, press: bool) -> u32 {
-    unsafe { for s in SIDES.iter_mut() { (s.n.keys, s.n.aim, s.n.trigger) = (if key < 128 { 1 << key } else { 0 }, (x, y), press); } SIDES[0].n.device as u32 }
+    unsafe { for s in SIDES.iter_mut() { (s.n.keys, s.n.aim, s.n.trigger) = (match key { 0..128 => 1 << key, 256.. => key as u128 >> 8, _ => 0 }, (x, y), press); } SIDES[0].n.device as u32 }
 }
 /// A bar code of `digits` figures goes through the reader.
 #[no_mangle]
@@ -157,10 +157,10 @@ static mut SCOUT: Option<nes_recomp::scout::Scout> = None;
 pub extern "C" fn scout() { unsafe { SCOUT = Some(Default::default()); } }
 /// Runs one picture; 1 = pictures differ, 2 = sounds differ, 3 = both.
 #[no_mangle]
-pub extern "C" fn frame(pad: u8, both: bool) -> i32 {
+pub extern "C" fn frame(pads: u32, both: bool) -> i32 {
     unsafe {
         SIDES[0].n.note_lines(FILTER.as_mut().and_then(|f| f.pack.as_mut()).map(|p| &mut *p.lines));
-        for s in SIDES.iter_mut().take(1 + both as usize) { s.n.pad[0] = pad; s.n.run_frame(&s.table, &mut s.miss); }
+        for s in SIDES.iter_mut().take(1 + both as usize) { (s.n.pad[0], s.n.pad[1]) = (pads as u8, (pads >> 8) as u8); s.n.run_frame(&s.table, &mut s.miss); }
         if let Some(k) = &mut SCOUT { let s = &mut SIDES[0]; k.step(&mut s.n, &s.table, &mut s.miss, |_| (), || true); }
         let (a, b) = (&SIDES[0].n, &SIDES[1].n);
         if !both { return 0; }

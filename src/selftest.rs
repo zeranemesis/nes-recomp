@@ -383,6 +383,18 @@ const _: () = {
     assert!(n.cells_stale);
 };
 
+// The sprite address stays while the screen is off, and drawing a line brings it back to 0.
+const _: () = {
+    const P: [u8; 0x4000] = [0; 0x4000];
+    let mut n = Nes::new(&P, &[], 0, 0);
+    n.wr(0x2003, 4);
+    while n.ev != 4 { n.cyc = n.next; n.sync(); }
+    assert!(n.oam_addr == 4);
+    n.wr(0x2001, 0x18);
+    while n.ev != 6 { n.cyc = n.next; n.sync(); }
+    assert!(n.oam_addr == 0);
+};
+
 // Pads and other devices, read the way games do.
 const _: () = {
     const P: [u8; 0x4000] = [0; 0x4000];

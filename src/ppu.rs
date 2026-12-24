@@ -53,6 +53,8 @@ impl Nes {
                 if self.cyc < self.ev_at || self.ev_at > self.next { self.set_next(); continue; }
             }
             let on = self.mask & 0x18 != 0;
+            // Drawing brings the sprite address back to 0: the next copy starts at sprite 0.
+            if on && !matches!(self.ev, 240 | 241) { self.oam_addr = 0; }
             match self.ev {
                 240 => {
                     if self.cur_n > 0 {
@@ -149,7 +151,7 @@ impl Nes {
         }
     }
 
-    /// Light gun: a bright spot under it, drawn by the beam during the last 20 lines or so.
+    /// Light gun: a spot at least dark gray under it, drawn by the beam during the last 20 lines or so.
     pub(crate) const fn sees_light(&mut self) -> bool {
         self.sync();
         let beam = (self.dot().saturating_sub(self.frame_start) / 341) as i32;
@@ -157,7 +159,7 @@ impl Nes {
         while y < beam && y < self.ev as i32 && y < 240 {
             let mut x = self.aim.0 - 4;
             while (y - self.aim.1).abs() <= 4 && x <= self.aim.0 + 4 {
-                if x >= 0 && x < W as i32 { let c = self.fb[y as usize * W + x as usize]; if c >= 0x20 && c & 15 < 13 { return true; } }
+                if x >= 0 && x < W as i32 { let c = self.fb[y as usize * W + x as usize]; if (c == 0 || c >= 0x10) && c & 15 < 13 { return true; } }
                 x += 1;
             }
             y += 1;
