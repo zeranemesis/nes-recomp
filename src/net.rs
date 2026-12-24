@@ -2,10 +2,7 @@
 //! until they arrive, then the pictures since are played again. Packets come from strangers: anything odd is dropped.
 use crate::Nes;
 use std::{io::ErrorKind, net::{Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs}, sync::mpsc, time::{Duration, SystemTime, UNIX_EPOCH}};
-#[cfg(not(target_arch = "wasm32"))]
 use std::{net::UdpSocket, time::Instant};
-#[cfg(target_arch = "wasm32")]
-use crate::air::{Instant, UdpSocket};
 
 /// To change whenever two versions could not play together.
 const VERSION: u8 = 1;
@@ -43,15 +40,6 @@ impl Nes {
 /// The other player, once found. `id` is ours, `other` theirs; the smaller of both plays first.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Peer { pub port: u16, pub addr: SocketAddr, pub me: usize, pub id: u64, pub other: u64 }
-impl Peer {
-    pub fn args(&self) -> [String; 6] { ["--net".into(), self.port.to_string(), self.addr.to_string(), self.me.to_string(), self.id.to_string(), self.other.to_string()] }
-    pub fn from_args(a: &[String]) -> Option<Peer> {
-        let k = a.iter().position(|a| a == "--net")?;
-        let [port, addr, me, id, other] = a.get(k + 1..k + 6)? else { return None };
-        Some(Peer { port: port.parse().ok()?, addr: addr.parse().ok()?, me: me.parse().ok().filter(|&m| m < 2)?, id: id.parse().ok()?, other: other.parse().ok()? })
-    }
-}
-
 #[derive(PartialEq, Debug)]
 pub enum Turn { Go, Wait, Gone, Apart }
 
@@ -209,8 +197,8 @@ impl Lobby {
     /// No answer for long: the message to show.
     pub fn trouble(&self) -> Option<&'static str> {
         match (self.local, &self.code, self.friend) {
-            (false, None, _) if self.tick > 600 => Some("PAS D'ACCES A INTERNET"),
-            (false, _, Some(_)) if self.tick > 1800 => Some("PAS DE LIAISON: VERIFIEZ LES DEUX CODES"),
+            (false, None, _) if self.tick > 600 => Some(crate::lang::tr("PAS D'ACCES A INTERNET", "NO INTERNET ACCESS")),
+            (false, _, Some(_)) if self.tick > 1800 => Some(crate::lang::tr("PAS DE LIAISON: VERIFIEZ LES DEUX CODES", "NO CONNECTION: CHECK BOTH CODES")),
             _ => None,
         }
     }
@@ -253,12 +241,9 @@ fn codes_and_answers() {
     d.extend((a.ip().to_bits() ^ 0x2112_A442).to_be_bytes());
     assert_eq!((answer(&d, 7), answer(&d, 8)), (Some(a), None));
     for k in 0..d.len() { assert!(answer(&d[..k], 7).is_none()); }
-    let p = Peer { port: 5, addr: a.into(), me: 1, id: 9, other: 4 };
-    assert_eq!(Peer::from_args(&p.args()), Some(p));
 }
 
 /// Two games through a network that loses one packet in four, delays the others and mixes them up.
-#[cfg(not(target_arch = "wasm32"))] // see `tests/online.mjs`
 #[test]
 fn both_games_stay_the_same() {
     // Adds up the buttons A of both pads, differently, as fast as it can.

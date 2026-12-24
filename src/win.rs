@@ -1,13 +1,16 @@
-//! Minimal Win32 front end: no dependency, and GDI does the scaling.
-use crate::{cheats::Cheats, filter, mods};
-use crate::ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen, DEFAULT_KEYS};
-use crate::net::{Link, Lobby, Peer, Turn};
-use crate::{devices, filter::Filter, load, pack::Pack, png, scout::Scout, state::Rewind, repair, Entry, Misses, Nes, Table, H, SAMPLE_RATE, W};
-use std::io::Write as _;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use std::{ffi::c_void, mem::size_of, path::{Path, PathBuf}, ptr::null, sync::mpsc, time::{Duration, Instant}};
+//! Minimal Win32 front end: no dependency, and nothing written to the disk but settings, saved games and states.
+use crate::lang::{tr, trf};
+use crate::{art::Art, cheats, console::Console, crash, devices, filter::{self, Filter, Source}, mods, net::{Link, Lobby, Peer, Turn}, pack::Pack, png, screen, state::Rewind,
+    ui::{self, Choice, Config, Game, Hd, Input, Launcher, Order, Pause, Screen, DEFAULT_KEYS}, web::{self, Ra}, zip::{Entry, Library, Place}, H, SAMPLE_RATE, W};
+use std::{ffi::c_void, io::Write as _, mem::size_of, path::{Path, PathBuf}, ptr::null, sync::{atomic::{AtomicUsize, Ordering::Relaxed}, mpsc::{channel, Receiver}}, time::{Duration, Instant}};
+
+/// Most samples in a picture.
+const ROOM: usize = 1024;
 
 type Ptr = *const c_void;
+#[repr(C)]
+#[derive(Clone)]
+struct Raw { device: Ptr, kind: u32 }
 #[repr(C)]
 struct WndClass { style: u32, proc: extern "system" fn(Ptr, u32, usize, isize) -> isize, cls: i32, wnd: i32, inst: Ptr, icon: Ptr, cursor: Ptr, brush: Ptr, menu: *const u16, name: *const u16 }
 #[repr(C)]
@@ -27,24 +30,29 @@ extern "system" {
     fn TranslateMessage(m: *const Msg) -> i32;
     fn DestroyWindow(h: Ptr) -> i32;
     fn ShowWindow(h: Ptr, how: i32) -> i32;
-    fn SetForegroundWindow(h: Ptr) -> i32;
+    fn GetWindowLongW(h: Ptr, what: i32) -> i32;
     fn SetWindowLongW(h: Ptr, i: i32, v: i32) -> i32;
     fn SetWindowPos(h: Ptr, after: Ptr, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
     fn GetWindowRect(h: Ptr, r: *mut [i32; 4]) -> i32;
     fn MonitorFromWindow(h: Ptr, flags: u32) -> Ptr;
     fn GetMonitorInfoW(m: Ptr, i: *mut Monitor) -> i32;
+    fn GetCursorPos(p: *mut [i32; 2]) -> i32;
+    fn ScreenToClient(h: Ptr, p: *mut [i32; 2]) -> i32;
+    fn SetCursor(c: Ptr) -> Ptr;
     fn GetClientRect(h: Ptr, r: *mut [i32; 4]) -> i32;
     fn GetDC(h: Ptr) -> Ptr;
     fn ReleaseDC(h: Ptr, dc: Ptr) -> i32;
     fn GetAsyncKeyState(k: i32) -> i16;
-    fn GetCursorPos(p: *mut [i32; 2]) -> i32;
-    fn ScreenToClient(h: Ptr, p: *mut [i32; 2]) -> i32;
     fn GetForegroundWindow() -> Ptr;
     fn LoadCursorW(i: Ptr, n: Ptr) -> Ptr;
     fn SetProcessDPIAware() -> i32;
+    fn MessageBoxW(h: Ptr, text: *const u16, title: *const u16, kind: u32) -> i32;
+    fn GetRawInputDeviceList(l: *mut Raw, n: *mut u32, size: u32) -> u32;
+    fn GetRawInputDeviceInfoW(d: Ptr, what: u32, to: *mut u16, n: *mut u32) -> u32;
 }
 #[link(name = "gdi32")]
 extern "system" {
+    fn GetStockObject(which: i32) -> Ptr;
     fn StretchDIBits(dc: Ptr, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32, bits: Ptr, info: *const Dib, usage: u32, rop: u32) -> i32;
     fn SetStretchBltMode(dc: Ptr, m: i32) -> i32;
     fn PatBlt(dc: Ptr, x: i32, y: i32, w: i32, h: i32, rop: u32) -> i32;
@@ -52,10 +60,13 @@ extern "system" {
 #[link(name = "winmm")]
 extern "system" {
     fn timeBeginPeriod(ms: u32) -> u32;
+    fn joyGetPosEx(id: u32, s: *mut Stick) -> u32;
+    fn joyGetDevCapsW(id: usize, c: *mut u16, size: u32) -> u32;
     fn waveOutOpen(h: *mut Ptr, dev: u32, f: *const WaveFormat, cb: usize, inst: usize, flags: u32) -> u32;
     fn waveOutPrepareHeader(h: Ptr, b: *mut WaveHdr, size: u32) -> u32;
+    fn waveOutReset(h: Ptr) -> u32;
+    fn waveOutClose(h: Ptr) -> u32;
     fn waveOutWrite(h: Ptr, b: *mut WaveHdr, size: u32) -> u32;
-    fn joyGetPosEx(id: u32, s: *mut JoyState) -> u32;
 }
 #[link(name = "kernel32")]
 extern "system" {
@@ -64,150 +75,197 @@ extern "system" {
     fn FreeConsole() -> i32;
 }
 #[repr(C)]
-struct Monitor { size: u32, full: [i32; 4], work: [i32; 4], flags: u32 }
+struct Monitor { size: u32, full: [i32; 4], work: [i32; 4], flags: u32, name: [u16; 32] }
+unsafe fn monitor(window: Ptr) -> Monitor { let mut m: Monitor = std::mem::zeroed(); m.size = size_of::<Monitor>() as u32; GetMonitorInfoW(MonitorFromWindow(window, 2), &mut m); m }
 
 #[repr(C)]
 struct WaveFormat { tag: u16, channels: u16, rate: u32, bytes: u32, align: u16, bits: u16, extra: u16 }
 #[repr(C)]
-struct WaveHdr { data: *const i16, len: u32, recorded: u32, user: usize, flags: u32, loops: u32, next: Ptr, reserved: usize }
+struct WaveHdr { data: *const [i16; 2], len: u32, recorded: u32, user: usize, flags: u32, loops: u32, next: Ptr, reserved: usize }
 
-const BUFFERS: usize = 6;
+const BUFFERS: usize = 8;
 /// Sound queue; stays silent when the PC has no output.
-struct Sound { out: Ptr, hdr: Box<[WaveHdr; BUFFERS]>, pcm: Box<[[i16; 1024]; BUFFERS]>, turn: usize }
+struct Sound { out: Ptr, hdr: Box<[WaveHdr; BUFFERS]>, pcm: Box<[[[i16; 2]; ROOM]; BUFFERS]>, turn: usize }
 
 impl Sound {
     unsafe fn open() -> Sound {
-        let pcm = Box::new([[0; 1024]; BUFFERS]);
-        let hdr = Box::new(std::array::from_fn(|i| WaveHdr { data: pcm[i].as_ptr(), len: 2048, recorded: 0, user: 0, flags: 0, loops: 0, next: null(), reserved: 0 }));
+        let pcm = Box::new([[[0; 2]; ROOM]; BUFFERS]);
+        let hdr = Box::new(std::array::from_fn(|i| WaveHdr { data: pcm[i].as_ptr(), len: (ROOM * 4) as u32, recorded: 0, user: 0, flags: 0, loops: 0, next: null(), reserved: 0 }));
         let mut s = Sound { out: null(), hdr, pcm, turn: 0 };
-        let f = WaveFormat { tag: 1, channels: 1, rate: SAMPLE_RATE, bytes: SAMPLE_RATE * 2, align: 2, bits: 16, extra: 0 };
+        let f = WaveFormat { tag: 1, channels: 2, rate: SAMPLE_RATE as u32, bytes: SAMPLE_RATE as u32 * 4, align: 4, bits: 16, extra: 0 };
         if waveOutOpen(&mut s.out, u32::MAX, &f, 0, 0, 0) != 0 { s.out = null(); return s; }
         for h in s.hdr.iter_mut() { waveOutPrepareHeader(s.out, h, size_of::<WaveHdr>() as u32); }
         s
     }
-    unsafe fn play(&mut self, pcm: &[i16], volume: u8) {
-        const QUEUED: u32 = 16;
-        if self.out.is_null() { return; }
+    /// Buffers that wait or play: the driver changes the flags on its side.
+    unsafe fn queued(&self) -> usize { self.hdr.iter().filter(|h| std::ptr::read_volatile(&h.flags) & 16 != 0).count() }
+    unsafe fn play(&mut self, pcm: &[[i16; 2]], volume: u8) {
+        if self.out.is_null() || pcm.is_empty() { return; }
         // Nothing left playing: put some silence ahead so that small delays stay inaudible.
-        let silence = if self.hdr.iter().all(|h| h.flags & QUEUED == 0) { 2 } else { 0 };
+        let silence = if self.queued() == 0 { 2 } else { 0 };
         for k in 0..=silence {
             let i = self.turn;
-            if self.hdr[i].flags & QUEUED != 0 { return; }
-            if k < silence { self.pcm[i] = [0; 1024]; } else { for (o, s) in self.pcm[i].iter_mut().zip(pcm) { *o = (*s as i32 * volume as i32 / 10) as i16; } }
-            self.hdr[i].len = pcm.len() as u32 * 2;
+            if std::ptr::read_volatile(&self.hdr[i].flags) & 16 != 0 { return; }
+            if k < silence { self.pcm[i] = [[0; 2]; ROOM]; } else { for (o, s) in self.pcm[i].iter_mut().zip(pcm) { *o = s.map(|s| (s as i32 * volume as i32 / 10) as i16); } }
+            self.hdr[i].len = pcm.len().min(ROOM) as u32 * 4;
             waveOutWrite(self.out, &mut self.hdr[i], size_of::<WaveHdr>() as u32);
             self.turn = (i + 1) % BUFFERS;
         }
     }
 }
 
+/// The driver must let go of the buffers before they are freed.
+impl Drop for Sound { fn drop(&mut self) { if !self.out.is_null() { unsafe { waveOutReset(self.out); waveOutClose(self.out); } } } }
+
 #[repr(C)]
 #[derive(Default)]
 struct PadState { packet: u32, buttons: u16, triggers: [u8; 2], lx: i16, ly: i16, rx: i16, ry: i16 }
-/// Any pad known to Windows: position of the axes, buttons, then the cross in hundredths of a degree.
+/// Any other controller, as Windows has always seen them.
 #[repr(C)]
 #[derive(Default)]
-struct JoyState { size: u32, flags: u32, axes: [u32; 6], buttons: u32, number: u32, cross: u32, reserved: [u32; 2] }
-/// Directions of such a pad, as buttons of the console.
+struct Stick { size: u32, flags: u32, x: u32, y: u32, z: u32, r: u32, u: u32, v: u32, buttons: u32, number: u32, hat: u32, spare: [u32; 2] }
+type ReadPad = unsafe extern "system" fn(u32, *mut PadState) -> u32;
+/// Buttons of the console, from the lowest bit up.
+const A: u8 = 1; const B: u8 = 2; const SELECT: u8 = 4; const START: u8 = 8; const UP: u8 = 16; const DOWN: u8 = 32; const LEFT: u8 = 64; const RIGHT: u8 = 128;
+/// Directions of a controller, as buttons of the console; the cross is in hundredths of a degree.
 const fn directions(x: u32, y: u32, cross: u32) -> u8 {
     let mut b = 0;
-    if x < 0x4000 { b |= 64; } else if x > 0xC000 { b |= 128; }
-    if y < 0x4000 { b |= 16; } else if y > 0xC000 { b |= 32; }
+    if x < 0x4000 { b |= LEFT; } else if x > 0xC000 { b |= RIGHT; }
+    if y < 0x4000 { b |= UP; } else if y > 0xC000 { b |= DOWN; }
     if cross < 36000 {
-        if cross <= 4500 || cross >= 31500 { b |= 16; }
-        if cross >= 4500 && cross <= 13500 { b |= 128; }
-        if cross >= 13500 && cross <= 22500 { b |= 32; }
-        if cross >= 22500 && cross <= 31500 { b |= 64; }
+        if cross <= 4500 || cross >= 31500 { b |= UP; }
+        if cross >= 4500 && cross <= 13500 { b |= RIGHT; }
+        if cross >= 13500 && cross <= 22500 { b |= DOWN; }
+        if cross >= 22500 && cross <= 31500 { b |= LEFT; }
     }
     b
 }
 const _: () = assert!(directions(0x7FFF, 0x7FFF, 0xFFFF) == 0 && directions(0, 0x7FFF, 0xFFFF) == 64 && directions(0x7FFF, 0x7FFF, 4500) == 144 && directions(0x7FFF, 0xFFFF, 27000) == 96);
-type ReadPad = unsafe extern "system" fn(u32, *mut PadState) -> u32;
-/// Xbox-compatible pads, looked up at run time so that the game starts without the DLL; without any, the other pads.
-/// `pull`: triggers of the first one. `xbox`: those present.
-struct Pad { read: Option<ReadPad>, wait: [u32; 4], xbox: [bool; 4], pull: [u8; 2] }
+/// Maker and model in the name that Windows gives a device, when it is an Xbox pad.
+fn xbox(name: &str) -> Option<(u16, u16)> {
+    let name = name.to_ascii_uppercase();
+    let after = |k: &str| u16::from_str_radix(name.split_once(k)?.1.get(..4)?, 16).ok();
+    if name.contains("IG_") { Some((after("VID_")?, after("PID_")?)) } else { None }
+}
+/// Those of all the Xbox pads plugged in.
+unsafe fn boxes() -> Vec<(u16, u16)> {
+    let mut n = 0;
+    GetRawInputDeviceList(std::ptr::null_mut(), &mut n, size_of::<Raw>() as u32);
+    let mut l = vec![Raw { device: null(), kind: 0 }; n as usize];
+    let got = GetRawInputDeviceList(l.as_mut_ptr(), &mut n, size_of::<Raw>() as u32);
+    if got == u32::MAX { return vec![]; }
+    l.iter().take(got as usize).filter_map(|r| {
+        let (mut name, mut n) = ([0; 512], 512);
+        let got = GetRawInputDeviceInfoW(r.device, 0x2000_0007, name.as_mut_ptr(), &mut n);
+        if got == u32::MAX { None } else { xbox(&String::from_utf16_lossy(&name[..got as usize])) }
+    }).collect()
+}
 
+/// A pad that answers: its buttons, numbered as in `ui::DEFAULT_PAD`, its directions, its two triggers.
+#[derive(Clone, Copy, Default)]
+struct Held { raw: u32, cross: u8, pull: [bool; 2] }
+impl Held { fn buttons(&self, map: &[u32; 4]) -> u8 { map.iter().enumerate().fold(self.cross, |b, (i, m)| if self.raw & m != 0 { b | 1 << i } else { b }) } }
+/// Four at most, the first ones that answer: Xbox pads, looked up at run time so that the program starts without the DLL, then any other kind.
+struct Pad { read: Option<ReadPad>, wait: [u32; 8], /** Seen not to be an Xbox pad. */ known: [bool; 4], now: [Held; 4] }
 impl Pad {
     unsafe fn open() -> Pad {
         let m = LoadLibraryA(b"xinput9_1_0.dll\0".as_ptr());
         let f = if m.is_null() { null() } else { GetProcAddress(m, b"XInputGetState\0".as_ptr()) };
-        Pad { read: if f.is_null() { None } else { Some(std::mem::transmute::<Ptr, ReadPad>(f)) }, wait: [0; 4], xbox: [false; 4], pull: [0; 2] }
+        Pad { read: if f.is_null() { None } else { Some(std::mem::transmute::<Ptr, ReadPad>(f)) }, wait: [0; 8], known: [false; 4], now: [Held::default(); 4] }
     }
-    unsafe fn buttons(&mut self, player: usize, map: &[u32; 4]) -> u8 {
-        let (raw, cross) = self.raw(player, map);
-        map.iter().enumerate().fold(cross, |b, (i, m)| if raw & m != 0 { b | 1 << i } else { b })
-    }
-    /// Buttons, numbered as in `ui::DEFAULT_PAD`, and directions.
-    unsafe fn raw(&mut self, player: usize, map: &[u32; 4]) -> (u32, u8) {
-        if player == 0 { self.pull = [0; 2]; }
-        // Asking for an absent pad is slow: retry every two seconds.
-        if self.wait[player] > 0 { self.wait[player] -= 1; return (0, 0); }
-        let mut s = PadState::default();
-        self.xbox[player] = self.read.is_some_and(|read| read(player as u32, &mut s) == 0);
-        if !self.xbox[player] {
-            let mut j = JoyState { size: size_of::<JoyState>() as u32, flags: 0xFF, ..Default::default() };
-            // shortcut: Windows also lists Xbox pads here, so the others wait until none is left; tell them apart if someone mixes both.
-            if self.xbox.contains(&true) || joyGetPosEx(player as u32, &mut j) != 0 { self.wait[player] = 120; return (0, 0); }
-            // Lower triggers of most pads, unless they were given another use.
-            if player == 0 { for k in 0..2 { let b = 1 << (6 + k); if j.buttons & b != 0 && !map.iter().any(|m| m >> 16 & b != 0) { self.pull[k] = 255; } } }
-            return (j.buttons << 16, directions(j.axes[0], j.axes[1], j.cross));
+    /// Once for each picture.
+    unsafe fn poll(&mut self, map: &[u32; 4]) {
+        self.now = [Held::default(); 4];
+        let mut found = 0;
+        for id in 0..8 {
+            if found == 4 { return; }
+            // Asking for an absent pad is slow: retry every two seconds.
+            if self.wait[id] > 0 { self.wait[id] -= 1; continue; }
+            if id < 4 {
+                let mut s = PadState::default();
+                if !self.read.is_some_and(|read| read(id as u32, &mut s) == 0) { self.wait[id] = 120; continue; }
+                let axis = |v: i16, lo: u8, hi: u8| if v < -12000 { lo } else if v > 12000 { hi } else { 0 };
+                let b = |mask: u16, bit: u8| if s.buttons & mask != 0 { bit } else { 0 };
+                self.now[found] = Held { raw: s.buttons as u32 & 0xFFF0, cross: b(1, UP) | b(2, DOWN) | b(4, LEFT) | b(8, RIGHT) | axis(s.lx, LEFT, RIGHT) | axis(s.ly, DOWN, UP), pull: s.triggers.map(|t| t > 100) };
+            } else {
+                let mut s = Stick { size: size_of::<Stick>() as u32, flags: 0xFF, ..Stick::default() };
+                if joyGetPosEx(id as u32 - 4, &mut s) != 0 { (self.wait[id], self.known[id - 4]) = (120, false); continue; }
+                // Windows lists the Xbox pads here a second time.
+                if !self.known[id - 4] {
+                    let mut caps = [0u16; 364];
+                    joyGetDevCapsW(id - 4, caps.as_mut_ptr(), 728);
+                    if boxes().contains(&(caps[0], caps[1])) { self.wait[id] = 120; continue; }
+                    self.known[id - 4] = true;
+                }
+                // Lower triggers of most pads, unless they were given another use.
+                let pull = [6, 7].map(|k| s.buttons & 1 << k != 0 && !map.iter().any(|m| m >> 16 & 1 << k != 0));
+                self.now[found] = Held { raw: s.buttons << 16, cross: directions(s.x, s.y, s.hat), pull };
+            }
+            found += 1;
         }
-        if player == 0 { self.pull = s.triggers; }
-        let b = |mask: u16, bit: u8| if s.buttons & mask != 0 { bit } else { 0 };
-        let axis = |v: i16, lo: u8, hi: u8| if v < -12000 { lo } else if v > 12000 { hi } else { 0 };
-        (s.buttons as u32 & 0xFFF0, b(1, 16) | b(2, 32) | b(4, 64) | b(8, 128) | axis(s.lx, 64, 128) | axis(s.ly, 32, 16))
     }
 }
+
+/// The cursor over the picture; 0 for none.
+static CURSOR: AtomicUsize = AtomicUsize::new(0);
+unsafe fn cursor(which: usize) { CURSOR.store(if which == 0 { 0 } else { LoadCursorW(null(), which as Ptr) as usize }, Relaxed); }
+const ARROW: usize = 32512;
+const CROSS: usize = 32515;
 
 extern "system" fn proc(h: Ptr, m: u32, w: usize, l: isize) -> isize {
-    if m == 2 { unsafe { PostQuitMessage(0) }; return 0; } // WM_DESTROY
-    unsafe { DefWindowProcW(h, m, w, l) }
+    match m {
+        2 => { unsafe { PostQuitMessage(0) }; 0 } // WM_DESTROY
+        0x20 if l & 0xFFFF == 1 => { unsafe { SetCursor(CURSOR.load(Relaxed) as Ptr); } 1 } // WM_SETCURSOR, inside
+        _ => unsafe { DefWindowProcW(h, m, w, l) },
+    }
 }
 
-/// How much of the picture to show: the original 4:3, as much as the window allows, or all of it.
+/// How much of the picture to show: the original 4:3, or as much as the window allows; or the menus.
 #[derive(Clone, Copy, PartialEq)]
-enum Shape { Original, Adaptive, Whole }
+enum Shape { Original, Adaptive, Menus }
+/// Columns shown, and where they go in the window: x, y, width, height.
+type View = (i32, (i32, i32, i32, i32));
 
-/// (source width, destination x, y, width, height): the view widens with the window, from 256 up to 16:9.
-const fn fit(cw: i32, ch: i32, shape: Shape) -> (i32, i32, i32, i32, i32) {
+/// As large as possible, never out of shape; the view widens with the window, from 256 up to 16:9.
+const fn fit(cw: i32, ch: i32, shape: Shape) -> View {
     let want = 240 * cw / ch;
     // Original pixels were a little wide: 256 of them fill a 4:3 screen.
-    if matches!(shape, Shape::Original) || matches!(shape, Shape::Whole) && want < 426 {
-        let (sw, a, b) = if matches!(shape, Shape::Original) { (256, 4, 3) } else { (426, 16, 9) };
+    if !matches!(shape, Shape::Adaptive) {
+        let (sw, a, b) = if matches!(shape, Shape::Original) { (256, 4, 3) } else { (ui::PW as i32, 16, 9) };
         let (dw, dh) = if cw * b > ch * a { (ch * a / b, ch) } else { (cw, cw * b / a) };
-        return (sw, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+        return (sw, ((cw - dw) / 2, (ch - dh) / 2, dw, dh));
     }
     let sw = if want < 256 { 256 } else if want > 426 { 426 } else { want & !1 };
     let (dw, dh) = if want < 256 { (cw, cw * 240 / 256) } else if want > 427 { (ch * 16 / 9, ch) } else { (cw, ch) };
-    (sw, (cw - dw) / 2, (ch - dh) / 2, dw, dh)
+    (sw, ((cw - dw) / 2, (ch - dh) / 2, dw, dh))
 }
 /// The same inside a border `edge` dots wide.
-const fn framed(cw: i32, ch: i32, shape: Shape, edge: i32) -> (i32, i32, i32, i32, i32) {
-    let (sw, x, y, w, h) = fit(if cw > 2 * edge { cw - 2 * edge } else { 1 }, if ch > 2 * edge { ch - 2 * edge } else { 1 }, shape);
-    (sw, x + edge, y + edge, w, h)
+const fn framed(cw: i32, ch: i32, shape: Shape, edge: i32) -> View {
+    let (sw, (x, y, w, h)) = fit(if cw > 2 * edge { cw - 2 * edge } else { 1 }, if ch > 2 * edge { ch - 2 * edge } else { 1 }, shape);
+    (sw, (x + edge, y + edge, w, h))
 }
 const _: () = {
-    assert!(matches!(framed(1920, 1080, Shape::Original, 30), (256, 280, 30, 1360, 1020)));
-    assert!(matches!(fit(1920, 1080, Shape::Adaptive), (426, 0, 0, 1920, 1080)));
-    assert!(matches!(fit(1024, 768, Shape::Adaptive), (320, 0, 0, 1024, 768)));
-    assert!(matches!(fit(3440, 1440, Shape::Adaptive), (426, 440, 0, 2560, 1440)));
-    assert!(matches!(fit(600, 1200, Shape::Adaptive), (256, 0, 319, 600, 562)));
-    assert!(matches!(fit(1920, 1080, Shape::Original), (256, 240, 0, 1440, 1080)));
-    assert!(matches!(fit(1024, 768, Shape::Whole), (426, 0, 96, 1024, 576)));
+    assert!(matches!(framed(1920, 1080, Shape::Original, 30), (256, (280, 30, 1360, 1020))));
+    assert!(matches!(fit(1920, 1080, Shape::Adaptive), (426, (0, 0, 1920, 1080))));
+    assert!(matches!(fit(1024, 768, Shape::Adaptive), (320, (0, 0, 1024, 768))));
+    assert!(matches!(fit(3440, 1440, Shape::Adaptive), (426, (440, 0, 2560, 1440))));
+    assert!(matches!(fit(600, 1200, Shape::Adaptive), (256, (0, 319, 600, 562))));
+    assert!(matches!(fit(1920, 1080, Shape::Original), (256, (240, 0, 1440, 1080))));
+    assert!(matches!(fit(1024, 768, Shape::Menus), (_, (0, 96, 1024, 576))));
 };
 
-/// Settings are shared by the launcher and every game.
-fn config_path() -> PathBuf {
+/// The only folder ever written to: settings, saved games.
+pub fn config_path() -> PathBuf {
     match std::env::var_os("APPDATA") { Some(d) => Path::new(&d).join("nes-recomp").join("reglages.txt"), None => "nes-recomp.txt".into() }
 }
-fn read_config() -> Config { Config::read(&std::fs::read_to_string(config_path()).unwrap_or_default()) }
+fn read_config() -> Config { let c = Config::read(&std::fs::read_to_string(config_path()).unwrap_or_default()); crate::lang::set(c.english); c }
 fn write_config(c: &Config) {
     let p = config_path();
     if let Err(e) = write_whole(&p, c.write().as_bytes()) { eprintln!("Reglages non enregistres ({}): {e}", p.display()); }
 }
 
 /// Replaces a file in one go: a crash or a power cut leaves the old one or the new one, never half of it.
-fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
     if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; }
     let mut new = path.as_os_str().to_owned();
     new.push(format!(".{}.tmp", std::process::id()));
@@ -218,20 +276,24 @@ fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
 /// Memory kept by the battery of the cartridge, written while playing by a thread of its own.
 struct Battery { path: PathBuf, last: Vec<u8>, job: Option<std::thread::JoinHandle<std::io::Result<()>>>, on: bool }
 impl Battery {
+    /// Nothing is kept.
+    fn none() -> Battery { Battery { path: PathBuf::new(), last: vec![], job: None, on: false } }
     /// `on` stays false when a save exists but cannot be read: it must not be replaced.
-    fn open(n: &mut Nes, path: PathBuf, beside: &Path) -> Battery {
-        // Saves used to be kept beside the game.
+    fn open(c: &mut Console, path: PathBuf, game: &Path) -> Battery {
         let none = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
-        let read = std::fs::read(&path).or_else(|e| if none(&e) { std::fs::read(beside) } else { Err(e) });
-        let on = !n.battery || match read { Ok(d) if d.len() <= n.wram.len() => { n.wram[..d.len()].copy_from_slice(&d); true } Err(e) => none(&e), _ => false };
-        Battery { path, last: vec![], job: None, on }
+        // The save of another program, beside the game, is taken over the first time.
+        let mut read = std::fs::read(&path);
+        for kind in ["sav", "srm"] { if read.as_ref().is_err_and(none) { read = std::fs::read(game.with_extension(kind)); } }
+        let to = c.battery();
+        let on = match read { Ok(d) => { let n = d.len().min(to.len()); to[..n].copy_from_slice(&d[..n]); true } Err(e) => none(&e) };
+        Battery { path, last: to.to_vec(), job: None, on }
     }
     /// Writes the memory if it changed; false if the previous writing failed.
-    fn keep(&mut self, n: &Nes) -> bool {
+    fn keep(&mut self, c: &mut Console) -> bool {
         let done = self.job.take().is_none_or(|j| matches!(j.join(), Ok(Ok(()))));
         if !done { self.last.clear(); }
-        let now = &n.wram[..n.ram_len];
-        if self.on && n.battery && self.last != now {
+        let now = c.battery();
+        if self.on && self.last != now {
             self.last = now.to_vec();
             let (path, data) = (self.path.clone(), self.last.clone());
             self.job = Some(std::thread::spawn(move || write_whole(&path, &data)));
@@ -240,43 +302,100 @@ impl Battery {
     }
 }
 
-/// Saved games belong to the title, whether it was recompiled or not.
-fn save_path(title: &str, kind: &str) -> PathBuf { config_path().with_file_name("sauvegardes").join(format!("{title}.{kind}")) }
-
-fn state_path(title: &str, slot: usize) -> PathBuf { save_path(title, &if slot == 0 { "etat".into() } else { format!("etat{}", slot + 1) }) }
-/// The state saved last.
-fn latest(title: &str) -> Option<usize> {
-    (0..ui::SLOTS).filter_map(|k| Some((std::fs::metadata(state_path(title, k)).ok()?.modified().ok()?, k))).max().map(|m| m.1)
+fn beside(folder: &str, name: String) -> PathBuf { config_path().with_file_name(folder).join(name) }
+fn save_path(id: &str, kind: &str) -> PathBuf { beside("sauvegardes", format!("{id}.{kind}")) }
+fn state_path(id: &str, slot: usize) -> PathBuf { save_path(id, &if slot == 0 { "etat".into() } else { format!("etat{}", slot + 1) }) }
+/// The place of the last state saved.
+fn latest(id: &str) -> Option<usize> {
+    (0..ui::SLOTS).filter_map(|k| Some((std::fs::metadata(state_path(id, k)).ok()?.modified().ok()?, k))).max().map(|l| l.1)
+}
+/// Cheat codes of a game, one on each line.
+fn cheats_path(id: &str) -> PathBuf { beside("triches", format!("{id}.txt")) }
+/// The states of a game, each with its picture.
+fn slots(c: &mut Console, id: &str) -> ui::Slots {
+    std::array::from_fn(|k| {
+        let age = std::fs::metadata(state_path(id, k)).ok()?.modified().ok()?.elapsed().unwrap_or_default().as_secs();
+        let (shot, wide) = c.glimpse(&std::fs::read(state_path(id, k)).ok()?)?;
+        Some(ui::Slot { shot, wide, age })
+    })
+}
+/// The colours of the player's choice; a file of theirs goes beside the settings.
+fn paint(w: &mut Window, c: &mut Console, which: u8) {
+    let colors = filter::palette(which, std::fs::read(config_path().with_file_name("palette.pal")).ok().as_deref());
+    if colors.is_none() { w.say(tr("PALETTE.PAL ABSENT OU ILLISIBLE", "PALETTE.PAL MISSING OR UNREADABLE")); }
+    c.paint(&colors.unwrap_or(crate::COLORS));
 }
 
-/// Cheat codes of a game, one per line.
-fn cheats_path(title: &str) -> PathBuf { config_path().with_file_name("triches").join(format!("{title}.txt")) }
+/// From the rate of the console to the one of the sound card, `step` samples for each: by curves through four of them.
+struct Mixer { step: f32, at: f32, last: [f32; 4], out: Vec<[i16; 2]> }
+impl Mixer {
+    /// When pictures of `own` seconds last `real`: the sound fills just that, a hair more or less as `queue` asks.
+    fn paced(own: f64, real: f64, queue: usize) -> f32 { (own / real) as f32 * match queue { 0..=2 => 0.998, 3..=4 => 1.0, _ => 1.002 } }
+    fn new() -> Mixer { Mixer { step: 1.0, at: 0.0, last: [0.0; 4], out: Vec::with_capacity(ROOM) } }
+    fn run(&mut self, pcm: &[i16]) {
+        self.out.clear();
+        for &s in pcm {
+            self.last = [self.last[1], self.last[2], self.last[3], s as f32];
+            let [a, b, c, d] = self.last;
+            while self.at < 1.0 {
+                let t = self.at;
+                let v = b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)));
+                self.out.push([v as i16; 2]);
+                self.at += self.step;
+            }
+            self.at -= 1.0;
+        }
+    }
+}
 
-struct Window { hwnd: Ptr, dib: Dib, filter: Filter, kind: u8, sound: Sound, pad: Pad, due: Instant, full: bool, place: [i32; 4], input: Input, held: u8, repeat: u32,
-    /// Buttons held on the pad, as numbered there; number of the palette in use; where the next picture is to be saved.
-    raw: u32, palette: u8, shot: Option<PathBuf>,
-    /// Message shown over the picture, for how many more, and that picture.
-    note: (String, u32), noted: Vec<u32>,
-    /// Picture laid over the launcher, and its place.
-    art: Option<(std::sync::Arc<crate::image::Picture>, (i32, i32, i32, i32))>,
-    /// White border asked for the running game.
-    border: bool }
+struct Window { hwnd: Ptr, dib: Dib,
+    /// Without Direct3D, none: the old way of Windows. When to try again after the graphics card went away.
+    screen: Option<screen::Screen>, again: Option<Instant>,
+    /// Time between two pictures; how many times the screen shows each, 0 when a timer decides; and until when it must.
+    period: Duration, every: u32, pace: screen::Pace, free: Option<Instant>, sync: bool,
+    filter: Filter, kind: u8, sound: Sound, mixer: Mixer, /** Small sounds of the program, over the game. */ voice: Vec<[i16; 2]>,
+    pad: Pad, due: Instant, full: bool, place: [i32; 4], /** Pictures shown, and those a second of the screen. */ beat: u32, rate: u32, input: Input, held: u8, raw: u32, repeat: u32,
+    /// Message shown over the picture, and for how many more.
+    note: (String, u32),
+    /// A state being saved or loaded.
+    effect: Option<ui::Effect>, ra: Ra, art: Art,
+    /// White border asked for the running game; where the next picture is to be saved.
+    border: bool, png: Option<PathBuf>,
+    /// To measure: pictures left, and when each one went.
+    test: Option<(u32, Vec<Instant>)> }
+
+/// Covers the screen; gives where the window was.
+unsafe fn fill(hwnd: Ptr) -> [i32; 4] {
+    let mut place = [0; 4];
+    GetWindowRect(hwnd, &mut place);
+    let m = monitor(hwnd);
+    // No border; shown or not, as it was.
+    SetWindowLongW(hwnd, -16, 0x8000_0000u32 as i32 | GetWindowLongW(hwnd, -16) & 0x1000_0000);
+    SetWindowPos(hwnd, null(), m.full[0], m.full[1], m.full[2] - m.full[0], m.full[3] - m.full[1], 0x20);
+    place
+}
 
 impl Window {
-    unsafe fn open(title: &str) -> Window {
+    unsafe fn open(title: &str, full: bool) -> Window {
         let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
         let (class, name) = (wide("nes-recomp"), wide(title));
-        let dib = Dib { size: 40, w: W as i32, h: -(H as i32), planes: 1, bits: 32, comp: 0, image: 0, xp: 0, yp: 0, used: 0, important: 0 };
+        let dib = Dib { size: 40, w: 0, h: 0, planes: 1, bits: 32, comp: 0, image: 0, xp: 0, yp: 0, used: 0, important: 0 };
+        cursor(ARROW);
         SetProcessDPIAware();
         timeBeginPeriod(1);
-        RegisterClassW(&WndClass { style: 3, proc, cls: 0, wnd: 0, inst: null(), icon: null(), cursor: LoadCursorW(null(), 32512 as Ptr), brush: null(), menu: null(), name: class.as_ptr() });
-        let hwnd = CreateWindowExW(0, class.as_ptr(), name.as_ptr(), 0x10CF_0000, 100, 100, 1296, 759, null(), null(), null(), null());
+        RegisterClassW(&WndClass { style: 3, proc, cls: 0, wnd: 0, inst: null(), icon: null(), cursor: LoadCursorW(null(), 32512 as Ptr), brush: GetStockObject(4), menu: null(), name: class.as_ptr() });
+        let hwnd = CreateWindowExW(0, class.as_ptr(), name.as_ptr(), 0x00CF_0000, 100, 100, 1296, 759, null(), null(), null(), null());
         assert!(!hwnd.is_null(), "fenetre refusee par Windows");
-        Window { hwnd, dib, filter: Filter::default(), kind: 0, sound: Sound::open(), pad: Pad::open(), due: Instant::now(), full: false, place: [0; 4], input: Input::default(), held: 0, repeat: 0, raw: 0, palette: 0, shot: None, note: (String::new(), 0), noted: vec![], art: None, border: false }
+        // At its size before the sound and the pads, which can take two seconds.
+        let place = if full { fill(hwnd) } else { [0; 4] };
+        ShowWindow(hwnd, 5);
+        let (screen, pace) = (screen::Screen::open(hwnd), screen::Pace::new(TICK.as_secs_f64()));
+        Window { hwnd, dib, screen, again: None, period: TICK, every: 0, pace, free: None, sync: true, filter: Filter::default(), kind: 0, sound: Sound::open(), mixer: Mixer::new(), voice: vec![], pad: Pad::open(), due: Instant::now(), full, place, beat: 0, rate: 0, input: Input::default(), held: 0, raw: 0, repeat: 0, note: (String::new(), 0), effect: None, ra: Ra::start(), art: Art::start(config_path().with_file_name("images")), border: false, png: None, test: None }
     }
 
     /// Reads messages into `input`; false once the window is closed.
     unsafe fn poll(&mut self, cfg: &mut Config) -> bool {
+        if let Some((left, all)) = &mut self.test { all.push(Instant::now()); if *left == 0 { return false; } *left -= 1; }
         self.input = Input::default();
         let mut m: Msg = std::mem::zeroed();
         while PeekMessageW(&mut m, null(), 0, 0, 1) != 0 {
@@ -285,13 +404,14 @@ impl Window {
                 0x12 => return false, // WM_QUIT
                 0x100 | 0x104 => { // WM_KEYDOWN, WM_SYSKEYDOWN
                     // Bit 30: the key was already down.
-                    if m.l & 1 << 30 == 0 { i.key = Some(m.w as u16); }
+                    let new = m.l & 1 << 30 == 0;
+                    if new { i.key = Some(m.w as u16); }
                     match m.w {
                         0x26 => i.up = true, 0x28 => i.down = true, 0x25 => i.left = true, 0x27 => i.right = true,
-                        0x0D if m.msg == 0x104 => cfg.full = !cfg.full, // Alt+Enter
-                        0x0D => i.ok |= m.l & 1 << 30 == 0, 0x1B => i.back |= m.l & 1 << 30 == 0,
-                        0x7A => cfg.full = !cfg.full, // F11
-                        0x09 => i.menu = true, 0x21 => i.page_up = true, 0x22 => i.page_down = true, 0x08 => i.erase = true,
+                        0x0D if m.msg == 0x104 => cfg.full ^= new, // Alt+Enter
+                        0x0D => i.ok |= new, 0x1B => i.back |= new,
+                        0x7A => cfg.full ^= new, // F11
+                        0x09 => i.menu |= new, 0x21 => i.page_up = true, 0x22 => i.page_down = true, 0x08 => i.erase = true,
                         _ => {}
                     }
                 }
@@ -302,117 +422,138 @@ impl Window {
             DispatchMessageW(&m);
         }
         if cfg.full != self.full { self.set_full(cfg.full); }
-        self.kind = cfg.filter;
-        if cfg.palette != self.palette {
-            self.palette = cfg.palette;
-            // Colours of the player's choice go beside the settings.
-            let file = std::fs::read(config_path().with_file_name("palette.pal")).ok();
-            let colors = filter::palette(cfg.palette, file.as_deref());
-            if colors.is_none() { self.say("PALETTE.PAL ABSENT OU ILLISIBLE"); }
-            let pack = self.filter.pack.take();
-            self.filter = Filter::new(&colors.unwrap_or(crate::COLORS));
-            self.filter.pack = pack;
-            if let Some(p) = &mut self.filter.pack { p.renew(); }
-        }
+        self.pad.poll(&cfg.pad);
+        (self.kind, self.sync) = (cfg.filter, cfg.sync);
         true
     }
 
-    fn say(&mut self, t: &str) { self.note = (t.into(), 90); }
+    fn say(&mut self, t: &str) { self.note = (t.into(), 150); }
 
-    /// Buttons of one of the first two players, from the keyboard and the pad.
-    unsafe fn buttons(&mut self, cfg: &Config, player: usize) -> u8 {
-        if GetForegroundWindow() != self.hwnd { return 0; }
-        let mut b = self.pad.buttons(player, &cfg.pad);
-        for (i, &k) in cfg.keys[player].iter().enumerate() { if GetAsyncKeyState(k as i32) < 0 { b |= 1 << i; } }
-        // Z also stands for B: W and Z trade places between keyboards.
-        if player == 0 && cfg.keys[0] == DEFAULT_KEYS && GetAsyncKeyState(0x5A) < 0 { b |= 2; }
+    unsafe fn front(&self) -> bool { GetForegroundWindow() == self.hwnd }
+    /// Buttons of a player: from the pads, and for the first two from the keyboard unless the game has one.
+    unsafe fn buttons(&self, cfg: &Config, player: usize, typed: bool) -> u8 {
+        if !self.front() { return 0; }
+        let mut b = self.pad.now[player].buttons(&cfg.pad);
+        if player == 0 || player == 1 && !typed {
+            for (i, &k) in cfg.keys[player].iter().enumerate() { if GetAsyncKeyState(k as i32) < 0 { b |= 1 << i; } }
+            // Z also stands for B: W and Z trade places between keyboards.
+            if player == 0 && cfg.keys[0] == DEFAULT_KEYS && GetAsyncKeyState(0x5A) < 0 { b |= B; }
+        }
         // Opposite directions at once crash some games.
-        for both in [0x30, 0xC0] { if b & both == both { b &= !both; } }
+        for both in [UP | DOWN, LEFT | RIGHT] { if b & both == both { b &= !both; } }
         b
     }
-
     /// The pad drives the menus too, repeating while a direction is held.
     unsafe fn pad_input(&mut self, map: &[u32; 4]) {
-        let (raw, b) = if GetForegroundWindow() == self.hwnd { self.pad.raw(0, map) } else { (0, 0) };
-        let b = map.iter().enumerate().fold(b, |b, (i, m)| if raw & m != 0 { b | 1 << i } else { b });
-        self.input.pad = raw & !self.raw;
+        let (raw, b) = if self.front() { self.pad.now.iter().fold((0, 0), |s, p| (s.0 | p.raw, s.1 | p.buttons(map))) } else { (0, 0) };
+        let pressed = raw & !self.raw;
         self.raw = raw;
         self.repeat = if b != 0 && b == self.held { self.repeat + 1 } else { 0 };
-        let new = b & !self.held | if self.repeat > 20 && self.repeat % 4 == 0 { b & 0xF0 } else { 0 };
+        let new = b & !self.held | if self.repeat > 20 && self.repeat % 4 == 0 { b & (UP | DOWN | LEFT | RIGHT) } else { 0 };
         self.held = b;
         let i = &mut self.input;
-        i.ok |= new & 9 != 0; i.back |= new & 2 != 0; i.menu |= new & 4 != 0;
-        i.up |= new & 16 != 0; i.down |= new & 32 != 0; i.left |= new & 64 != 0; i.right |= new & 128 != 0;
+        i.pad = pressed;
+        i.ok |= new & (A | START) != 0; i.back |= new & B != 0; i.menu |= new & SELECT != 0;
+        // The shoulders, unless the game uses them.
+        let free = |bit: u32| pressed & bit != 0 && !map.iter().any(|m| m & bit != 0);
+        i.page_up |= free(0x100) || free(1 << 20); i.page_down |= free(0x200) || free(1 << 21);
+        i.up |= new & UP != 0; i.down |= new & DOWN != 0; i.left |= new & LEFT != 0; i.right |= new & RIGHT != 0;
+    }
+    /// The mouse over the game: a cross for the gun, the arrow for what else follows it, nothing for the pads.
+    unsafe fn point(&self, n: &crate::Nes) { cursor(if n.device_is_gun() { CROSS } else if n.device > devices::PADS || !self.full { ARROW } else { 0 }); }
+    /// Where the mouse points in the picture, and its button: the light gun, the paddle, the pen.
+    unsafe fn mouse(&self, (sw, (x, y, w, h)): View) -> ((i32, i32), bool) {
+        let mut p = [0; 2];
+        GetCursorPos(&mut p);
+        ScreenToClient(self.hwnd, &mut p);
+        (((W as i32 - sw) / 2 + (p[0] - x) * sw / w.max(1), (p[1] - y) * H as i32 / h.max(1)), self.front() && GetAsyncKeyState(1) < 0)
     }
 
     unsafe fn set_full(&mut self, on: bool) {
         self.full = on;
-        if on {
-            GetWindowRect(self.hwnd, &mut self.place);
-            let mut m = Monitor { size: size_of::<Monitor>() as u32, full: [0; 4], work: [0; 4], flags: 0 };
-            GetMonitorInfoW(MonitorFromWindow(self.hwnd, 2), &mut m);
-            SetWindowLongW(self.hwnd, -16, 0x9000_0000u32 as i32);
-            SetWindowPos(self.hwnd, null(), m.full[0], m.full[1], m.full[2] - m.full[0], m.full[3] - m.full[1], 0x20);
-        } else {
+        if on { self.place = fill(self.hwnd); } else {
             let p = self.place;
             SetWindowLongW(self.hwnd, -16, 0x10CF_0000);
             SetWindowPos(self.hwnd, null(), p[0], p[1], p[2] - p[0], p[3] - p[1], 0x20);
         }
     }
 
-    /// `game`: its console, when its textures may be used.
-    unsafe fn show(&mut self, fb: &Screen, tint: &[u8; H], shape: Shape, game: Option<&Nes>) {
-        let mut rc = [0; 4];
-        GetClientRect(self.hwnd, &mut rc);
-        let (cw, ch) = (rc[2], rc[3]);
-        if cw <= 0 || ch <= 0 { return; }
-        let edge = if self.border { ch / 36 } else { 0 };
-        let (sw, x, y, w, h) = framed(cw, ch, shape, edge);
-        let to = (w as usize, h as usize);
-        let p = match game { Some(n) if self.filter.pack.is_some() => self.filter.textures(n, sw as usize, to).expect("textures"), _ => self.filter.apply(self.kind, fb, tint, sw as usize, to) };
-        let mut dots = p.dots;
-        if let Some(path) = self.shot.take() {
-            let seen: Vec<u32> = dots.chunks(p.w).flat_map(|l| l[p.left..p.left + p.wide].iter().map(|c| c | 0xFF00_0000)).collect();
-            self.note = (match write_whole(&path, &png::plain(p.wide, &seen)) { Ok(()) => "CAPTURE DANS IMAGES\\NES-RECOMP", Err(_) => "CAPTURE IMPOSSIBLE" }.into(), 90);
+    unsafe fn size(&self) -> (i32, i32) { let mut rc = [0; 4]; GetClientRect(self.hwnd, &mut rc); (rc[2].max(1), rc[3].max(1)) }
+    unsafe fn view(&self, shape: Shape) -> View { let (cw, ch) = self.size(); framed(cw, ch, shape, if self.border { ch / 36 } else { 0 }) }
+    /// The picture as it is shown, and its width.
+    unsafe fn shot(&mut self, s: &Source, v: View) -> (Vec<u32>, usize) {
+        let (w, _, dots) = self.filter.apply(self.kind, s, (v.1.2 as usize, v.1.3 as usize));
+        (dots.to_vec(), w)
+    }
+    unsafe fn show(&mut self, s: &Source, (_, (mut x, mut y, mut w, mut h)): View) {
+        let (cw, ch) = self.size();
+        if w <= 0 || h <= 0 { return; }
+        let (mut pw, mut ph, mut dots) = self.filter.apply(self.kind, s, (w as usize, h as usize));
+        if let Some(path) = self.png.take() {
+            let seen: Vec<u32> = dots.iter().map(|c| c | 0xFF00_0000).collect();
+            self.note = (match write_whole(&path, &png::plain(pw, &seen)) { Ok(()) => tr("CAPTURE DANS IMAGES\\NES-RECOMP", "SCREENSHOT IN PICTURES\\NES-RECOMP"), Err(_) => tr("CAPTURE IMPOSSIBLE", "CANNOT SAVE THE SCREENSHOT") }.into(), 90);
         }
-        let art = self.art.take();
-        let over = art.is_some() || self.note.1 > 0;
-        if over { self.noted.clear(); self.noted.extend_from_slice(dots); }
-        if let Some((pic, (ax, ay, aw, ah))) = art {
-            // The first of the 428 columns is not shown.
-            let place = |v: i32, to: usize, of: usize| v.max(0) as usize * to / of;
-            let (x0, y0) = (p.left + place(ax - 1, p.wide, sw as usize), place(ay, p.h, H));
-            let (x1, y1) = (p.left + place(ax - 1 + aw, p.wide, sw as usize), place(ay + ah, p.h, H));
-            pic.draw(&mut self.noted, p.w, (x0, y0, x1 - x0, y1 - y0));
+        let over = self.note.1 > 0 || self.effect.is_some() || !self.ra.toasts.is_empty();
+        if self.note.1 > 0 { self.note.1 -= 1; ui::stamp(dots, pw, &self.note.0); }
+        if self.effect.as_mut().is_some_and(|e| !e.draw(dots, pw)) { self.effect = None; }
+        if self.ra.toasts.front_mut().is_some_and(|t| !t.draw(dots, pw, &self.art.map)) { self.ra.toasts.pop_front(); }
+        // The border is a larger picture around this one.
+        let mut around = vec![];
+        if self.border {
+            let (edge, e) = (ch / 36, (ch / 36) as usize * ph / h as usize);
+            around.resize((pw + 2 * e) * (ph + 2 * e), 0xFFFFFF);
+            for (o, i) in around.chunks_exact_mut(pw + 2 * e).skip(e).zip(dots.chunks_exact(pw)) { o[e..e + pw].copy_from_slice(i); }
+            (x, y, w, h, pw, ph) = (x - edge, y - edge, w + 2 * edge, h + 2 * edge, pw + 2 * e, ph + 2 * e);
+            dots = &mut around;
         }
-        if self.note.1 > 0 {
-            self.note.1 -= 1;
-            ui::stamp(&mut self.noted, p.w, p.left, &self.note.0);
+        // The place of the window may change at any time, and the rate of the screen with it: asked now and then.
+        self.beat = self.beat.wrapping_add(1);
+        if self.beat % 64 == 1 { self.rate = screen::rate(&monitor(self.hwnd).name); }
+        let now = Instant::now();
+        if self.free.is_some_and(|t| t < now) { self.free = None; }
+        let every = if self.sync && self.free.is_none() { screen::every(self.rate, 1.0 / self.period.as_secs_f64()) } else { 0 };
+        if self.again.is_some_and(|t| t < now) { self.screen = screen::Screen::open(self.hwnd); self.again = self.screen.is_none().then(|| now + Duration::from_secs(2)); }
+        self.every = 0;
+        if let Some(s) = &mut self.screen {
+            if s.show((cw, ch), &screen::Shown { place: (x, y, w, h), size: (pw, ph), dots }, every) { self.every = every; } else { (self.screen, self.again) = (None, Some(now)); }
+        } else {
+            (self.dib.w, self.dib.h) = (pw as i32, -(ph as i32));
+            let dc = GetDC(self.hwnd);
+            SetStretchBltMode(dc, 3);
+            StretchDIBits(dc, x, y, w, h, 0, 0, pw as i32, ph as i32, dots.as_ptr().cast(), &self.dib, 0, 0x00CC_0020);
+            for (bx, by, bw, bh) in [(0, 0, x, ch), (x + w, 0, cw - x - w, ch), (0, 0, cw, y), (0, y + h, cw, ch - y - h)] {
+                if bw > 0 && bh > 0 { PatBlt(dc, bx, by, bw, bh, 0x42); }
+            }
+            ReleaseDC(self.hwnd, dc);
         }
-        if over { dots = &self.noted; }
-        (self.dib.w, self.dib.h) = (p.w as i32, -(p.h as i32));
-        let dc = GetDC(self.hwnd);
-        SetStretchBltMode(dc, 3);
-        StretchDIBits(dc, x, y, w, h, p.left as i32, 0, p.wide as i32, p.h as i32, dots.as_ptr().cast(), &self.dib, 0, 0x00CC_0020);
-        let (iw, ih) = (cw - 2 * edge, ch - 2 * edge);
-        for (bx, by, bw, bh, color) in [(edge, edge, x - edge, ih, 0x42), (x + w, edge, edge + iw - x - w, ih, 0x42), (edge, edge, iw, y - edge, 0x42), (edge, y + h, iw, edge + ih - y - h, 0x42),
-            (0, 0, edge, ch, 0xFF_0062), (cw - edge, 0, edge, ch, 0xFF_0062), (0, 0, cw, edge, 0xFF_0062), (0, ch - edge, cw, edge, 0xFF_0062)] {
-            if bw > 0 && bh > 0 { PatBlt(dc, bx, by, bw, bh, color); }
-        }
-        ReleaseDC(self.hwnd, dc);
+        if over { self.filter.again(); }
+    }
+    /// Menus stay sharp, whatever the filter of the games.
+    unsafe fn menus(&mut self, s: &Screen) {
+        let border = std::mem::take(&mut self.border);
+        (self.kind, self.period) = (0, TICK);
+        self.show(&Source { dots: s, stride: ui::PW, sub: 0, left: 0, w: ui::PW, h: ui::PH, scale: &[(1, 1); ui::PH] }, self.view(Shape::Menus));
+        self.border = border;
     }
 
-    /// Where the mouse points in the picture, and its button: the light gun, the paddle, the pen.
-    unsafe fn mouse(&self, shape: Shape) -> ((i32, i32), bool) {
-        let (mut p, mut rc) = ([0; 2], [0; 4]);
-        GetCursorPos(&mut p);
-        ScreenToClient(self.hwnd, &mut p);
-        GetClientRect(self.hwnd, &mut rc);
-        let (sw, x, y, w, h) = framed(rc[2].max(1), rc[3].max(1), shape, if self.border { rc[3] / 36 } else { 0 });
-        (((W as i32 - sw) / 2 + (p[0] - x) * sw / w.max(1), (p[1] - y) * H as i32 / h.max(1)), GetForegroundWindow() == self.hwnd && GetAsyncKeyState(1) < 0)
+    /// The sound of a picture, with the small sounds of the program over it.
+    unsafe fn hear(&mut self, pcm: &[i16], volume: u8) {
+        self.mixer.run(pcm);
+        let n = self.voice.len().min(self.mixer.out.len());
+        for (o, v) in self.mixer.out.iter_mut().zip(self.voice.drain(..n)) { for k in 0..2 { o[k] = o[k].saturating_add(v[k]); } }
+        self.sound.play(&self.mixer.out, volume);
     }
-
+    /// The game is stopped: only the small sounds.
+    unsafe fn hush(&mut self, volume: u8) { if !self.voice.is_empty() { self.hear(&[0; SAMPLE_RATE as usize / 60], volume); } }
+    /// Until the next picture: when the screen is ready for it, or `period` after the last one.
     fn wait(&mut self, period: Duration) {
+        if self.every > 0 {
+            if let Some(s) = &self.screen { unsafe { s.wait(); } }
+            self.due = Instant::now();
+            // Not held back: a timer for a while.
+            if !self.pace.beat(self.period.as_secs_f64()) { (self.free, self.pace) = (Some(self.due + Duration::from_secs(2)), screen::Pace::new(TICK.as_secs_f64())); }
+            return;
+        }
         self.due += period;
         match self.due.checked_duration_since(Instant::now()) {
             Some(d) => std::thread::sleep(d),
@@ -421,70 +562,28 @@ impl Window {
     }
 }
 
-const TICK: Duration = Duration::from_nanos(16_639_267); // 60.0988 Hz
-
-/// A console and its cartridge. ROMs read from disk are given back once done.
-/// `cheated`: the program changed by codes.
-struct Loaded { n: Option<Box<Nes>>, table: Table, miss: Misses, rom: &'static [u8], owned: bool, cheated: Option<&'static [u8]> }
-impl Loaded {
-    fn new(rom: &'static [u8], blocks: &[Entry], owned: bool) -> Result<Loaded, String> {
-        let mut l = Loaded { n: None, table: Table::default(), miss: Misses::default(), rom, owned, cheated: None };
-        let (n, table) = load(rom, blocks)?;
-        l.miss = table.misses();
-        (l.n, l.table) = (Some(n), table);
-        Ok(l)
-    }
-    fn open(path: &Path) -> Result<Loaded, String> {
-        let mut rom = std::fs::read(path).map_err(|e| format!("LECTURE IMPOSSIBLE\n{e}"))?;
-        repair(&mut rom);
-        if let Some(why) = ui::refusal(&rom) { return Err(why); }
-        Loaded::new(Box::leak(rom.into_boxed_slice()), &[], true)
-    }
-    fn n(&mut self) -> &mut Nes { self.n.as_mut().expect("console") }
-    fn frame(&mut self) { self.n.as_mut().expect("console").run_frame(&self.table, &mut self.miss); }
-    /// Code reached without a block, for the recompiler.
-    fn misses(&self) -> String {
-        self.miss.lines()
-    }
-}
-impl Drop for Loaded {
-    fn drop(&mut self) {
-        self.n = None;
-        // Sound: the only borrower, the console, is gone, and `owned` ROMs come from `Box::leak`.
-        if let Some(p) = self.cheated { unsafe { drop(Box::from_raw(p as *const [u8] as *mut [u8])); } }
-        if self.owned { unsafe { drop(Box::from_raw(self.rom as *const [u8] as *mut [u8])); } }
-    }
-}
-
-/// Tells a recompiled game to start from its saved state.
-const RESUME: &str = "--etat";
+/// Time between two pictures of the menus.
+const TICK: Duration = Duration::from_nanos(16_639_267);
 
 /// Plays until the user leaves; false if the window was closed.
-unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, beside: &Path, from_launcher: bool, resume: bool, peer: Option<Peer>) -> bool {
+unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, from_launcher: bool, resume: bool, peer: Option<Peer>) -> bool {
+    let id = &e.id();
+    let title = e.mod_name().unwrap_or(e.name.clone());
+    w.effect = None;
     // With another PC, both start from the same point: neither save, nor cheat codes, nor lines added against slowdowns.
     let online = peer.is_some();
-    let game = g.n().game();
     let me = peer.map_or(0, |p| p.me + 1);
-    let mut link = peer.and_then(|p| Link::open(p, game).ok());
-    if online { w.say(&if link.is_some() { format!("JOUEUR {me}, PARTIE NON SAUVEGARDEE") } else { "RESEAU INDISPONIBLE, PARTIE NON SAUVEGARDEE".into() }); w.note.1 = 300; }
-    let mut stuck = 0;
-    let mut battery = if online { Battery { path: PathBuf::new(), last: vec![], job: None, on: false } } else { Battery::open(g.n(), save_path(title, "sav"), beside) };
-    if !battery.on && !online { w.say("SAUVEGARDE ILLISIBLE, NON REMPLACEE"); }
-    let (mut past, mut count) = (Rewind::default(), 0u32);
-    let mut slot = latest(title).unwrap_or(0);
-    let save = |w: &mut Window, n: &Nes, k: usize| w.say(&format!("ETAT {} {}", k + 1, match write_whole(&state_path(title, k), &n.state()) { Ok(()) => "SAUVE", Err(_) => "NON SAUVE" }));
-    let load = |w: &mut Window, n: &mut Nes, k: usize| {
-        let done = match std::fs::read(state_path(title, k)) {
-            Ok(d) => n.restore(&d).map_err(String::from),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!("AUCUN ETAT {}", k + 1)),
-            Err(_) => Err("ETAT ILLISIBLE".into()),
-        };
-        w.say(done.as_ref().err().unwrap_or(&format!("ETAT {} CHARGE", k + 1)));
-        done.is_ok()
-    };
+    let mut link = peer.and_then(|p| Link::open(p, c.n.game()).ok());
+    // A mod does not start from the save of the game: its own may be beside it.
+    let mut battery = if online { Battery::none() } else { Battery::open(c, save_path(id, "sav"), e.patch.as_deref().unwrap_or(e.file())) };
+    if !battery.on && !online { w.say(tr("SAUVEGARDE ILLISIBLE, NON REMPLACEE", "SAVE CANNOT BE READ, NOT REPLACED")); }
+    let (mut past, mut count, mut stuck) = (Rewind::default(), 0u32, 0u32);
+    // The place that F5 and F7 use: the last one saved, loaded or chosen.
+    let mut slot = latest(id).unwrap_or(0);
+
     // The settings of this game replace the shared ones, which come back at the end.
     let mut shared = cfg.clone();
-    let own = config_path().with_file_name("jeux").join(format!("{title}.txt"));
+    let own = beside("jeux", format!("{id}.txt"));
     let mut had = false;
     if let Ok(t) = std::fs::read_to_string(&own) { cfg.apply(&t); had = true; }
     cfg.own = Some(had);
@@ -498,448 +597,380 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         c
     };
     // A texture pack goes beside the settings: textures\<name of the game>\hires.txt.
-    let dir = config_path().with_file_name("textures").join(title);
+    let dir = beside("textures", e.name.clone());
     // Names come from the pack: none may lead out of its folder.
     let file = |name: &str| if name.contains("..") || Path::new(name).has_root() || name.contains(':') { None } else { std::fs::read(dir.join(name)).ok() };
-    w.filter.pack = None;
-    cfg.pack = "AUCUN PACK";
+    cfg.pack = Hd::None;
     if dir.join("hires.txt").is_file() {
         match Pack::read(file) {
-            Ok(p) => { w.filter.pack = Some(p); cfg.pack = "OUI"; }
-            Err(why) => { cfg.pack = "ILLISIBLE"; let _ = std::fs::write(dir.join("erreur.txt"), why); }
+            Ok(p) => { c.pack = Some(p); cfg.pack = Hd::Ready; }
+            Err(why) => { cfg.pack = Hd::Bad; w.say(tr("PACK DE TEXTURES ILLISIBLE", "TEXTURE PACK CANNOT BE READ")); let _ = std::fs::write(dir.join("erreur.txt"), why); }
         }
     }
-    let codes = Cheats::read(&if online { String::new() } else { std::fs::read_to_string(cheats_path(title)).unwrap_or_default() });
-    if codes.bad > 0 { w.say(&format!("{} CODE(S) DE TRICHE ILLISIBLE(S)", codes.bad)); } else if codes.count() > 0 { w.say(&format!("{} CODE(S) DE TRICHE", codes.count())); }
-    if let Some(prg) = codes.rom(g.n.as_ref().expect("console"), &mut g.table) {
-        let prg: &'static [u8] = Box::leak(prg.into_boxed_slice());
-        g.n().prg = prg;
-        g.cheated = Some(prg);
-    }
-    let start = Box::new(g.n().clone());
-    if resume { load(w, g.n(), slot); }
+    let mut colors = cfg.palette;
+    paint(w, c, colors);
+
+    let shape = |cfg: &Config| if cfg.wide { Shape::Adaptive } else { Shape::Original };
+    let save = |w: &mut Window, c: &mut Console, v: View, slot: usize| {
+        if write_whole(&state_path(id, slot), &c.save()).is_err() { return w.say(tr("ETAT NON SAUVE", "STATE NOT SAVED")); }
+        w.effect = Some(ui::Effect::saved(slot, w.shot(&c.source(), v)));
+        w.voice = ui::chime(true, SAMPLE_RATE as u32);
+    };
+    let load = |w: &mut Window, c: &mut Console, v: View, slot: usize| {
+        match std::fs::read(state_path(id, slot)).map(|d| { let before = w.shot(&c.source(), v); (before, c.load(&d)) }) {
+            Ok((before, Ok(()))) => {
+                w.effect = Some(ui::Effect::loaded(slot, before, w.shot(&c.source(), v)));
+                w.voice = ui::chime(false, SAMPLE_RATE as u32);
+                w.ra.book.restart();
+            }
+            Ok((_, Err(why))) => w.say(why),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => w.say(tr("AUCUN ETAT SAUVE", "NO SAVED STATE")),
+            Err(_) => w.say(tr("ETAT ILLISIBLE", "STATE CANNOT BE READ")),
+        }
+    };
+    let mut codes = cheats::read(&if online { String::new() } else { String::from_utf8_lossy(&std::fs::read(cheats_path(id)).unwrap_or_default()).into_owned() });
+    let on = cheats::pokes(&codes);
+    if !on.is_empty() { w.say(&trf!("CODES DE TRICHE ACTIFS: {}", "CHEAT CODES ON: {}", on.len())); }
+    c.cheat(on);
+    if online { w.note = (if link.is_some() { trf!("JOUEUR {me}, PARTIE NON SAUVEGARDEE", "PLAYER {me}, GAME NOT SAVED") } else { tr("RESEAU INDISPONIBLE, PARTIE NON SAUVEGARDEE", "NO NETWORK, GAME NOT SAVED").into() }, 300); }
+    w.ra.open(cfg, e);
+
+    let gun = c.n.device_is_gun();
+    w.border = gun && cfg.border;
+    let mut v = w.view(shape(cfg));
+    c.wide = v.0 as usize;
+    if resume { load(w, c, v, slot); }
     let mut pause: Option<Pause> = None;
-    // The chosen state playing on in the menu: which one, how it began, and for how long.
-    let mut demo: Option<(usize, Vec<u8>, Box<Nes>, u32)> = None;
-    // Effect of a state saved or loaded while playing, and the picture saved.
-    let mut effect: Option<(u32, Option<Box<Screen>>)> = None;
-    // Console that plays a little ahead.
-    let mut ahead: Option<Box<Nes>> = None;
-    let mut scout = Scout::default();
-    let mut was_front = false;
-    let mut screen: Box<Screen> = Box::new([0; W * H]);
-    let (mut tick, mut combo) = (0u32, false);
+    // The state playing on in its card.
+    let mut demo = None;
+    let mut screen: Box<Screen> = vec![0; ui::PW * ui::PH].into_boxed_slice().try_into().unwrap();
+    let (mut tick, mut combo, mut was_front) = (0u32, false, false);
     // Buttons still down since a menu: not for the game until they are released.
     let mut stale = 0xFF;
     let (mut typed, mut still) = (String::new(), 0);
     w.due = Instant::now();
     let open = loop {
         if !w.poll(cfg) { break false; }
-        let shape = if cfg.wide { Shape::Adaptive } else { Shape::Original };
-        let gun = g.n().device_is_gun();
         w.border = gun && cfg.border;
+        v = w.view(shape(cfg));
+        c.wide = v.0 as usize;
         tick = tick.wrapping_add(1);
+        if tick % 64 == 2 { crash::playing(Some((id, c))); }
         // Every five seconds.
-        if tick % 300 == 0 && !battery.keep(g.n()) { w.say("SAUVEGARDE IMPOSSIBLE"); }
+        if tick % 300 == 0 && !battery.keep(c) { w.say(tr("SAUVEGARDE IMPOSSIBLE", "CANNOT SAVE")); }
+        if let Some(t) = w.ra.poll(cfg, Some(e)) { w.say(&t); }
+        // Pictures of the achievements just won, or being read.
+        let mut wanted: Vec<String> = w.ra.toasts.iter().map(|t| t.badge.clone()).collect();
+        if let Some(p) = &pause { wanted.extend(p.wanted(&w.ra.book)); }
+        w.art.poll(wanted);
         if let Some(p) = &mut pause {
             if let Some(l) = &mut link { l.idle(); }
             stale = 0xFF;
             w.pad_input(&cfg.pad);
-            let choice = p.update(&w.input, cfg);
-            slot = p.slot;
+            let choice = p.update(&w.input, cfg, &w.ra.book);
+            if p.cheats != codes {
+                if online { p.cheats = codes.clone(); w.say(tr("PAS A DEUX EN RESEAU", "NOT WHILE PLAYING ONLINE")); } else {
+                    codes = p.cheats.clone();
+                    c.cheat(cheats::pokes(&codes));
+                    demo = None;
+                    if write_whole(&cheats_path(id), cheats::write(&codes).as_bytes()).is_err() { w.say(tr("CODES NON ENREGISTRES", "CODES NOT SAVED")); }
+                }
+            }
             // Without settings of its own any more, the game takes the shared ones again.
             if cfg.own == Some(false) { if had { cfg.apply(&shared.look()); } else { shared = cfg.clone(); } }
             had = cfg.own == Some(true);
-            if let Some((go, saving)) = p.states() {
-                let begin = |k: usize| { let d = std::fs::read(state_path(title, k)).ok()?; let mut n = start.clone(); n.restore(&d).ok()?; n.pad = [0; 4]; Some((d, n)) };
-                if p.cards.is_empty() {
-                    p.cards = (0..ui::SLOTS).map(|k| {
-                        let time = std::fs::metadata(state_path(title, k)).and_then(|m| m.modified());
-                        let when = time.map_or(String::new(), |t| ui::ago(t.elapsed().map_or(0, |d| d.as_secs())));
-                        ui::Card { pic: begin(k).map(|(_, mut n)| { n.run_frame(&g.table, &mut g.miss); Box::new(n.fb) }), when }
-                    }).collect();
-                }
-                if go.is_none() {
-                    if demo.as_ref().is_none_or(|d| d.0 != slot) { p.live = None; demo = begin(slot).map(|(d, n)| (slot, d, n, 0)); }
-                    if let Some((_, from, n, age)) = &mut demo {
-                        // Five seconds, then again.
-                        if *age == 300 { let _ = n.restore(from); n.pad = [0; 4]; *age = 0; }
-                        *age += 1;
-                        codes.hold(n);
-                        n.run_frame(&g.table, &mut g.miss);
-                        p.live = Some(Box::new(n.fb));
-                    }
-                } else if let Some(t @ 0..16) = go {
-                    let mut pcm = [0; SAMPLE_RATE as usize / 60];
-                    ui::chime(&mut pcm, saving, t);
-                    w.sound.play(&pcm, cfg.volume);
-                }
-            }
-            screen.copy_from_slice(&g.n().fb);
-            p.draw(&mut screen, cfg, title, tick);
-            w.show(&screen, &g.n().tint, shape, None);
+            if colors != cfg.palette { colors = cfg.palette; paint(w, c, colors); }
+            c.textures = cfg.textures;
+            let chosen = p.chosen();
+            if chosen != demo { demo = chosen; c.rest(); if let Some(shot) = chosen.and_then(|k| c.demo(Some(std::fs::read(state_path(id, k)).ok()?))) { p.alive(shot); } }
+            else if chosen.is_some() { if let Some(shot) = c.demo(None) { p.alive(shot); } }
+            let wide = if c.wide == 256 { ui::H * 4 / 3 } else { (ui::H * c.wide / H).min(ui::W) };
+            screen.fill(0);
+            ui::picture(&mut screen, &c.source(), ((ui::W - wide) / 2, 0, wide, ui::H), true);
+            p.draw(&mut screen, cfg, &title, (4, 3), (&w.ra.book, &w.art.map), tick);
+            w.menus(&screen);
+            w.hush(cfg.volume);
             w.wait(TICK);
+            w.kind = cfg.filter;
             match choice {
                 Choice::Stay => {}
                 Choice::Resume => pause = None,
-                Choice::Save => {
-                    save(w, g.n(), slot);
-                    if let Some(c) = p.cards.get_mut(slot) { *c = ui::Card { pic: Some(Box::new(g.n().fb)), when: ui::ago(0) }; }
-                }
-                Choice::Load | Choice::Reset if link.is_some() => { w.say("PAS A DEUX EN RESEAU"); pause = None; }
-                Choice::Load => { load(w, g.n(), slot); pause = None; }
-                Choice::Reset => {
-                    // What the battery keeps survives the reset button.
-                    let mut fresh = start.clone();
-                    fresh.wram.copy_from_slice(&g.n().wram);
-                    g.n = Some(fresh);
-                    pause = None;
-                }
+                Choice::Save(k) => { slot = k; save(w, c, v, k); pause = None; }
+                Choice::Load(_) | Choice::Reset if link.is_some() => { w.say(tr("PAS A DEUX EN RESEAU", "NOT WHILE PLAYING ONLINE")); pause = None; }
+                Choice::Load(k) => { slot = k; load(w, c, v, k); pause = None; }
+                Choice::Reset => { c.reset(); w.ra.book.restart(); pause = None; }
                 Choice::Quit => break true,
             }
-            if pause.is_none() { keep(cfg, &shared); demo = None; }
+            if pause.is_none() { keep(cfg, &shared); demo = None; c.rest(); w.point(&c.n); }
             continue;
         }
+        w.point(&c.n);
         // Keys the game uses are left to it, on the consoles with a keyboard first of all.
-        let typed_on = devices::keys(g.n().device);
+        let typed_on = devices::keys(c.n.device);
         let free = |k: u16| !typed_on.contains(&(k as u8)) && !cfg.keys.iter().flatten().any(|&u| u == k);
-        let front = GetForegroundWindow() == w.hwnd;
-        if was_front && !front && cfg.rest && link.is_none() { pause = Some(Pause::new(from_launcher, slot)); }
+        let front = w.front();
+        let mut stop = was_front && !front && cfg.rest && link.is_none();
         was_front = front;
-        match w.input.key { Some(0x74) if free(0x74) => { save(w, g.n(), slot); effect = Some((0, Some(Box::new(g.n().fb)))); }
-            Some(0x76) if free(0x76) && link.is_some() => w.say("PAS A DEUX EN RESEAU"),
-            Some(0x76) if free(0x76) => if load(w, g.n(), slot) { g.frame(); effect = Some((0, None)); },
+        match w.input.key {
+            Some(0x74) if free(0x74) => save(w, c, v, slot),
+            Some(0x76) if free(0x76) && link.is_some() => w.say(tr("PAS A DEUX EN RESEAU", "NOT WHILE PLAYING ONLINE")),
+            Some(0x76) if free(0x76) => load(w, c, v, slot),
             Some(0x75) if free(0x75) => {
                 slot = (slot + 1) % ui::SLOTS;
-                w.say(&format!("EMPLACEMENT {}: {}", slot + 1, if state_path(title, slot).is_file() { "OCCUPE" } else { "VIDE" }));
+                w.say(&trf!("EMPLACEMENT {}: {}", "SLOT {}: {}", slot + 1, if state_path(id, slot).is_file() { tr("OCCUPE", "USED") } else { tr("VIDE", "EMPTY") }));
             }
             Some(0x78) if free(0x78) => {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
                 let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
-                w.shot = Some(home.join("Pictures").join("nes-recomp").join(format!("{title} {now}.png")));
+                w.png = Some(home.join("Pictures").join("nes-recomp").join(format!("{title} {now}.png")));
             }
-            _ => {} }
-        let b = w.buttons(cfg, 0);
-        stale &= b;
-        let b = b & !stale;
-        // Backspace or the left trigger goes back in time, Tab or the right one runs four times faster.
-        let held = |k: u16, pull: u8| front && (pull > 100 || free(k) && GetAsyncKeyState(k as i32) < 0);
-        let (back, fast) = (held(0x08, w.pad.pull[0]), held(0x09, w.pad.pull[1]));
-        // The second player leaves the keyboard to the games that have one.
-        let second = if typed_on.is_empty() { w.buttons(cfg, 1) } else { w.pad.buttons(1, &cfg.pad) };
-        // Escape, or Select and Start together on the pad.
-        let both = w.held & 12 == 12;
-        w.held = w.pad.buttons(0, &cfg.pad);
-        if w.input.back || w.held & 12 == 12 && !both && !combo { pause = Some(Pause::new(from_launcher, slot)); }
-        combo = both;
-        if let Some(l) = &mut link {
-            let (n, a) = (g.n.as_mut().expect("console"), ahead.get_or_insert_with(|| start.clone()));
-            match l.turn(b) {
-                Turn::Go => {
-                    stuck = 0;
-                    l.settle(n, |n| n.run_frame(&g.table, &mut g.miss));
-                    a.as_mut().clone_from(n);
-                    a.note_lines(w.filter.pack.as_mut().filter(|_| cfg.textures).map(|p| &mut *p.lines));
-                    for pads in l.guesses() { a.pad = pads; a.run_frame(&g.table, &mut g.miss); }
-                    a.note_lines(None);
-                    w.sound.play(&a.pcm[..a.pcm_len], cfg.volume);
-                }
-                Turn::Wait => { stuck += 1; if stuck % 60 == 30 { w.say("ATTENTE DE L'AUTRE JOUEUR"); } }
-                end => {
-                    // The game goes on alone from what is on screen.
-                    n.as_mut().clone_from(a);
-                    (link, effect) = (None, None);
-                    w.say(if end == Turn::Apart { "LES DEUX PARTIES DIFFERENT: LIAISON COUPEE" } else { "L'AUTRE JOUEUR EST PARTI" });
-                }
-            }
-            w.show(&a.fb, &a.tint, shape, cfg.textures.then_some(&**a));
-            w.wait(if a.pal50 { Duration::from_nanos(19_997_194) } else { TICK });
+            _ => {}
+        }
+        if link.is_none() && w.effect.as_ref().is_some_and(|e| e.holds()) {
+            w.show(&c.source(), v);
+            w.hush(cfg.volume);
+            w.wait(TICK);
             continue;
         }
-        let four = matches!(g.n().device, 2 | 3);
-        g.n().pad = [b, second, if four { w.pad.buttons(2, &cfg.pad) } else { 0 }, if four { w.pad.buttons(3, &cfg.pad) } else { 0 }];
-        if g.n().device > devices::PADS {
-            (g.n().aim, g.n().trigger) = w.mouse(shape);
-            let here = GetForegroundWindow() == w.hwnd;
-            // A shot outside the screen: guns sold for PCs send the right button for it.
-            if gun && here && GetAsyncKeyState(2) < 0 { (g.n().aim, g.n().trigger) = ((-99, -99), true); }
-            g.n().keys = devices::keys(g.n().device).iter().enumerate().filter(|k| here && *k.1 != 0 && GetAsyncKeyState(*k.1 as i32) < 0).fold(0, |s, k| s | 1 << k.0);
+        let b = w.buttons(cfg, 0, false);
+        stale &= b;
+        let b = b & !stale;
+        // Backspace or the left trigger goes back in time, Tab or the right one runs faster.
+        let held = |k: u16, pull: bool| front && (pull || free(k) && GetAsyncKeyState(k as i32) < 0);
+        let (back, fast) = (held(0x08, w.pad.now.iter().any(|p| p.pull[0])), held(0x09, w.pad.now.iter().any(|p| p.pull[1])));
+        // Escape, or Select and Start together on a pad.
+        let both = front && w.pad.now.iter().any(|p| p.buttons(&cfg.pad) & (SELECT | START) == SELECT | START);
+        stop |= w.input.back || both && !combo;
+        combo = both;
+        if stop { w.held = w.pad.now.iter().fold(0, |s, p| s | p.buttons(&cfg.pad)); w.effect = None; cursor(ARROW); pause = Some(Pause::new(from_launcher, slots(c, id), slot, codes.clone())); }
+        w.period = c.period();
+        let queue = w.sound.queued();
+        w.mixer.step = if w.every > 0 { Mixer::paced(w.period.as_secs_f64(), w.pace.real, queue) } else { 1.0 };
+        if let Some(l) = &mut link {
+            match l.turn(b) {
+                Turn::Go => { stuck = 0; c.agree(l); let pcm = c.foreseen().to_vec(); w.hear(&pcm, cfg.volume); }
+                Turn::Wait => { stuck += 1; if stuck % 60 == 30 { w.say(tr("ATTENTE DE L'AUTRE JOUEUR", "WAITING FOR THE OTHER PLAYER")); } }
+                end => {
+                    // The game goes on alone from what is on screen.
+                    c.adopt();
+                    link = None;
+                    w.say(if end == Turn::Apart { tr("LES DEUX PARTIES DIFFERENT: LIAISON COUPEE", "THE TWO GAMES DIFFER: DISCONNECTED") } else { tr("L'AUTRE JOUEUR EST PARTI", "THE OTHER PLAYER LEFT") });
+                }
+            }
+            w.show(&c.source(), v);
+            w.wait(w.period);
+            continue;
         }
-        if g.n().reads_codes() {
+        let four = matches!(c.n.device, 2 | 3);
+        c.n.pad = [b, w.buttons(cfg, 1, !typed_on.is_empty()), if four { w.buttons(cfg, 2, true) } else { 0 }, if four { w.buttons(cfg, 3, true) } else { 0 }];
+        if c.n.device > devices::PADS {
+            (c.n.aim, c.n.trigger) = w.mouse(v);
+            // A shot outside the screen: guns sold for PCs send the right button for it.
+            if gun && front && GetAsyncKeyState(2) < 0 { (c.n.aim, c.n.trigger) = ((-99, -99), true); }
+            c.n.keys = typed_on.iter().enumerate().filter(|k| front && *k.1 != 0 && GetAsyncKeyState(*k.1 as i32) < 0).fold(0, |s, k| s | 1 << k.0);
+        }
+        if c.n.reads_codes() {
             // Digits typed, or sent by a USB reader; French keyboards give the others without Shift.
-            for c in w.input.text.chars() {
-                if let Some(d) = c.to_digit(10).or_else(|| "à&é\"'(-è_ç".chars().position(|k| k == c).map(|d| d as u32)) { typed.push((b'0' + d as u8) as char); still = 0; }
+            for k in w.input.text.chars() {
+                if let Some(d) = k.to_digit(10).or_else(|| "à&é\"'(-è_ç".chars().position(|d| d == k).map(|d| d as u32)) { typed.push((b'0' + d as u8) as char); still = 0; }
             }
             still += 1;
             // One second without another digit: the code is complete.
-            if still > 60 && !typed.is_empty() { g.n().swipe(&typed); typed.clear(); }
+            if still > 60 && !typed.is_empty() { c.n.swipe(&typed); typed.clear(); }
         }
-        g.n().boost = ui::SPEEDS[cfg.speed as usize].1;
-        g.n().note_lines(w.filter.pack.as_mut().filter(|_| cfg.textures).map(|p| &mut *p.lines));
+        c.n.boost = if online { 0 } else { ui::speeds()[cfg.speed as usize].1 };
+        c.textures = cfg.textures;
         // Three times faster than it was played.
-        if back && tick % 2 == 0 { past.back(g.n()); }
-        // The game waits while a loaded state opens.
-        let opening = matches!(effect, Some((_, None)));
-        for _ in 0..if opening { 0 } else if fast && !back { 4 } else { 1 } {
-            codes.hold(g.n());
-            g.frame();
+        if back { if tick % 2 == 0 { past.back(&mut c.n); w.ra.book.restart(); } w.note = ("<<".into(), 2); } else if fast { w.note = (">>".into(), 2); }
+        let times = if fast && !back { ui::FAST[cfg.fast as usize] } else { 1 };
+        // Playing ahead would show what a rewind just left.
+        let ahead = if fast || back { 0 } else { cfg.ahead as u32 };
+        for k in 1..=times {
+            c.play(k < times || ahead > 0);
             count += 1;
-            if !back && count % Rewind::EVERY == 0 { past.push(g.n()); }
+            // Going back plays again what was played: nothing to win there.
+            if back { continue; }
+            if !online && w.ra.frame(c, cfg) { w.voice = ui::chime(true, SAMPLE_RATE as u32); write_won(cfg); }
+            if count % Rewind::EVERY == 0 { past.push(&c.n); }
         }
-        let n = g.n.as_mut().expect("console");
-        n.note_lines(None);
-        if !fast && !back {
-            let mut pcm = n.pcm;
-            if opening { pcm = [0; 1024]; }
-            if let Some((t, photo)) = &effect { ui::chime(&mut pcm[..n.pcm_len], photo.is_some(), *t); }
-            w.sound.play(&pcm[..n.pcm_len], cfg.volume);
-        }
-        let pal50 = n.pal50;
+        if !fast && !back { w.hear(c.pcm(), cfg.volume); }
         // What these buttons will show in a moment is shown now; the game itself goes on at its own pace.
-        let mut shown = &*n;
-        if cfg.ahead > 0 && !fast && !back && !opening {
-            let a = ahead.get_or_insert_with(|| start.clone());
-            a.as_mut().clone_from(n);
-            a.note_lines(w.filter.pack.as_mut().filter(|_| cfg.textures).map(|p| &mut *p.lines));
-            for _ in 0..cfg.ahead { codes.hold(a); a.run_frame(&g.table, &mut g.miss); }
-            a.note_lines(None);
-            shown = a;
-        }
-        let textured = cfg.textures && w.filter.pack.is_some();
-        match &mut effect {
-            // Not over a texture pack, which draws the picture in its own way.
-            Some((t, photo)) if !textured => {
-                screen.copy_from_slice(&shown.fb);
-                match photo { Some(p) => ui::photo(&mut screen, p, *t), None => ui::iris(&mut screen, *t) }
-                w.show(&screen, &shown.tint, shape, None);
-            }
-            _ => w.show(&shown.fb, &shown.tint, shape, cfg.textures.then_some(shown)),
-        }
-        if let Some((t, photo)) = &mut effect { *t += 1; if *t >= if photo.is_some() { ui::PHOTO } else { ui::IRIS } { effect = None; } }
-        let period = if pal50 { Duration::from_nanos(19_997_194) } else { TICK }; // 50.007 Hz in Europe
+        if ahead > 0 { c.foresee(ahead); }
+        w.show(&c.source(), v);
         // Only with the time left before the next picture, and some to spare: a slow PC keeps emptier sides.
-        if cfg.wide && !fast && !back && !opening {
-            let end = w.due + period - Duration::from_millis(5);
-            scout.step(g.n.as_mut().expect("console"), &g.table, &mut g.miss, |n| codes.hold(n), || Instant::now() < end);
+        if cfg.wide && !fast && !back {
+            let end = w.due + w.period - Duration::from_millis(5);
+            c.explore(|| Instant::now() < end);
         }
-        w.wait(period);
+        // The sound card has its own clock: follow it, so that its queue never runs dry nor overflows.
+        let (queue, tick) = (w.sound.queued(), w.period);
+        w.wait(if fast || queue == 0 { tick } else if queue > 4 { tick + tick / 200 } else if queue < 3 { tick - tick / 200 } else { tick });
     };
-    w.filter.pack = None;
+    crash::playing(None);
+    cursor(ARROW);
+    w.effect = None;
     w.border = false;
-    cfg.pack = "OUI";
+    w.voice.clear();
+    w.ra.close();
+    cfg.pack = Hd::Unknown;
     // The second call waits for the first, and tries again if it failed.
-    battery.keep(g.n());
-    if !battery.keep(g.n()) && !battery.keep(g.n()) { eprintln!("Sauvegarde impossible ({})", battery.path.display()); }
+    battery.keep(c);
+    if !battery.keep(c) && !battery.keep(c) { eprintln!("Sauvegarde impossible ({})", battery.path.display()); }
     *cfg = keep(cfg, &shared);
     open
 }
+/// An achievement must not be lost if the program stops: written at once, among the shared settings.
+fn write_won(cfg: &Config) { write_config(&Config { waiting: cfg.waiting.clone(), ..read_config() }); }
 
-pub fn run(rom: &'static [u8], blocks: &[Entry], title: &str) {
-    let mut g = Loaded::new(rom, blocks, false).expect("ROM");
-    let exe = std::env::current_exe().expect("chemin du jeu");
+fn alone(path: &Path) -> Entry { Entry { name: path.file_stem().unwrap_or_default().to_string_lossy().into(), kind: 0, place: Place::File(path.into()), patch: None } }
+/// A game given by its path, or dropped on the program: played at once.
+pub fn direct(path: &Path) {
+    if let Err(why) = start(&std::path::absolute(path).unwrap_or(path.into())) {
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        unsafe { MessageBoxW(null(), wide(&why).as_ptr(), wide("NES RECOMP").as_ptr(), 0x30); }
+    }
+}
+fn start(path: &Path) -> Result<(), String> {
     let mut cfg = read_config();
-    unsafe {
-        let mut w = Window::open(title);
-        play(&mut w, &mut cfg, &mut g, title, &exe.with_extension("sav"), false, std::env::args().any(|a| a == RESUME), Peer::from_args(&std::env::args().collect::<Vec<_>>()));
-    }
-    // Feeds the recompiler: `nes-recomp` reads this file at the next build.
-    if let Err(e) = std::fs::write(exe.with_extension("misses.txt"), g.misses()) { eprintln!("misses.txt: {e}"); }
-}
-
-/// What the launcher needs from the recompiler: the crate name of a game, and how to generate it.
-pub struct Tools { pub out: PathBuf, pub name: fn(&Path) -> String, pub build: fn(&Path, &Path) -> Result<String, String> }
-
-impl Tools {
-    fn exe(&self, rom: &Path) -> PathBuf { self.out.join("target/release").join(format!("{}.exe", (self.name)(rom))) }
-    /// Is this game recompiled, and was it before this program changed?
-    fn made(&self, rom: &Path) -> (bool, bool) {
-        let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-        let game = time(&self.exe(rom));
-        (game.is_some(), game.is_some() && game < std::env::current_exe().ok().and_then(|p| time(&p)))
-    }
-}
-
-/// Counts the times the player stopped the recompilations: older requests are dropped.
-static STOPS: AtomicU32 = AtomicU32::new(0);
-
-/// Generates and compiles one game after the other, away from the window.
-fn compiler(tools: &Tools, jobs: mpsc::Receiver<(u32, PathBuf)>, news: mpsc::Sender<(PathBuf, Result<String, String>)>) {
-    use std::os::windows::process::CommandExt;
-    for (stops, rom) in jobs {
-        if stops != STOPS.load(Relaxed) { if news.send((rom, Err("ANNULE".into()))).is_err() { return; } continue; }
-        let done = (tools.build)(&tools.out, &rom).and_then(|_| {
-            let run = std::process::Command::new("cargo").args(["build", "--release", "-p", &(tools.name)(&rom)]).current_dir(&tools.out)
-                .creation_flags(0x0800_0000) // no console window
-                .output().map_err(|_| "RUST N'EST PAS INSTALLE: LE JEU MARCHE QUAND MEME, SANS RECOMPILATION".to_string())?;
-            if run.status.success() {
-                // Cargo leaves a program that had not changed as it was: it is up to date all the same.
-                let _ = std::fs::File::options().write(true).open(tools.exe(&rom)).and_then(|f| f.set_modified(std::time::SystemTime::now()));
-                return Ok("RECOMPILE".into());
-            }
-            let log = String::from_utf8_lossy(&run.stderr).into_owned();
-            Err(log.lines().find(|l| l.starts_with("error")).unwrap_or("ECHEC DE LA COMPILATION").to_string())
-        });
-        if news.send((rom, done)).is_err() { return; }
-    }
-}
-
-pub fn launcher(tools: Tools) {
-    let mut cfg = read_config();
-    let scan = |cfg: &Config| -> Vec<Game> {
-        let mut g = ui::scan(&cfg.dir);
-        for g in &mut g { (g.recompiled, g.old) = tools.made(&g.path); }
-        g
+    if !path.exists() { return Err(trf!("FICHIER ABSENT\n{}", "FILE NOT FOUND\n{}", path.display())); }
+    let e = if path.is_file() && !path.extension().is_some_and(|k| k.eq_ignore_ascii_case("zip")) { alone(path) } else {
+        let mut l = Library::scan(path);
+        // A folder, or several games: to be chosen.
+        if path.is_dir() || l.games.len() > 1 { launcher(Some(path)); return Ok(()); }
+        l.games.pop().ok_or(tr("AUCUN JEU ICI", "NO GAMES HERE"))?
     };
-    let games = scan(&cfg);
-    if cfg.keys[0].contains(&0) { cfg.keys[0] = DEFAULT_KEYS; }
-    let mut l = Launcher::new(cfg, games);
-    let (jobs, inbox) = mpsc::channel();
-    let (outbox, news) = mpsc::channel();
-    let ((asks, asked), (answers, answered)) = (mpsc::channel::<(PathBuf, mods::Ask)>(), mpsc::channel());
-    let mut waiting: Vec<PathBuf> = vec![];
-    let short = |p: &Path| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    std::thread::scope(|s| unsafe {
-        let tools = &tools;
-        s.spawn(move || compiler(tools, inbox, outbox));
-        s.spawn(move || for (rom, ask) in asked {
-            let r = mods::answer(&rom, ask, &config_path().with_file_name("textures"));
-            if answers.send((rom, r)).is_err() { return; }
-        });
-        let send = |p: PathBuf| { let _ = jobs.send((STOPS.load(Relaxed), p)); };
+    let mut c = e.open()?;
+    unsafe {
         FreeConsole();
-        let mut w = Window::open("NES RECOMP");
-        let mut screen: Box<Screen> = Box::new([0; W * H]);
-        let mut preview: Option<(PathBuf, Result<Loaded, String>)> = None;
+        let mut w = Window::open(&e.name, true);
+        cfg.full = true;
+        play(&mut w, &mut cfg, &mut c, &e, false, false, None);
+        DestroyWindow(w.hwnd);
+    }
+    Ok(())
+}
+
+/// --window <game> [pictures]: as it is played, on the screen; then how regular the pictures were.
+pub fn measure(path: &Path, n: u32) {
+    let e = alone(path);
+    let (mut cfg, mut c) = (read_config(), match e.open() { Ok(c) => c, Err(why) => return println!("REFUSE {why}") });
+    unsafe {
+        let mut w = Window::open(&e.name, true);
+        cfg.full = true;
+        w.test = Some((n, vec![]));
+        play(&mut w, &mut cfg, &mut c, &e, false, false, None);
+        // The first second starts everything.
+        let all: Vec<f64> = w.test.take().map_or(vec![], |t| t.1).windows(2).skip(60).map(|t| (t[1] - t[0]).as_secs_f64() * 1000.0).collect();
+        let (own, mean) = (c.period().as_secs_f64() * 1000.0, all.iter().sum::<f64>() / all.len().max(1) as f64);
+        let off = |by: f64| all.iter().filter(|t| (*t - mean).abs() > by).count();
+        println!("image={} ecran={} par_image={} jeu={own:.2} moyenne={mean:.2} pire={:.2} ecarts_1ms={} ecarts_5ms={} sur={} file_son={}", match &w.screen { Some(s) if s.graphics => "direct3d", Some(_) => "direct3d_processeur", None => "gdi" }, w.rate, w.every, all.iter().fold(0.0, |a, &b| b.max(a)), off(1.0), off(5.0), all.len(), w.sound.queued());
+        DestroyWindow(w.hwnd);
+    }
+}
+
+/// `dir`: a folder or an archive to look into, instead of the usual one.
+pub fn launcher(dir: Option<&Path>) {
+    let mut cfg = read_config();
+    if let Some(d) = dir { cfg.dir = std::path::absolute(d).unwrap_or(d.into()); }
+    if cfg.keys[0].contains(&0) { cfg.keys[0] = DEFAULT_KEYS; }
+    let games = |dir: &Path| if dir.as_os_str().is_empty() { vec![] } else { Library::scan(dir).games.into_iter().map(|entry| Game { entry, state: false }).collect::<Vec<_>>() };
+    let list = games(&cfg.dir);
+    let mut l = Launcher::new(cfg, list);
+    l.mods = config_path().with_file_name("mods");
+    if crash::news() { l.status = trf!("LE PROGRAMME S'EST ARRETE LA DERNIERE FOIS. RAPPORT: {}", "THE PROGRAM CRASHED LAST TIME. REPORT: {}", crash::path().display()); }
+    // Where the last question to GameBanana is answered: older ones no longer matter.
+    let mut site: Option<Receiver<Result<mods::Page, String>>> = None;
+    // Search for another player, and the one found.
+    let (mut lobby, mut peer): (Option<(Entry, Lobby)>, Option<Peer>) = (None, None);
+    unsafe {
+        FreeConsole();
+        let mut w = Window::open("NES RECOMP", l.cfg.full);
+        let mut screen: Box<Screen> = vec![0; ui::PW * ui::PH].into_boxed_slice().try_into().unwrap();
+        let mut preview: Option<(Entry, Result<Console, String>)> = None;
         let mut resumed = false;
-        // Search for another player, and the one found.
-        let (mut lobby, mut peer): (Option<(PathBuf, Lobby)>, Option<Peer>) = (None, None);
         while w.poll(&mut l.cfg) {
             w.pad_input(&l.cfg.pad);
+            if w.ra.poll(&mut l.cfg, None).is_some() || l.cfg.said == tr("CONNECTE", "CONNECTED") { l.cfg.said = tr("CONNEXION REUSSIE", "CONNECTED TO THE ACCOUNT").into(); write_config(&l.cfg); }
             let input = std::mem::take(&mut w.input);
             let mut order = l.update(&input);
-            if let Some((p, b)) = &mut lobby {
+            if let Some((e, b)) = &mut lobby {
                 peer = b.poll();
                 if let Some(c) = &b.code { l.known(c); }
                 if let Some(t) = b.trouble() { l.status = t.into(); }
-                if peer.is_some() { order = Order::Play(p.clone(), false); }
+                if peer.is_some() { order = Order::Play(e.clone(), false); }
             }
             // The game takes over the port.
             if peer.is_some() { lobby = None; l.found_player(); l.status.clear(); }
             match order {
                 Order::Nothing => {}
+                Order::Quit => break,
+                Order::Ask(e, ask) => {
+                    let ((to, from), dir) = (channel(), l.mods.clone());
+                    std::thread::spawn(move || { let _ = to.send(mods::answer(&e, &dir, ask, &web::mods)); });
+                    site = Some(from);
+                }
+                Order::Rescan => { l.games = games(&l.cfg.dir); l.filter(); l.status.clear(); write_config(&l.cfg); }
                 Order::Alone => lobby = None,
                 Order::Call(a) => if let Some((_, b)) = &mut lobby { b.call(a); },
-                Order::Online(p, local) => {
-                    let ready = Loaded::open(&p).and_then(|mut g| {
-                        if g.n().device > 3 { return Err("CE JEU NE SE JOUE PAS EN RESEAU".into()); }
-                        Lobby::open(g.n().game(), local).map_err(|e| format!("RESEAU INDISPONIBLE: {e}"))
+                Order::Online(e, local) => {
+                    let ready = e.open().and_then(|c| {
+                        if c.n.device > 3 { return Err(tr("CE JEU NE SE JOUE PAS EN RESEAU", "THIS GAME CANNOT BE PLAYED ONLINE").into()); }
+                        Lobby::open(c.n.game(), local).map_err(|e| trf!("RESEAU INDISPONIBLE: {e}", "NO NETWORK: {e}"))
                     });
-                    match ready { Ok(b) => lobby = Some((p, b)), Err(why) => { l.found_player(); l.status = why.replace('\n', ": "); } }
+                    match ready { Ok(b) => lobby = Some((e, b)), Err(why) => { l.found_player(); l.status = why.replace('\n', ": "); } }
                 }
-                Order::Quit => break,
-                Order::Rescan => { l.games = scan(&l.cfg); l.filter(); l.status.clear(); write_config(&l.cfg); }
-                Order::Recompile(p) => {
-                    if !waiting.contains(&p) { waiting.push(p.clone()); send(p); }
-                }
-                Order::RecompileAll(list) => for p in list { if !waiting.contains(&p) { waiting.push(p.clone()); send(p); } },
-                // The one under way ends; the others come back cancelled.
-                Order::Stop => { STOPS.fetch_add(1, Relaxed); }
-                Order::Mods(p, ask) => { l.status.clear(); let _ = asks.send((p, ask)); }
-                Order::Cheats(p) => {
-                    let file = cheats_path(&short(&p));
-                    let help = "# UN CODE PAR LIGNE, PUIS ENREGISTREZ ET RELANCEZ LE JEU.\r\n# GAME GENIE: SXIOPO    MEMOIRE: 0075:09    AVEC COMPARAISON: 91D9?CE:AD\r\n# UN ETAT SAUVE AVEC UN CODE GAME GENIE NE SE RECHARGE QU'AVEC CE CODE.\r\n";
-                    let made = if file.exists() { Ok(()) } else { write_whole(&file, help.as_bytes()) };
-                    l.status = match made.and_then(|_| std::process::Command::new("notepad").arg(&file).spawn()) {
-                        Ok(_) => "UN CODE PAR LIGNE DANS LE FICHIER OUVERT".into(),
-                        Err(e) => format!("FICHIER IMPOSSIBLE: {e}"),
-                    };
-                }
-                Order::Textures(p) => {
-                    let dir = config_path().with_file_name("textures").join(short(&p));
-                    l.status = match std::fs::create_dir_all(&dir).and_then(|_| std::process::Command::new("explorer").arg(&dir).spawn()) {
-                        Ok(_) => "METTEZ HIRES.TXT ET SES IMAGES DANS CE DOSSIER".into(),
-                        Err(e) => format!("DOSSIER IMPOSSIBLE: {e}"),
-                    };
-                }
-                Order::Play(p, resume) => {
+                Order::Play(e, resume) => {
                     let with = peer.take();
+                    if with.is_some() { l.played(e.id()); }
                     preview = None;
                     write_config(&l.cfg);
-                    let exe = tools.exe(&p);
-                    // One made by an earlier version lacks what is new: play it here, and bring it up to date meanwhile.
-                    let (made, old) = tools.made(&p);
-                    if old && !waiting.contains(&p) { waiting.push(p.clone()); send(p.clone()); }
-                    if made && !old {
-                        // Our console is gone: there is nothing for the game to inherit.
-                        let none = std::process::Stdio::null;
-                        match std::process::Command::new(&exe).args(resume.then_some(RESUME)).args(with.iter().flat_map(Peer::args)).stdin(none()).stdout(none()).stderr(none()).spawn() {
-                            Ok(mut child) => {
-                                ShowWindow(w.hwnd, 0);
-                                while matches!(child.try_wait(), Ok(None)) { if !w.poll(&mut l.cfg) { break; } std::thread::sleep(Duration::from_millis(50)); }
-                                // The game may have changed the shared settings.
-                                let c = read_config();
-                                let old = std::mem::take(&mut l.cfg);
-                                l.cfg = Config { dir: old.dir, favorites: old.favorites, recents: old.recents, ..c };
-                                ShowWindow(w.hwnd, 5);
-                                SetForegroundWindow(w.hwnd);
-                                w.due = Instant::now();
-                            }
-                            Err(e) => l.status = format!("LANCEMENT IMPOSSIBLE: {e}"),
-                        }
-                    } else {
-                        // Not recompiled yet: the interpreter plays it at full speed all the same.
-                        match Loaded::open(&p) {
-                            Ok(mut g) => {
-                                let open = play(&mut w, &mut l.cfg, &mut g, &short(&p), &p.with_extension("sav"), true, resume, with);
-                                let dir = tools.out.join((tools.name)(&p));
-                                let _ = std::fs::create_dir_all(&dir);
-                                let _ = std::fs::write(dir.join("vus.txt"), g.misses());
-                                if !open { break; }
-                            }
-                            Err(why) => l.status = why.replace('\n', ": "),
-                        }
+                    match e.open() {
+                        Ok(mut c) => { l.status.clear(); l.cfg.full = true; if !play(&mut w, &mut l.cfg, &mut c, &e, true, resume, with) { break; } }
+                        Err(why) => l.status = why.replace('\n', ": "),
                     }
+                    w.due = Instant::now();
                     l.filter();
                 }
             }
-            while let Ok((p, r)) = news.try_recv() {
-                waiting.retain(|q| *q != p);
-                if r.is_ok() { for g in l.games.iter_mut().filter(|g| g.path == p) { (g.recompiled, g.old) = (true, false); } }
-                l.status = format!("{}: {}", short(&p), r.unwrap_or_else(|e| e));
-            }
-            while let Ok((p, r)) = answered.try_recv() { l.found(&p, r); }
-            l.busy = waiting.len();
-            if let Some(p) = waiting.first() {
-                l.status = format!("RECOMPILATION{} {} {}", ".".repeat(l.tick as usize / 20 % 4), short(p), if waiting.len() > 1 { format!("(+{})", waiting.len() - 1) } else { String::new() });
-            }
-            if l.still % 30 == 0 { if let Some(g) = l.selected_mut() {
-                g.state = latest(&g.name).is_some();
-                g.pack = config_path().with_file_name("textures").join(&g.name).join("hires.txt").is_file();
-            } }
+            if let Some(Ok(r)) = site.as_ref().map(|w| w.try_recv()) { site = None; l.found(r); }
+            if l.still % 30 == 0 { if let Some(g) = l.selected_mut() { g.state = latest(&g.entry.id()).is_some(); } }
             // Half a second on the same game starts its preview.
-            let chosen = l.selected().map(|g| g.path.clone());
-            if preview.as_ref().map(|p| &p.0) != chosen.as_ref() { preview = None; }
-            if let (None, Some(p), true) = (&preview, chosen, l.still > 30) {
-                let mut g = Loaded::open(&p);
+            let chosen = l.selected().map(|g| &g.entry);
+            if preview.as_ref().map(|p| &p.0) != chosen { preview = None; }
+            if let (None, Some(e), true) = (&preview, chosen, l.still > 30) {
+                let mut c = e.open();
                 // Where the player left, if there is a state.
-                resumed = g.as_mut().is_ok_and(|g| latest(&short(&p)).and_then(|k| std::fs::read(state_path(&short(&p), k)).ok()).is_some_and(|d| g.n().restore(&d).is_ok()));
-                preview = Some((p, g));
+                resumed = c.as_mut().is_ok_and(|c| latest(&e.id()).is_some_and(|k| std::fs::read(state_path(&e.id(), k)).is_ok_and(|d| c.load(&d).is_ok())));
+                preview = Some((e.clone(), c));
             }
             let tick = l.still;
             let shown = match &mut preview {
-                Some((_, Ok(g))) => { g.n().pad[0] = if tick % 128 < 4 && !resumed { 8 } else { 0 }; g.frame(); Ok(&g.n().fb) }
+                Some((_, Ok(c))) => { c.n.pad[0] = if tick % 128 < 4 && !resumed { START } else { 0 }; c.play(false); Ok(c.source()) }
                 Some((_, Err(why))) => Err(why.as_str()),
                 None => Err("..."),
             };
-            l.draw(&mut screen, shown.map(|f| &*f));
-            w.art = l.art();
-            w.show(&screen, &[0; H], Shape::Whole, None);
+            w.art.poll(l.wanted());
+            l.draw(&mut screen, shown.as_ref().map_err(|e| *e), &w.art.map);
+            w.menus(&screen);
             w.wait(TICK);
         }
-        drop(jobs);
         write_config(&l.cfg);
         DestroyWindow(w.hwnd);
-        // A compilation under way is left unfinished.
-        std::process::exit(0);
-    });
+    }
+}
+
+#[test]
+fn sound_keeps_its_length_and_level() {
+    let mut m = Mixer::new();
+    m.run(&[1000; 800]);
+    assert!(m.out.len() == 800 && m.out[3..].iter().all(|s| *s == [1000; 2]));
+    m.step = 0.998;
+    let mut n = 0;
+    for _ in 0..100 { m.run(&[1000; 800]); n += m.out.len(); assert!(m.out.iter().all(|s| (999..=1000).contains(&s[0]) && s[0] == s[1])); }
+    assert!((80159..=80162).contains(&n), "{n}");
+}
+#[test]
+fn xbox_pads_are_known_by_their_name() {
+    assert_eq!(xbox(r"\\?\HID#VID_045E&PID_02FF&IG_00#8&35ce"), Some((0x45E, 0x2FF)));
+    assert_eq!((xbox(r"\\?\HID#VID_054C&PID_0CE6&MI_03#8&35ce"), xbox("IG_"), xbox("é IG_ VID_é")), (None, None, None));
 }

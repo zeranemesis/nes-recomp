@@ -2,54 +2,65 @@
 //! Everything but the native code is `const fn`, so `selftest` runs inside rustc.
 
 mod apu;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod bench;
-#[cfg(not(target_arch = "wasm32"))]
-mod asm;
-#[cfg(not(target_arch = "wasm32"))]
-mod blocks;
-#[cfg(not(target_arch = "wasm32"))]
-mod jit;
-mod cpu;
 mod boards;
-#[cfg(any(windows, test))]
-mod cheats;
+mod cpu;
 pub mod devices;
 mod fm;
 pub mod filter;
-pub mod pack;
-mod png;
-#[cfg_attr(not(windows), allow(dead_code))]
-pub mod scout;
-pub mod mods;
-#[cfg_attr(not(windows), allow(dead_code))]
-pub mod image;
+pub mod lang;
 mod mapper;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod net;
-#[cfg(target_arch = "wasm32")]
-#[allow(static_mut_refs)]
-pub mod air;
+pub mod pack;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod png;
 mod ppu;
 mod rare;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod scout;
 pub mod state;
 mod unlicensed;
+
+mod asm;
+mod blocks;
+mod jit;
+pub mod bench;
+
+#[cfg(windows)]
+mod art;
+#[cfg(any(windows, test))]
+mod cheats;
+#[cfg(any(windows, test))]
+mod console;
+#[cfg(windows)]
+mod crash;
+#[cfg(windows)]
+mod image;
+#[cfg(windows)]
+mod mods;
+#[cfg(any(windows, test))]
+mod ra;
+#[cfg(windows)]
+mod screen;
+#[cfg(windows)]
+mod ui;
+#[cfg(windows)]
+mod web;
+#[cfg(windows)]
+mod win;
+#[cfg(any(windows, test))]
+mod xdelta;
+#[cfg(windows)]
+mod zip;
+
 // Evaluated by `cargo check` and debug builds only: they would slow down every game build.
 #[cfg(debug_assertions)]
 mod selftest;
 #[cfg(test)]
 mod check;
-pub mod ui;
 #[cfg(windows)]
-mod win;
-#[cfg(windows)]
-pub use win::{direct, launcher};
-#[cfg(not(target_arch = "wasm32"))]
+pub use {crash::watch, win::{direct, launcher, measure}};
 pub use jit::Table;
-/// No native code in a sandbox.
-#[cfg(target_arch = "wasm32")]
-#[derive(Default)]
-pub struct Table;
 
 pub use apu::SAMPLE_RATE;
 
@@ -434,12 +445,7 @@ impl Nes {
 
     /// Runs to the next vblank.
     pub fn run_frame(&mut self, table: &mut Table) {
-        self.frame_with(|n| {
-            #[cfg(not(target_arch = "wasm32"))]
-            table.run(n);
-            #[cfg(target_arch = "wasm32")]
-            { let _ = &table; n.step(); }
-        });
+        self.frame_with(|n| table.run(n));
     }
     fn frame_with(&mut self, mut go: impl FnMut(&mut Nes)) {
         let f = self.frame;

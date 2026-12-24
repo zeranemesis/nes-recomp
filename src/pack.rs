@@ -149,6 +149,8 @@ impl Pack {
     }
 
     /// Everything is drawn again.
+    /// Its scale, and the picture last drawn.
+    pub(crate) fn picture(&self) -> (usize, &[u32]) { (self.scale, &self.out) }
     pub(crate) fn renew(&mut self) { self.out.clear(); }
     /// The whole picture, `scale` times larger, and the lines that changed.
     pub fn draw(&mut self, n: &Nes, colors: &[[u32; 64]; 8]) -> (usize, usize, &[u32], [bool; H]) {
@@ -310,7 +312,7 @@ fn a_pack_replaces_tiles() {
     unsafe { n.note_lines(Some(&mut lines)); }
     for y in 0..H { n.va = ((y & 7) << 12 | (y >> 3) << 5) as u16; n.line(y); }
     // Every tile with its colours, twice as large, one below the other; the transparent dots of the scenery too.
-    let f = crate::filter::Filter::default();
+    let colors = crate::filter::shades(&crate::COLORS);
     let (mut text, mut seen, mut dots) = ("<ver>103\n<scale>2\n<img>a.png\n".to_string(), HashMap::new(), vec![]);
     for l in lines.iter() {
         let all = l.tiles.iter().filter(|&&t| t != u32::MAX).map(|&t| (t & !15, false, t as usize & 3)).chain(l.sprites[..l.n].iter().map(|s| (s.tile, true, s.at as usize & 3)));
@@ -328,18 +330,18 @@ fn a_pack_replaces_tiles() {
     let read = |text: &str| { let mut p = Pack::read(|f| Some(if f == "a.png" { png.clone() } else { text.as_bytes().to_vec() })).expect("pack"); p.lines = lines.clone(); p };
     let same = |out: &[u32]| (0..W * H * 4).all(|i| out[i] == crate::COLORS[n.fb[i / (W * 2) / 2 * W + i % (W * 2) / 2] as usize]);
     let mut p = read(&text);
-    assert!(p.rules.len() > 500 && same(p.draw(&n, f.colors()).2));
+    assert!(p.rules.len() > 500 && same(p.draw(&n, &colors).2));
     // Conditions: never, then always.
     for (c, kept) in [("frameRange,8,8", true), ("memoryCheckConstant,10,==,0", false)] {
         let red = text.replacen("<scale>", &format!("<condition>c,{c}\n<scale>"), 1).replace("<tile>", "[!hmirror&c]<tile>").replace(",1,N", ",0,N");
-        assert_eq!(same(read(&red).draw(&n, f.colors()).2), kept);
+        assert_eq!(same(read(&red).draw(&n, &colors).2), kept);
     }
     // Picture off: the colour behind may still change.
     for c in [0x21, 0x0F] {
         (n.mask, n.pal[0]) = (0, c);
         for y in 0..H { n.line(y); }
         p.lines = lines.clone();
-        assert_eq!(p.draw(&n, f.colors()).2[5], crate::COLORS[c as usize]);
+        assert_eq!(p.draw(&n, &colors).2[5], crate::COLORS[c as usize]);
     }
     assert!(Pack::read(|_| Some(b"<tile>4,zz".to_vec())).is_err() && png::read(&png[..png.len() / 2]).is_none());
 }

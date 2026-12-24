@@ -48,7 +48,7 @@ pub const fn cycles(op: u8) -> u64 { CYC[op as usize] as u64 }
 
 impl Nes {
     /// One instruction read and run: a second opinion on the native code, absent from the program given to players.
-    #[cfg(any(test, debug_assertions, target_arch = "wasm32"))]
+    #[cfg(any(test, debug_assertions))]
     pub const fn step(&mut self) {
         let pc = self.pc;
         let op = self.rd(pc);
@@ -129,7 +129,7 @@ impl Nes {
 }
 
 /// The processor in Rust, to compare the native code with. Only in tests, and where no native code can run.
-#[cfg(any(test, debug_assertions, target_arch = "wasm32"))]
+#[cfg(any(test, debug_assertions))]
 impl Nes {
     const fn ea(&mut self, op: u8, arg: u16) -> u16 {
         let (base, idx) = match mode(op) {

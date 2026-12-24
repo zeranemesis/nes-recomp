@@ -1,5 +1,6 @@
 //! Windowless run: speed, and a screenshot.
 use crate::{load, repair, Nes, Table, COLORS, H, W};
+use crate::filter::{Filter, Source};
 use std::time::Instant;
 
 /// Taps Start for a while, then runs right and jumps now and then.
@@ -34,8 +35,9 @@ pub fn run(rom: &str, frames: u32, image: Option<&str>) {
     for _ in 0..frames { n.run_frame(&mut table); }
     println!("sans touche: {:.4} ms/image", t.elapsed().as_secs_f64() * 1000.0 / frames as f64);
     // The heaviest picture: every line smoothed again, then stretched to the screen.
-    let (mut f, t) = (crate::filter::Filter::default(), Instant::now());
-    for k in 0..60 { std::hint::black_box(f.apply(1, &n.fb, &[k & 1; H], 426, (1920, 1080)).dots); }
+    let (mut f, t) = (Filter::default(), Instant::now());
+    let shades = [0, 1].map(|t| { let c = crate::filter::shades(&COLORS)[t]; n.fb.map(|b| c[b as usize & 63]) });
+    for k in 0..60 { std::hint::black_box(f.apply(1, &Source { dots: &shades[k & 1], stride: W, sub: W, left: 1, w: 426, h: H, scale: &[(1, 1); H] }, (1920, 1080)).2); }
     println!("lissee en 1080p: {:.2} ms/image", t.elapsed().as_secs_f64() * 1000.0 / 60.0);
     // One picture ahead: the console copied, then played.
     let (mut a, t) = (n.clone(), Instant::now());

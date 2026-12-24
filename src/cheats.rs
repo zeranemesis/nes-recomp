@@ -1,73 +1,48 @@
-//! Cheat codes: Game Genie (6 or 8 letters), or an address and a value, `0075:09`, with an optional comparison, `91D9?CE:AD`.
-use crate::Nes;
+//! Cheat codes: Game Genie (6 or 8 letters), or an address and a value, `0075:09`, with an optional comparison, `91D9?CE:AD`; several joined by `+` make one cheat.
 
-#[derive(Default, Debug, PartialEq)]
-pub struct Cheats { codes: Vec<(u16, Option<u8>, u8)>, /** Lines not understood. */ pub bad: usize }
+/// One line of the file of a game, as it was written: codes that make no sense are kept.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Cheat { pub code: String, pub name: String, pub on: bool }
+/// `to` is seen at `at`; only over `was`, if given.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Poke { pub at: u16, pub was: Option<u8>, pub to: u8 }
+impl Poke { pub fn over(&self, v: u8) -> u8 { if self.was.is_none_or(|w| w == v) { self.to } else { v } } }
 
-fn genie(t: &str) -> Option<(u16, Option<u8>, u8)> {
+pub fn decode(code: &str) -> Option<Vec<Poke>> { code.split(['+', ',']).map(|c| plain(c).or_else(|| genie(c)).filter(|p| p.at < 0x800 || p.at >= 0x6000)).collect() }
+fn genie(t: &str) -> Option<Poke> {
     let n: Vec<u16> = t.chars().map(|c| "APZLGITYEOXUKSVN".find(c.to_ascii_uppercase()).map(|i| i as u16)).collect::<Option<_>>()?;
     if !matches!(n.len(), 6 | 8) { return None; }
     let at = 0x8000 | (n[3] & 7) << 12 | (n[5] & 7) << 8 | (n[4] & 8) << 8 | (n[2] & 7) << 4 | (n[1] & 8) << 4 | n[4] & 7 | n[3] & 8;
-    let value = (n[1] & 7) << 4 | (n[0] & 8) << 4 | n[0] & 7 | n[if n.len() == 8 { 7 } else { 5 }] & 8;
-    let with = (n.len() == 8).then(|| ((n[7] & 7) << 4 | (n[6] & 8) << 4 | n[6] & 7 | n[5] & 8) as u8);
-    Some((at, with, value as u8))
+    let to = (n[1] & 7) << 4 | (n[0] & 8) << 4 | n[0] & 7 | n[if n.len() == 8 { 7 } else { 5 }] & 8;
+    let was = (n.len() == 8).then(|| ((n[7] & 7) << 4 | (n[6] & 8) << 4 | n[6] & 7 | n[5] & 8) as u8);
+    Some(Poke { at, was, to: to as u8 })
 }
-fn plain(t: &str) -> Option<(u16, Option<u8>, u8)> {
-    let (at, value) = t.split_once(':')?;
-    let (at, with) = match at.split_once('?') { Some((a, w)) => (a, Some(u8::from_str_radix(w, 16).ok()?)), None => (at, None) };
-    Some((u16::from_str_radix(at, 16).ok()?, with, u8::from_str_radix(value, 16).ok()?))
+fn plain(t: &str) -> Option<Poke> {
+    let (at, to) = t.split_once(':')?;
+    let (at, was) = match at.split_once('?') { Some((a, w)) => (a, Some(u8::from_str_radix(w, 16).ok()?)), None => (at, None) };
+    Some(Poke { at: u16::from_str_radix(at, 16).ok()?, was, to: u8::from_str_radix(to, 16).ok()? })
 }
+/// Those turned on.
+pub fn pokes(l: &[Cheat]) -> Vec<Poke> { l.iter().filter(|c| c.on).filter_map(|c| decode(&c.code)).flatten().collect() }
 
-impl Cheats {
-    /// One code per line; what follows it is a comment, and so is a line that starts with #.
-    pub fn read(t: &str) -> Cheats {
-        let mut c = Cheats::default();
-        for w in t.trim_start_matches('\u{FEFF}').lines().filter_map(|l| l.split_whitespace().next()).filter(|w| !w.starts_with('#')) {
-            match plain(w).or_else(|| genie(w)) { Some(code) if code.0 < 0x800 || code.0 >= 0x6000 => c.codes.push(code), _ => c.bad += 1 }
-        }
-        c
-    }
-    pub fn count(&self) -> usize { self.codes.len() }
-
-    /// The program with its codes in, if one changes it. Its native code is made again.
-    pub(crate) fn rom(&self, n: &Nes) -> Option<Vec<u8>> {
-        let mut prg = n.prg.to_vec();
-        for &(at, with, value) in self.codes.iter().filter(|c| c.0 >= 0x8000) {
-            let low = (at & 0x1FFF) as usize;
-            // Without a comparison, only the bank there when the console starts: elsewhere it would break other code.
-            // shortcut: a 6-letter code aimed at a bank that comes later does nothing, use its 8-letter form.
-            let places: Vec<usize> = match with { Some(w) => (low..prg.len()).step_by(0x2000).filter(|&o| n.prg[o] == w).collect(), None => vec![n.prg_map[(at >> 13 & 3) as usize] + low] };
-            for o in places { if let Some(b) = prg.get_mut(o) { *b = value; } }
-        }
-        (prg != n.prg).then_some(prg)
-    }
-    /// Those in RAM, before each picture.
-    pub(crate) fn hold(&self, n: &mut Nes) {
-        for &(at, with, value) in self.codes.iter().filter(|c| c.0 < 0x8000) {
-            let b = if at < 0x800 { &mut n.ram[at as usize] } else { &mut n.wram[(at & 0x1FFF) as usize] };
-            if with.is_none_or(|w| w == *b) { *b = value; }
-        }
-    }
+/// A code and its name on each line; `- ` before those turned off.
+pub fn read(t: &str) -> Vec<Cheat> {
+    t.trim_start_matches('\u{FEFF}').lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| {
+        let (on, l) = l.strip_prefix("- ").map_or((true, l), |l| (false, l.trim_start()));
+        let (code, name) = l.split_once(char::is_whitespace).unwrap_or((l, ""));
+        Cheat { code: code.into(), name: name.trim_start().into(), on }
+    }).collect()
 }
+pub fn write(l: &[Cheat]) -> String { l.iter().map(|c| format!("{}{}\n", if c.on { "" } else { "- " }, format!("{} {}", c.code, c.name).trim_end())).collect() }
 
 #[test]
-fn codes() {
-    let c = Cheats::read("# vies\nSXIOPO  infinies\n0075:09\r\n\n91D9?CE:AD\nBONJOUR\n5000:00\n");
-    assert_eq!(c, Cheats { codes: vec![(0x91D9, None, 0xAD), (0x75, None, 9), (0x91D9, Some(0xCE), 0xAD)], bad: 2 });
-    // The same as SXIOPO, with its comparison.
-    assert!(genie("SXIOPOAA").is_some_and(|g| g.0 == 0x91D9 && g.1 == Some(8)));
-    // LDA #1; STA 0; JMP 8004: the code changes the 1, once it was already translated.
-    let mut rom = vec![0u8; 16 + 0x4000];
-    rom[..5].copy_from_slice(b"NES\x1a\x01");
-    rom[16..23].copy_from_slice(&[0xA9, 1, 0x85, 0, 0x4C, 4, 0x80]);
-    rom[16 + 0x3FFD] = 0x80;
-    let (mut n, mut table) = (crate::load(rom.leak()).unwrap(), crate::Table::default());
-    let start = n.clone();
-    n.run_frame(&mut table);
-    assert_eq!(n.ram[0], 1);
-    n = start;
-    n.prg = Cheats::read("8001?01:63\n0010:07").rom(&n).unwrap().leak();
-    n.run_frame(&mut table);
-    Cheats::read("0010:07").hold(&mut n);
-    assert_eq!((n.ram[0], n.ram[0x10]), (0x63, 7));
+fn codes_are_understood() {
+    let poke = |at, was, to| Some(Poke { at, was, to });
+    for (code, is) in [("0075:09", poke(0x75, None, 9)), ("91D9?CE:AD", poke(0x91D9, Some(0xCE), 0xAD)), ("SXIOPO", poke(0x91D9, None, 0xAD)), ("sxiopo", poke(0x91D9, None, 0xAD)),
+        ("SXIOPOAA", poke(0x91D9, Some(8), 0xA5)), ("", None), ("BONJOUR", None), ("5000:00", None), ("0075?:09", None), ("0075:", None), ("éXIOPO", None)] { assert_eq!(decode(code), is.map(|p| vec![p]), "{code}"); }
+    assert_eq!(decode("SXIOPO+0075:09").unwrap().len(), 2);
+    for code in ["SXIOPO+", "+", "SXIOPO+BONJOUR"] { assert_eq!(decode(code), None, "{code}"); }
+    let t = "0075:09 Vies infinies\n- SXIOPO\n# une note\n";
+    let l = read(&format!("\u{FEFF}{}", t.replace('\n', "\r\n\r\n")));
+    assert_eq!((write(&l).as_str(), pokes(&l)), (t, vec![Poke { at: 0x75, was: None, to: 9 }]));
 }

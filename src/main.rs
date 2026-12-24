@@ -7,15 +7,21 @@ fn main() {
     nes_recomp::with_room(|| match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--bench", rom, n] => nes_recomp::bench::run(rom, n.parse().unwrap_or(3600), None),
         ["--bench", rom, n, out] => nes_recomp::bench::run(rom, n.parse().unwrap_or(3600), Some(out)),
+        ["--window", rom] => measure(rom, 600),
+        ["--window", rom, n] => measure(rom, n.parse().unwrap_or(600)),
         [path, ..] => play(Path::new(path)),
         [] => launch(),
     });
 }
 #[cfg(windows)]
-fn play(rom: &Path) { nes_recomp::direct(rom) }
+fn play(rom: &Path) { nes_recomp::watch(); nes_recomp::direct(rom) }
 #[cfg(windows)]
-fn launch() { nes_recomp::launcher() }
+fn launch() { nes_recomp::watch(); nes_recomp::launcher(None) }
+#[cfg(windows)]
+fn measure(rom: &str, n: u32) { nes_recomp::watch(); nes_recomp::measure(Path::new(rom), n) }
 #[cfg(not(windows))]
 fn play(_: &Path) { launch() }
+#[cfg(not(windows))]
+fn measure(_: &str, _: u32) { launch() }
 #[cfg(not(windows))]
 fn launch() { eprintln!("Hors de Windows : nes-recomp --bench jeu.nes images [image.bmp]"); }

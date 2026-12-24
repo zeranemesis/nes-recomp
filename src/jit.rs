@@ -4,7 +4,7 @@
 use crate::{asm::*, blocks::{self, moving, piece, Ins, Piece}, cpu::*, Nes, MAX_CYCLES, WRAM};
 use std::{collections::HashMap, mem::offset_of};
 
-const CODE: usize = 16 << 20;
+pub const CODE: usize = 16 << 20;
 
 #[cfg(windows)]
 unsafe fn executable() -> *mut u8 {
@@ -147,6 +147,10 @@ impl Table {
         self.pos += b.len();
         at
     }
+    /// Where the native code is, once a first picture was played.
+    pub fn start(&self) -> usize { self.code as usize }
+    #[cfg(all(test, windows))]
+    pub(crate) fn add(&mut self, f: impl FnOnce(&mut Asm)) -> usize { self.shared(f) }
     fn shared(&mut self, f: impl FnOnce(&mut Asm)) -> usize { let mut a = Asm::new(self.here()); f(&mut a); self.write(&a.buf) }
     /// First of the entries for the code in RAM.
     fn loose(&self) -> usize { (self.prg.1 + 2 * WRAM) * 4 }
