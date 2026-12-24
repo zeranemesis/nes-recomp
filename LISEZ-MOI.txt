@@ -58,8 +58,8 @@ SUCCÈS, JAQUETTES ET CODES
 - RetroAchievements : Réglages, RETROACHIEVEMENTS, puis votre compte. Votre mot
   de passe sert une fois et n'est pas gardé. Les succès se gagnent en mode
   normal (softcore).
-- Jaquettes : cherchées sur Internet d'après le nom du fichier (réglage
-  JAQUETTES). Votre propre image, à côté du jeu et de même nom, passe avant.
+- Jaquettes : cherchées sur Internet d'après le nom du fichier. Le réglage
+  JAQUETTES (INTERNET) les coupe.
 - Codes de triche : menu du jeu, CODES DE TRICHE. Codes Game Genie (6 ou 8
   lettres) ou adresse:valeur, comme 0075:09.
 

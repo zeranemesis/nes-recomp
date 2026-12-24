@@ -12,14 +12,14 @@ thread_local! { static MINE: std::cell::Cell<bool> = const { std::cell::Cell::ne
 pub fn english() -> bool { MINE.get() }
 
 /// English, unless Windows itself speaks French.
-#[cfg(not(test))]
+#[cfg(all(windows, not(test)))]
 pub fn usual() -> bool {
     #[link(name = "kernel32")]
     extern "system" { fn GetUserDefaultUILanguage() -> u16; }
     // The low bits are the language, the others the country.
     unsafe { GetUserDefaultUILanguage() & 0x3FF != 0x0C }
 }
-#[cfg(test)]
+#[cfg(any(test, not(windows)))]
 pub fn usual() -> bool { false }
 
 pub fn tr(french: &'static str, english: &'static str) -> &'static str { if self::english() { english } else { french } }
