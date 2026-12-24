@@ -1,5 +1,5 @@
 //! Cheat codes: Game Genie (6 or 8 letters), or an address and a value, `0075:09`, with an optional comparison, `91D9?CE:AD`.
-use crate::{Nes, Table};
+use crate::Nes;
 
 #[derive(Default, Debug, PartialEq)]
 pub struct Cheats { codes: Vec<(u16, Option<u8>, u8)>, /** Lines not understood. */ pub bad: usize }
@@ -29,15 +29,15 @@ impl Cheats {
     }
     pub fn count(&self) -> usize { self.codes.len() }
 
-    /// The program with its codes in, if one changes it. The blocks made from what changes are dropped: the interpreter runs those.
-    pub(crate) fn rom(&self, n: &Nes, table: &mut Table) -> Option<Vec<u8>> {
+    /// The program with its codes in, if one changes it. Its native code is made again.
+    pub(crate) fn rom(&self, n: &Nes) -> Option<Vec<u8>> {
         let mut prg = n.prg.to_vec();
         for &(at, with, value) in self.codes.iter().filter(|c| c.0 >= 0x8000) {
             let low = (at & 0x1FFF) as usize;
             // Without a comparison, only the bank there when the console starts: elsewhere it would break other code.
             // shortcut: a 6-letter code aimed at a bank that comes later does nothing, use its 8-letter form.
             let places: Vec<usize> = match with { Some(w) => (low..prg.len()).step_by(0x2000).filter(|&o| n.prg[o] == w).collect(), None => vec![n.prg_map[(at >> 13 & 3) as usize] + low] };
-            for o in places { if let Some(b) = prg.get_mut(o) { *b = value; table.forget(o); } }
+            for o in places { if let Some(b) = prg.get_mut(o) { *b = value; } }
         }
         (prg != n.prg).then_some(prg)
     }
@@ -56,16 +56,18 @@ fn codes() {
     assert_eq!(c, Cheats { codes: vec![(0x91D9, None, 0xAD), (0x75, None, 9), (0x91D9, Some(0xCE), 0xAD)], bad: 2 });
     // The same as SXIOPO, with its comparison.
     assert!(genie("SXIOPOAA").is_some_and(|g| g.0 == 0x91D9 && g.1 == Some(8)));
-    // LDA #1; STA 0; JMP 8004: the code changes the 1, and its block goes.
+    // LDA #1; STA 0; JMP 8004: the code changes the 1, once it was already translated.
     let mut rom = vec![0u8; 16 + 0x4000];
     rom[..5].copy_from_slice(b"NES\x1a\x01");
     rom[16..23].copy_from_slice(&[0xA9, 1, 0x85, 0, 0x4C, 4, 0x80]);
     rom[16 + 0x3FFD] = 0x80;
-    fn never(_: &mut Nes) { panic!("bloc perime") }
-    let (mut n, mut table) = crate::load(rom.leak(), &[(0, 9, never, 7, Nes::step)]).unwrap();
-    n.prg = Cheats::read("8001?01:63\n0010:07").rom(&n, &mut table).unwrap().leak();
-    let mut miss = table.misses();
-    n.run_frame(&table, &mut miss);
+    let (mut n, mut table) = (crate::load(rom.leak()).unwrap(), crate::Table::default());
+    let start = n.clone();
+    n.run_frame(&mut table);
+    assert_eq!(n.ram[0], 1);
+    n = start;
+    n.prg = Cheats::read("8001?01:63\n0010:07").rom(&n).unwrap().leak();
+    n.run_frame(&mut table);
     Cheats::read("0010:07").hold(&mut n);
     assert_eq!((n.ram[0], n.ram[0x10]), (0x63, 7));
 }

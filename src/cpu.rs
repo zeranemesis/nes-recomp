@@ -47,44 +47,19 @@ const CYC: [u8; 256] = [
 pub const fn cycles(op: u8) -> u64 { CYC[op as usize] as u64 }
 
 impl Nes {
-    /// One recompiled instruction: with OP constant, only its own arm of `exec` survives.
-    /// Only jumps and branches update `pc`; the generated block sets it when it falls through.
-    #[inline]
-    pub const fn x<const OP: u8>(&mut self, nx: u16, arg: u16) { self.exec(OP, nx, arg) }
-
-    /// The same shared by all the blocks, for the code never seen running: light, and quick to compile.
-    #[inline(never)]
-    pub const fn y<const OP: u8>(&mut self, nx: u16, arg: u16) { self.exec(OP, nx, arg) }
-
-    /// The same alone, shared by all the blocks to stay light: see `One`.
-    #[inline(never)]
-    pub const fn z<const OP: u8>(&mut self, nx: u16, arg: u16) -> u16 {
-        self.pc = nx;
-        self.exec(OP, nx, arg);
-        self.after(OP, nx)
-    }
-
-    /// `One` met an address in the middle of its instructions.
-    pub const fn other(&mut self) -> u16 { self.steps[0] += 1; self.step() }
-
-    /// Interprets one instruction; returns the address that follows it.
-    pub const fn step(&mut self) -> u16 {
+    /// One instruction read and run: a second opinion on the native code, absent from the program given to players.
+    #[cfg(any(test, debug_assertions, target_arch = "wasm32"))]
+    pub const fn step(&mut self) {
         let pc = self.pc;
         let op = self.rd(pc);
         let arg = match len(op) {
             1 => 0,
             2 => self.rd(pc.wrapping_add(1)) as u16,
-            _ => self.rd16(pc.wrapping_add(1)),
+            _ => self.rd(pc.wrapping_add(1)) as u16 | (self.rd(pc.wrapping_add(2)) as u16) << 8,
         };
         let nx = pc.wrapping_add(len(op));
         self.pc = nx;
         self.exec(op, nx, arg);
-        self.after(op, nx)
-    }
-
-    /// An interrupt gives back control anywhere: that place is no block start. A jump always leads to one, even the next address.
-    pub const fn after(&self, op: u8, nx: u16) -> u16 {
-        match op { 0x40 => self.pc, _ if crate::ends(op) => !self.pc, _ => nx }
     }
 
     const fn nz(&mut self, v: u8) { self.nr = v; self.zr = v; }
@@ -107,6 +82,55 @@ impl Nes {
         self.cyc += 7;
     }
 
+    // What the native code asks for: rare, or tied to interrupts.
+    pub(crate) const fn trap(&mut self, back: u16) {
+        self.push16(back);
+        self.push(self.flags() | 0x10);
+        self.i = 1;
+        self.pc = self.rd16(0xFFFE);
+    }
+    pub(crate) const fn back(&mut self) { let p = self.pop(); self.set_flags(p); self.pc = self.pop16(); self.set_limit(); }
+    pub(crate) const fn push_flags(&mut self) { self.push(self.flags() | 0x10); }
+    pub(crate) const fn pop_flags(&mut self) { let p = self.pop(); let was = self.i; self.set_flags(p); self.set_limit(); if was > self.i { self.late_at = self.cyc; } else if was < self.i { self.forbid(); } }
+    pub(crate) const fn allow(&mut self) { if self.i != 0 { self.late_at = self.cyc; } self.i = 0; self.set_limit(); }
+    pub(crate) const fn refuse(&mut self) { if self.i == 0 { self.forbid(); } self.i = 1; }
+    const fn modify(&mut self, group: u8, v: u8) -> u8 {
+        let r = match group {
+            0 => { self.c = v >> 7; v << 1 }
+            1 => { let r = v << 1 | self.c; self.c = v >> 7; r }
+            2 => { self.c = v & 1; v >> 1 }
+            3 => { let r = v >> 1 | self.c << 7; self.c = v & 1; r }
+            6 => v.wrapping_sub(1),
+            _ => v.wrapping_add(1),
+        };
+        self.nz(r);
+        r
+    }
+    /// Shifts and steps in memory.
+    pub(crate) const fn modify_far(&mut self, op: u8, a: u16) -> u8 {
+        let v = self.rd(a);
+        // The real CPU writes the old value first; MMC1 games rely on it.
+        if a >= 0x8000 { self.wr(a, v); }
+        let r = self.modify(op >> 5, v);
+        self.wr(a, r);
+        r
+    }
+    /// SHY, SHX, SHA, TAS: the stored value is ANDed with the high byte, which also corrupts a crossing address.
+    pub(crate) const fn store_high(&mut self, op: u8, base: u16) {
+        let idx = if op == 0x9C { self.x } else { self.y };
+        let r = match op { 0x9C => self.y, 0x9E => self.x, _ => self.a & self.x };
+        if op == 0x9B { self.sp = r; }
+        let v = r & ((base >> 8) as u8).wrapping_add(1);
+        let a = base.wrapping_add(idx as u16);
+        let first = base & 0xFF00 | a & 0xFF;
+        if first >= 0x2000 && first < 0x4018 { self.rd_far(first); }
+        self.wr_far(if (a ^ base) & 0xFF00 != 0 { a & 0xFF | (v as u16) << 8 } else { a }, v);
+    }
+}
+
+/// The processor in Rust, to compare the native code with. Only in tests, and where no native code can run.
+#[cfg(any(test, debug_assertions, target_arch = "wasm32"))]
+impl Nes {
     const fn ea(&mut self, op: u8, arg: u16) -> u16 {
         let (base, idx) = match mode(op) {
             ZPX => return arg.wrapping_add(self.x as u16) & 0xFF,
@@ -163,40 +187,14 @@ impl Nes {
             _ => self.adc(!v),
         }
     }
-    const fn modify(&mut self, group: u8, v: u8) -> u8 {
-        let r = match group {
-            0 => { self.c = v >> 7; v << 1 }
-            1 => { let r = v << 1 | self.c; self.c = v >> 7; r }
-            2 => { self.c = v & 1; v >> 1 }
-            3 => { let r = v >> 1 | self.c << 7; self.c = v & 1; r }
-            6 => v.wrapping_sub(1),
-            _ => v.wrapping_add(1),
-        };
-        self.nz(r);
-        r
-    }
-    const fn rmw(&mut self, op: u8, arg: u16) -> u8 {
-        let a = self.ea(op, arg);
-        let v = self.rd(a);
-        // The real CPU writes the old value first; MMC1 games rely on it.
-        if a >= 0x8000 { self.wr(a, v); }
-        let r = self.modify(op >> 5, v);
-        self.wr(a, r);
-        r
-    }
+    const fn rmw(&mut self, op: u8, arg: u16) -> u8 { let a = self.ea(op, arg); self.modify_far(op, a) }
 
-    #[inline(always)]
     pub const fn exec(&mut self, op: u8, nx: u16, arg: u16) {
         self.cyc += CYC[op as usize] as u64;
         match op {
-            0x00 => {
-                self.push16(nx.wrapping_add(1));
-                self.push(self.flags() | 0x10);
-                self.i = 1;
-                self.pc = self.rd16(0xFFFE);
-            }
+            0x00 => self.trap(nx.wrapping_add(1)),
             0x20 => { self.push16(nx.wrapping_sub(1)); self.pc = arg; }
-            0x40 => { let p = self.pop(); self.set_flags(p); self.pc = self.pop16(); self.set_limit(); }
+            0x40 => self.back(),
             0x60 => self.pc = self.pop16().wrapping_add(1),
             0x4C => {
                 self.pc = arg;
@@ -204,13 +202,13 @@ impl Nes {
                 if arg == nx.wrapping_sub(3) { self.idle(3); }
             }
             0x6C => self.pc = self.rd(arg) as u16 | (self.rd(arg & 0xFF00 | arg.wrapping_add(1) & 0xFF) as u16) << 8,
-            0x08 => self.push(self.flags() | 0x10),
-            0x28 => { let p = self.pop(); let was = self.i; self.set_flags(p); self.set_limit(); if was > self.i { self.late_at = self.cyc; } else if was < self.i { self.forbid(); } }
+            0x08 => self.push_flags(),
+            0x28 => self.pop_flags(),
             0x48 => self.push(self.a),
             0x68 => { self.a = self.pop(); self.nz(self.a); }
             0x18 => self.c = 0, 0x38 => self.c = 1,
-            0x58 => { if self.i != 0 { self.late_at = self.cyc; } self.i = 0; self.set_limit(); }
-            0x78 => { if self.i == 0 { self.forbid(); } self.i = 1; }
+            0x58 => self.allow(),
+            0x78 => self.refuse(),
             0xB8 => self.v = 0,
             0xD8 => self.d = 0, 0xF8 => self.d = 1,
             0x88 => { self.y = self.y.wrapping_sub(1); self.nz(self.y); }
@@ -243,17 +241,8 @@ impl Nes {
             }
             0xAB => { self.alu(5, arg as u8); self.x = self.a; }
             0xCB => { let t = self.a & self.x; self.cmp(t, arg as u8); self.x = t.wrapping_sub(arg as u8); }
-            0x93 | 0x9B | 0x9C | 0x9E | 0x9F => {
-                // SHY, SHX, SHA, TAS: the stored value is ANDed with the high byte, which also corrupts a crossing address.
-                let (base, idx) = (if op == 0x93 { self.zp16(arg as u8, 0) } else { arg }, if op == 0x9C { self.x } else { self.y });
-                let r = match op { 0x9C => self.y, 0x9E => self.x, _ => self.a & self.x };
-                if op == 0x9B { self.sp = r; }
-                let v = r & ((base >> 8) as u8).wrapping_add(1);
-                let a = base.wrapping_add(idx as u16);
-                let first = base & 0xFF00 | a & 0xFF;
-                if first >= 0x2000 && first < 0x4018 { self.rd_far(first); }
-                self.wr_far(if (a ^ base) & 0xFF00 != 0 { a & 0xFF | (v as u16) << 8 } else { a }, v);
-            }
+            0x93 => { let base = self.zp16(arg as u8, 0); self.store_high(op, base); }
+            0x9B | 0x9C | 0x9E | 0x9F => self.store_high(op, arg),
             // shortcut: the unstable XAA acts as NOP, add if a game needs it.
             0x8B | 0x89 => {}
             0xEB => { self.adc(!(arg as u8)); }

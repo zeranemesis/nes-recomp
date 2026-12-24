@@ -66,6 +66,7 @@ impl Nes {
                         self.uneven = [0; 2];
                     }
                     self.frame += 1;
+                    self.halt[0] = true;
                     self.status |= 0x80;
                     if self.ctrl & 0x80 != 0 {
                         self.nmi = true;

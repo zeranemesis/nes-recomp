@@ -1,9 +1,15 @@
 //! NES runtime shared by every recompiled game.
-//! Everything but the block dispatcher is `const fn`, so `selftest` runs inside rustc.
-use std::collections::BTreeSet;
+//! Everything but the native code is `const fn`, so `selftest` runs inside rustc.
 
 mod apu;
-mod bench;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod bench;
+#[cfg(not(target_arch = "wasm32"))]
+mod asm;
+#[cfg(not(target_arch = "wasm32"))]
+mod blocks;
+#[cfg(not(target_arch = "wasm32"))]
+mod jit;
 mod cpu;
 mod boards;
 #[cfg(any(windows, test))]
@@ -31,14 +37,21 @@ mod unlicensed;
 // Evaluated by `cargo check` and debug builds only: they would slow down every game build.
 #[cfg(debug_assertions)]
 mod selftest;
+#[cfg(test)]
+mod check;
 pub mod ui;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use win::{launcher, Tools};
+pub use win::{direct, launcher};
+#[cfg(not(target_arch = "wasm32"))]
+pub use jit::Table;
+/// No native code in a sandbox.
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+pub struct Table;
 
 pub use apu::SAMPLE_RATE;
-pub use cpu::{cycles, len, mode, official, REL};
 
 /// Framebuffer width: 16:9 at 240 lines is 426.7, rounded up to a 4-byte stride.
 pub const W: usize = 428;
@@ -50,13 +63,6 @@ pub const M: usize = (W - 256) / 2;
 pub const COPIER: u16 = 0xFFFF;
 /// Longest block, in cycles: shorter than a scanline, so that a block never runs past two events.
 pub const MAX_CYCLES: u64 = 100;
-
-pub type Block = fn(&mut Nes);
-/// (PRG offset, longest time in cycles, code). The same block serves wherever the game puts its bank.
-/// The last two: length in bytes, and its instructions one by one, for those next to an event.
-pub type Entry = (u32, u8, Block, u8, One);
-/// Runs the instruction at `pc`; same result as `Nes::step`.
-pub type One = fn(&mut Nes) -> u16;
 
 crate::state::fields!(Band: start sx sy wy world scrolled left; );
 /// Consecutive lines sharing one horizontal scroll: playfield, status bar, parallax layer...
@@ -77,10 +83,13 @@ const WRAM: usize = 0x10000;
 /// Largest cartridge RAM for patterns.
 const CHR_RAM: usize = 0x10000;
 
-crate::state::fields!(Nes: a x y sp pc nr zr c v i d cyc next limit ev_at timer_at timer_every low sub wide_regs m5 m5_line m5_status m5_mul chr_b count count_from count_mask counting nt_from chr_off ee steps nmi irq late_at sei_at apu ram wram wmap ram_len chr_ram prg_map chr_map nt mapper four battery mr msel mshift mlast irq_latch irq_cnt irq_reload irq_en a12 vram pal oam ctrl mask status oam_addr buf bus bus_at va ta fx line_fx latch ev frame_start frame tags rows cur cur_n old old_n epoch hit_x pad shift strobe device tint aim trigger keys code serial device_row device_half device_out pal50 dendy boost extra hold unheard seen_at seen open uneven on_line oam_new tall tiles cells cells_for cells_stale; prg chr lines fb pcm pcm_len scout);
+crate::state::fields!(Nes: a x y sp pc nr zr c v i d cyc next limit ev_at timer_at timer_every low sub wide_regs m5 m5_line m5_status m5_mul chr_b count count_from count_mask counting nt_from chr_off ee steps nmi irq late_at sei_at apu ram wram wmap ram_len chr_ram prg_map chr_map nt mapper four battery mr msel mshift mlast irq_latch irq_cnt irq_reload irq_en a12 vram pal oam ctrl mask status oam_addr buf bus bus_at va ta fx line_fx latch ev frame_start frame tags rows cur cur_n old old_n epoch hit_x pad shift strobe device tint aim trigger keys code serial device_row device_half device_out pal50 dendy boost extra hold unheard seen_at seen open uneven on_line oam_new tall tiles cells cells_for cells_stale; prg chr lines fb pcm pcm_len scout halt);
+/// In the order written: the native code wants the first ones close, and `nmi`, `irq` and `halt` together.
+#[repr(C)]
 #[derive(Clone)]
 pub struct Nes {
     pub a: u8, pub x: u8, pub y: u8, pub sp: u8, pub pc: u16,
+    /// Sign in bit 7 of `nr`; `zr` is 0 when Z is set.
     nr: u8, zr: u8, c: u8, v: u8, i: u8, d: u8,
     /// CPU clock, the clock of the next PPU event, and the one from which blocks may not start.
     pub cyc: u64, next: u64, limit: u64,
@@ -92,10 +101,10 @@ pub struct Nes {
     count: u16, count_from: u64, count_mask: u16, counting: bool,
     /// ROM bank copied into each of the four extra nametable pages.
     nt_from: [u16; 4], chr_off: bool, ee: boards::Eeprom,
-    /// Instructions left to the interpreter: next to an event, ROM code without a block, code in RAM.
-    pub steps: [u64; 3],
-    /// Interrupt lines: 1 = MMC3/MMC5, 2 = APU frame, 4 = DMC, 8 = cartridge timer.
-    nmi: bool, irq: u8,
+    /// Unused, kept so that the states saved by 0.1.0 still load.
+    steps: [u64; 3],
+    /// Interrupt lines: 1 = MMC3/MMC5, 2 = APU frame, 4 = DMC, 8 = cartridge timer. `halt`: the picture is complete, native code stops there.
+    nmi: bool, irq: u8, halt: [bool; 2],
     /// Clock at which the game allowed interrupts: one more instruction runs before any is taken.
     late_at: u64,
     /// Clock at which the game forbade them, one instruction too late for the one that was waiting.
@@ -216,72 +225,11 @@ pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
         region: if nes2 { rom[12] & 3 } else { rom[9] & 1 }, device: if nes2 { rom[15] & 0x3F } else { devices::PADS }, ram: if bare { 0 } else { ram.next_power_of_two().clamp(0x2000, WRAM) } })
 }
 
-/// Blocks by PRG offset, with their longest time.
-/// The code in RAM comes after the ROM: see `place`.
-#[derive(Default)]
-pub struct Table { first: Vec<Option<(u8, Block)>>, inside: Vec<Option<One>> }
-impl Table {
-    pub fn new(size: usize, blocks: &[Entry]) -> Table {
-        let mut t = Table { first: vec![None; size + 0x2800], inside: vec![None; size + 0x2800] };
-        for &(off, time, f, len, one) in blocks {
-            for k in 0..len as usize { if let Some(i) = t.inside.get_mut(off as usize + k) { *i = Some(one); } }
-            t.first[off as usize] = Some((time, f));
-        }
-        t
-    }
-    /// Drops the blocks that may hold this byte of the program, now changed: none is longer than 96.
-    pub(crate) fn forget(&mut self, at: usize) {
-        for o in at.saturating_sub(95)..=at { self.first[o] = None; }
-        let end = (at + 96).min(self.inside.len());
-        self.inside[at.saturating_sub(95)..end].fill(None);
-    }
-    pub fn misses(&self) -> Misses { Misses { rom: vec![0; self.first.len()], ram: BTreeSet::new() } }
-}
 /// Rank of an address of RAM, console's then cartridge's, among the blocks that follow the ROM.
 pub const fn place(pc: u16) -> usize { match pc { 0..=0x7FF => pc as usize, 0x6000..=0x7FFF => pc as usize - 0x5800, _ => usize::MAX >> 1 } }
 
-/// Code seen in RAM: address and bytes, up to the instruction that leaves.
-pub type Loose = BTreeSet<(u16, Vec<u8>)>;
-/// Code met without a block. In ROM, one bit for each 8K window it was seen in, and `RAN` for each instruction.
-pub const RAN: u8 = 0x80;
-#[derive(Default)]
-pub struct Misses { pub rom: Vec<u8>, pub ram: Loose }
-impl Misses {
-    // shortcut: 64 versions of the code at one address, raise it if a game loads more there.
-    fn note(&mut self, pc: u16, memory: &[u8]) {
-        let (mut end, mut ops) = (0, vec![]);
-        while end < 250 {
-            let Some(&op) = memory.get(end) else { break };
-            if !official(op) || end + len(op) as usize > memory.len() { break; }
-            ops.push((end, op));
-            end += len(op) as usize;
-            if ends(op) { break; }
-        }
-        // Code without a jump for longer than that: the rest is another piece.
-        if end >= 250 && !ops.last().is_some_and(|o| ends(o.1)) { self.note(pc.wrapping_add(end as u16), &memory[end..]); }
-        let known: Vec<_> = self.ram.range((pc, vec![])..(pc + 1, vec![])).map(|v| &v.1).collect();
-        let same: Vec<_> = known.iter().filter(|v| v.len() == end && ops.iter().all(|&(at, op)| v[at] == op)).collect();
-        // Kept only if it shows one more operand that moves.
-        let new = (0..end).any(|k| same.iter().all(|v| v[k] == same[0][k] && v[k] != memory[k]));
-        if new && known.len() < 64 { self.ram.insert((pc, memory[..end].to_vec())); }
-    }
-    /// As kept in `misses.txt`.
-    pub fn lines(&self) -> String {
-        let rom = missed(&self.rom).map(|(o, pc)| format!("{o:x} {pc:x}\n"));
-        rom.chain(self.ram.iter().map(|(pc, code)| format!("r{pc:x} {}\n", code.iter().map(|b| format!("{b:02x}")).collect::<String>()))).collect()
-    }
-}
-/// Never falls through.
-pub const fn ends(op: u8) -> bool { matches!(op, 0x00 | 0x20 | 0x40 | 0x4C | 0x60 | 0x6C) }
-/// Offsets and addresses noted by `run_frame`.
-pub fn missed(miss: &[u8]) -> impl Iterator<Item = (usize, u16)> + '_ {
-    miss.iter().enumerate().filter(|m| *m.1 != 0)
-        .flat_map(|(o, &m)| (0..4).filter(move |s| m >> s & 1 != 0).map(move |s| (o, 0x8000 | s << 13 | (o & 0x1FFF) as u16)))
-}
-
-pub fn load(rom: &'static [u8], blocks: &[Entry]) -> Result<(Box<Nes>, Table), String> {
+pub fn load(rom: &'static [u8]) -> Result<Box<Nes>, String> {
     let r = parse(rom)?;
-    let table = Table::new(r.prg.len(), blocks);
     let mut n = Box::new(Nes::new(r.prg, r.chr, r.mapper, r.flags));
     if n.ram_len == 0x2000 { n.ram_len = r.ram; }
     if r.ram == 0 { n.wmap = WRAM; }
@@ -293,27 +241,12 @@ pub fn load(rom: &'static [u8], blocks: &[Entry]) -> Result<(Box<Nes>, Table), S
     if r.prg.get(0x8C80..0x8C84) == Some(&[0xBD, 0x61, 0x82, 0x60]) { n.wram[..0x1000].fill(0xFF); }
     // Minna no Taabou reads a list in RAM before writing it, and hangs unless it finds an end mark: a cold console holds zeros and ones.
     if r.prg.get(0x24E0..0x24E8) == Some(&[0xAC, 0x02, 0x20, 0xA5, 0x10, 0xD0, 0x05, 0xA9]) { for (i, b) in n.ram.iter_mut().enumerate() { if i & 4 != 0 { *b = 0xFF; } } }
-    Ok((n, table))
+    Ok(n)
 }
-
-/// Entry point of a game: a window, or `--bench <frames> [image.bmp]` without one.
-pub fn run(rom: &'static [u8], blocks: &[Entry], title: &str) { with_room(|| run_here(rom, blocks, title)) }
 
 /// The console is built on the stack before moving to the heap: more than the 1 MB that Windows gives.
 pub fn with_room<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|s| std::thread::Builder::new().stack_size(16 << 20).spawn_scoped(s, f).expect("memoire").join().expect("arret imprevu"))
-}
-
-fn run_here(rom: &'static [u8], blocks: &[Entry], title: &str) {
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(1).is_some_and(|a| a == "--bench") {
-        let frames = args.get(2).and_then(|f| f.parse().ok()).unwrap_or(3600);
-        return bench::run(rom, blocks, frames, args.get(3).map(String::as_str));
-    }
-    #[cfg(windows)]
-    win::run(rom, blocks, title);
-    #[cfg(not(windows))]
-    eprintln!("{title}: seul --bench est disponible hors de Windows");
 }
 
 #[rustfmt::skip]
@@ -331,7 +264,7 @@ impl Nes {
             cyc: 7, next: 0, limit: 0, ev_at: 0, timer_at: u64::MAX, timer_every: 0,
             low: Nes::low_registers(mapper) || matches!(mapper, 268 | 515 | 547 | 16 | 34 | 37 | 47 | 80 | 82 | 86 | 87 | 140 | 157 | 159 | 184 | 207), sub: (flags >> 8) as u8,
             count: 0, count_from: 0, count_mask: 0xFFFF, counting: false, nt_from: [u16::MAX; 4], chr_off: false, ee: boards::Eeprom::NEW,
-            wide_regs: [0; 8], m5: [0; 64], m5_line: 0, m5_status: 0, m5_mul: [0; 2], chr_b: [0; 8], nmi: false, irq: 0, late_at: 0, sei_at: 0, steps: [0; 3],
+            wide_regs: [0; 8], m5: [0; 64], m5_line: 0, m5_status: 0, m5_mul: [0; 2], chr_b: [0; 8], nmi: false, irq: 0, halt: [false; 2], late_at: 0, sei_at: 0, steps: [0; 3],
             apu: apu::Apu::new(), pcm: [0; 1024], pcm_len: 0,
             ram: [0; 0x800], wram: [0; WRAM], wmap: 0, ram_len: 0x2000, prg, chr, chr_ram: [0; CHR_RAM],
             prg_map: [0; 4], chr_map: [0; 8], nt: [0; 4],
@@ -403,8 +336,6 @@ impl Nes {
         self.wram[(a & 0x1FFF) as usize] = v;
     }
 
-    /// Operands rewritten by the game, for its code in RAM.
-    pub const fn rd8(&mut self, a: u16) -> u16 { self.rd(a) as u16 }
     pub const fn rd16(&mut self, a: u16) -> u16 { self.rd(a) as u16 | (self.rd(a.wrapping_add(1)) as u16) << 8 }
 
     #[inline(never)]
@@ -432,7 +363,7 @@ impl Nes {
         else if self.expansion() { self.mapper_wr(a, v); }
     }
 
-    /// Interrupts must land on the exact instruction: just before one may occur, the interpreter takes over.
+    /// Interrupts must land on the exact instruction: just before one may occur, instructions run one by one.
     pub(crate) const fn set_limit(&mut self) {
         let mmc3 = self.irq_en && (self.irq_cnt <= 1 || self.irq_reload || self.mapper == 5 && self.ev + 1 == self.m5_line as u16);
         let soon = self.ev == 240 || self.i == 0 && (mmc3 || self.timer_at <= self.next + MAX_CYCLES || self.apu_irq_at() <= self.next + MAX_CYCLES);
@@ -471,7 +402,7 @@ impl Nes {
     pub unsafe fn note_lines(&mut self, lines: Option<&mut [pack::Line; H]>) { self.lines = lines.map_or(std::ptr::null_mut(), |l| l.as_mut_ptr()); }
 
     /// RAM from this address to the end of its bank.
-    fn memory(&self, pc: u16) -> &[u8] {
+    pub(crate) fn memory(&self, pc: u16) -> &[u8] {
         let o = self.wmap + (pc & 0x1FFF) as usize;
         match pc { 0..=0x7FF => &self.ram[pc as usize..], 0x6000..=0x7FFF if o < WRAM => &self.wram[o..(o | 0x1FFF) + 1], _ => &[] }
     }
@@ -495,55 +426,31 @@ impl Nes {
     pub const fn service(&mut self) {
         self.sync();
         let due = self.nmi || self.irq != 0 && (self.i == 0 || self.sei_at == self.cyc);
-        if due && self.cyc == self.late_at { self.limit = 0; return; } // keeps blocks out: the interpreter runs that instruction
+        if due && self.cyc == self.late_at { self.limit = 0; return; } // keeps blocks out: that instruction runs alone
         if self.limit == 0 { self.set_limit(); }
         if self.nmi { self.nmi = false; self.interrupt(0xFFFA); }
         else if due { self.interrupt(0xFFFE); }
     }
 
-    /// Runs to the next vblank. `miss` receives the code entered without a block.
-    pub fn run_frame(&mut self, table: &Table, miss: &mut Misses) {
+    /// Runs to the next vblank.
+    pub fn run_frame(&mut self, table: &mut Table) {
+        self.frame_with(|n| {
+            #[cfg(not(target_arch = "wasm32"))]
+            table.run(n);
+            #[cfg(target_arch = "wasm32")]
+            { let _ = &table; n.step(); }
+        });
+    }
+    fn frame_with(&mut self, mut go: impl FnMut(&mut Nes)) {
         let f = self.frame;
-        // The last frame stopped anywhere, which is no block start either.
-        let (mut fallthrough, mut place_after) = (self.pc, None);
+        self.halt[0] = false;
         while self.frame == f {
             if !self.go() {
                 self.service();
                 // The frame, and its sound, end here whatever comes next.
                 if self.frame != f { break; }
             }
-            let pc = self.pc;
-            let mut why = 2;
-            let off = self.code_offset();
-            let ram = pc < 0x8000 && off >= self.prg.len();
-            // Beyond: cartridge RAM seen in the window of the ROM.
-            if ram || off < self.prg.len() {
-                if let Some(&(mut block)) = table.first.get(off) {
-                    // `limit` keeps room for the longest block: this one may be short enough. None at all if it is 0.
-                    if self.cyc < self.limit || self.limit != 0 && block.is_some_and(|b| self.cyc + b.0 as u64 <= self.next) {
-                        if let Some((_, b)) = block {
-                            let before = self.cyc;
-                            b(self);
-                            if self.cyc != before { continue; }
-                            block = None; // other code in RAM
-                        }
-                        why = 1 + ram as usize;
-                    } else { why = 0; }
-                    // Next to an event, the interpreter walks through the middle of a block.
-                    // The same address in another bank is new code all the same.
-                    if block.is_none() && (pc != fallthrough || place_after.is_some_and(|p| p != off)) {
-                        if ram { miss.note(pc, self.memory(pc)); } else { miss.rom[off] |= 1 << (pc >> 13 & 3); }
-                    }
-                    if block.is_none() { miss.rom[off] |= RAN; }
-                }
-            }
-            fallthrough = match table.inside.get(off) {
-                Some(Some(one)) => one(self),
-                _ => { self.steps[why] += 1; self.step() }
-            };
-            // Not after a jump, nor the return of an interrupt.
-            let len = fallthrough.wrapping_sub(pc) as usize;
-            place_after = if len <= 3 { Some(off + len) } else { None };
+            go(self);
         }
         self.mix();
     }

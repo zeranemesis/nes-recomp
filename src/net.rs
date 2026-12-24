@@ -267,8 +267,7 @@ fn both_games_stay_the_same() {
     prg[..program.len()].copy_from_slice(&program);
     prg[0x7FFC..0x7FFE].copy_from_slice(&[0, 0x80]);
     let mut n = Box::new(Nes::new(Box::leak(prg.into_boxed_slice()), &[], 0, 1));
-    let table = crate::Table::new(0x8000, &[]);
-    let mut miss = table.misses();
+    let mut table = crate::Table::default();
     let middle: [UdpSocket; 2] = std::array::from_fn(|_| { let s = UdpSocket::bind("127.0.0.1:0").unwrap(); s.set_nonblocking(true).unwrap(); s });
     // Free ports for both players.
     let ports: Vec<u16> = { let s: Vec<_> = (0..2).map(|_| UdpSocket::bind("0.0.0.0:0").unwrap()).collect(); s.iter().map(|s| s.local_addr().unwrap().port()).collect() };
@@ -282,9 +281,9 @@ fn both_games_stay_the_same() {
             seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
             match links[k].turn((seed >> 20) as u8 & 1) {
                 Turn::Go => {
-                    links[k].settle(&mut games[k], |n| n.run_frame(&table, &mut miss));
+                    links[k].settle(&mut games[k], |n| n.run_frame(&mut table));
                     n.clone_from(&games[k]);
-                    for p in links[k].guesses() { n.pad = p; n.run_frame(&table, &mut miss); guessed += 1; }
+                    for p in links[k].guesses() { n.pad = p; n.run_frame(&mut table); guessed += 1; }
                 }
                 Turn::Wait => {}
                 other => panic!("{other:?} a l'image {t}"),
