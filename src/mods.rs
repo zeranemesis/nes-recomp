@@ -502,7 +502,10 @@ mod tests {
         let mut kinds = vec![];
         for m in answer(&e, &dir, Ask::Mods, &crate::web::mods).unwrap().list {
             let Pick::Ask(files) = m.pick else { panic!() };
-            let p = answer(&e, &dir, files, &crate::web::mods).unwrap();
+            // What the site said, if it cannot be understood.
+            let said = std::cell::RefCell::new(String::new());
+            let get = |p: &str| { let d = crate::web::mods(p); *said.borrow_mut() = format!("{p}: {:?}", d.as_ref().map(|d| (d.len(), String::from_utf8_lossy(d).chars().take(3000).collect::<String>()))); d };
+            let p = answer(&e, &dir, files, &get).unwrap_or_else(|why| panic!("{why}: {}", said.borrow()));
             println!("{} | {} | {}", p.title, p.list[0].name, p.about.replace('\n', " / ").chars().take(90).collect::<String>());
             let kind = p.list[0].name.rsplit('.').next().unwrap_or("").to_string();
             // One of each kind is enough to know that it opens.
