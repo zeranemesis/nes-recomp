@@ -1,7 +1,7 @@
 //! Launcher, pause menu, saved states, achievements and settings.
 //! Nothing here depends on Windows, so that every screen can be drawn and tested anywhere.
 use crate::lang::{self, tr, trf};
-use crate::{cheats::{self, Cheat}, filter::{blend, names, palettes, share, Source}, mods::{self, Ask, Page as Mods, Pick}, net::{decode, CODE}, ra::Book, zip::Entry};
+use crate::{cheats::{self, Cheat}, filter::{blend, forces, names, palettes, share, Source}, mods::{self, Ask, Page as Mods, Pick}, net::{decode, CODE}, ra::Book, zip::Entry};
 use std::{collections::HashMap, path::{Path, PathBuf}};
 
 pub const W: usize = 640;
@@ -154,6 +154,12 @@ pub fn speeds() -> [(&'static str, u64); 3] { [(tr("D'ORIGINE", "DEFAULT"), 0), 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Waiting { pub user: String, pub id: u32, pub hash: String, pub when: u64 }
 
+/// How far a stick goes before it counts, in hundredths.
+pub const DEAD: [u8; 5] = [15, 25, 37, 50, 65];
+/// Where a game starts from: its beginning, a state of the player, or where it was left.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum From { Start, State, Left }
+
 /// What became of the texture pack of the game being played.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hd { Unknown, None, Bad, Ready }
@@ -169,6 +175,12 @@ pub struct Config {
     pub ahead: u8,
     /// Use the texture pack of the game; what became of it, never written.
     pub textures: bool, pub pack: Hd,
+    /// Number in `filter::forces`; dots all of the same size, even if the picture gets smaller; and the beam of a television, on a quick screen.
+    pub force: u8, pub exact: bool, pub beam: bool,
+    /// Voices a little apart, and how loud each is, 0 to 10: see `Console::voices`; sound with little delay.
+    pub stereo: bool, pub loud: [u8; 6], pub quick: bool,
+    /// Number in `DEAD`; games start again where they were left.
+    pub dead: u8, pub resume: bool,
     /// Pictures in step with the screen.
     pub sync: bool,
     /// Pause when another window comes to the front.
@@ -195,7 +207,7 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Config {
-        Config { dir: PathBuf::new(), full: true, wide: true, filter: 1, palette: 0, speed: 0, fast: 1, ahead: 1, textures: true, pack: Hd::Unknown, sync: true, rest: true, border: false, english: lang::usual(), covers: true, volume: 10,
+        Config { dir: PathBuf::new(), full: true, wide: true, filter: 1, palette: 0, speed: 0, fast: 1, ahead: 1, textures: true, pack: Hd::Unknown, force: 2, exact: false, beam: false, stereo: false, loud: [10; 6], quick: true, dead: 2, resume: true, sync: true, rest: true, border: false, english: lang::usual(), covers: true, volume: 10,
             keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], pad: DEFAULT_PAD, own: None, favorites: vec![], recents: vec![], user: String::new(), token: String::new(), waiting: vec![], ask: None, said: String::new() }
     }
 }
@@ -203,7 +215,8 @@ impl Config {
     pub fn read(t: &str) -> Config { let mut c = Config::default(); c.apply(t); c }
     /// What a game may keep for itself.
     pub fn look(&self) -> String {
-        format!("large={}\nfiltre={}\nvitesse={}\ntextures={}\npalette={}\navance={}\n", self.wide as u8, self.filter, self.speed, self.textures as u8, self.palette, self.ahead)
+        format!("large={}\nfiltre={}\nvitesse={}\ntextures={}\npalette={}\navance={}\nlissage={}\nentiers={}\nfaisceau={}\nstereo={}\nvoix={}\n", self.wide as u8, self.filter, self.speed, self.textures as u8, self.palette, self.ahead,
+            self.force, self.exact as u8, self.beam as u8, self.stereo as u8, self.loud.map(|v| v.to_string()).join(" "))
     }
     pub fn apply(&mut self, t: &str) {
         let c = self;
@@ -219,6 +232,14 @@ impl Config {
                 "rapide" => c.fast = below(FAST.len(), 1),
                 "avance" => c.ahead = below(ahead().len(), 0),
                 "textures" => c.textures = v == "1",
+                "lissage" => c.force = below(forces().len(), 2),
+                "entiers" => c.exact = v == "1",
+                "faisceau" => c.beam = v == "1",
+                "stereo" => c.stereo = v == "1",
+                "voix" => if let Ok(l) = v.split(' ').filter_map(|k| k.parse().ok().filter(|&k| k <= 10)).collect::<Vec<u8>>().try_into() { c.loud = l; },
+                "son_court" => c.quick = v == "1",
+                "stick" => c.dead = below(DEAD.len(), 2),
+                "reprise" => c.resume = v == "1",
                 "synchro" => c.sync = v == "1",
                 "pause" => c.rest = v == "1",
                 "cadre" => c.border = v == "1",
@@ -240,8 +261,8 @@ impl Config {
     }
     pub fn write(&self) -> String {
         let keys = self.keys.map(|k| k.map(|k| k.to_string()).join(" "));
-        let mut t = format!("dossier={}\nplein_ecran={}\n{}rapide={}\nsynchro={}\npause={}\ncadre={}\nlangue={}\njaquettes={}\nvolume={}\ntouches={}\ntouches2={}\nmanette={}\ncompte={}\njeton={}\n", self.dir.display(), self.full as u8, self.look(), self.fast, self.sync as u8, self.rest as u8, self.border as u8,
-            if self.english { "en" } else { "fr" }, self.covers as u8, self.volume, keys[0], keys[1], self.pad.map(|k| k.to_string()).join(" "), self.user, self.token);
+        let mut t = format!("dossier={}\nplein_ecran={}\n{}rapide={}\nsynchro={}\npause={}\ncadre={}\nlangue={}\njaquettes={}\nvolume={}\nson_court={}\nstick={}\nreprise={}\ntouches={}\ntouches2={}\nmanette={}\ncompte={}\njeton={}\n", self.dir.display(), self.full as u8, self.look(), self.fast, self.sync as u8, self.rest as u8, self.border as u8,
+            if self.english { "en" } else { "fr" }, self.covers as u8, self.volume, self.quick as u8, self.dead, self.resume as u8, keys[0], keys[1], self.pad.map(|k| k.to_string()).join(" "), self.user, self.token);
         for f in &self.favorites { t += &format!("favori={f}\n"); }
         for r in &self.recents { t += &format!("recent={r}\n"); }
         for w in &self.waiting { t += &format!("attente={} {} {} {}\n", w.user, w.id, w.hash, w.when); }
@@ -258,11 +279,11 @@ fn turn(at: u8, n: usize, back: bool) -> u8 { ((at as usize + if back { n - 1 } 
 
 /// Settings shared by the launcher and the pause menu.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Page { Settings, Picture, Game, Controls, Keys(usize), Pad, Account, Help }
+enum Page { Settings, Picture, Sound, Game, Controls, Keys(usize), Pad, Account, Help }
 impl Page {
     fn title(self) -> &'static str {
         match self {
-            Page::Settings => tr("REGLAGES", "SETTINGS"), Page::Picture => tr("IMAGE", "PICTURE"), Page::Game => tr("DEROULEMENT DU JEU", "GAMEPLAY"), Page::Controls => tr("COMMANDES", "CONTROLS"),
+            Page::Settings => tr("REGLAGES", "SETTINGS"), Page::Picture => tr("IMAGE", "PICTURE"), Page::Sound => tr("SON", "SOUND"), Page::Game => tr("DEROULEMENT DU JEU", "GAMEPLAY"), Page::Controls => tr("COMMANDES", "CONTROLS"),
             Page::Keys(0) => tr("TOUCHES DU JOUEUR 1", "KEYS OF PLAYER 1"), Page::Keys(_) => tr("TOUCHES DU JOUEUR 2", "KEYS OF PLAYER 2"), Page::Pad => tr("MANETTE: XBOX / AUTRES", "PAD: XBOX / OTHERS"),
             Page::Account => "RETROACHIEVEMENTS", Page::Help => tr("AUTRES COMMANDES", "OTHER CONTROLS"),
         }
@@ -271,31 +292,36 @@ impl Page {
     fn rows(self, c: &Config) -> Vec<Set> {
         use Set::*;
         match self {
-            Page::Settings => { let mut l = vec![Full, Volume, Go(Page::Picture), Go(Page::Game), Go(Page::Controls), Go(Page::Account), Covers, Language, Reset]; if c.own.is_some() { l.push(Own); } l }
-            Page::Picture => vec![Wide, Filter, Palette, Textures, Sync, Border],
-            Page::Game => vec![Speed, Ahead, Fast, Rest],
-            Page::Controls => vec![Go(Page::Keys(0)), Go(Page::Keys(1)), Go(Page::Pad), Go(Page::Help)],
+            Page::Settings => { let mut l = vec![Full, Volume, Go(Page::Picture), Go(Page::Sound), Go(Page::Game), Go(Page::Controls), Go(Page::Account), Covers, Language, Reset]; if c.own.is_some() { l.push(Own); } l }
+            Page::Picture => vec![Wide, Filter, Force, Exact, Palette, Textures, Sync, Beam, Border],
+            Page::Sound => vec![Stereo, Quick, Loud(0), Loud(1), Loud(2), Loud(3), Loud(4), Loud(5)],
+            Page::Game => vec![Resume, Speed, Ahead, Fast, Rest],
+            Page::Controls => vec![Go(Page::Keys(0)), Go(Page::Keys(1)), Go(Page::Pad), Dead, Go(Page::Help)],
             _ => vec![],
         }
     }
 }
 /// What a line of the settings changes, or the page it opens.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Set { Full, Volume, Wide, Filter, Palette, Textures, Sync, Border, Speed, Ahead, Fast, Rest, Covers, Language, Reset, Own, Go(Page) }
+enum Set { Full, Volume, Wide, Filter, Force, Exact, Beam, Stereo, Quick, Loud(usize), Dead, Resume, Palette, Textures, Sync, Border, Speed, Ahead, Fast, Rest, Covers, Language, Reset, Own, Go(Page) }
 impl Set {
     fn name(self) -> &'static str {
         match self {
             Set::Full => tr("PLEIN ECRAN", "FULL SCREEN"), Set::Volume => "VOLUME", Set::Wide => tr("16:9 ADAPTATIF", "ADAPTIVE 16:9"), Set::Filter => tr("FILTRE", "FILTER"), Set::Palette => tr("COULEURS", "COLORS"),
             Set::Textures => tr("TEXTURES HD", "HD TEXTURES"), Set::Sync => tr("IMAGE CALEE SUR L'ECRAN", "SYNC TO THE SCREEN"), Set::Border => tr("CADRE PISTOLET", "LIGHT GUN BORDER"), Set::Speed => tr("RALENTISSEMENTS", "SLOWDOWNS"),
+            Set::Force => tr("FORCE DU LISSAGE XBR", "XBR STRENGTH"), Set::Exact => tr("PIXELS TOUS IDENTIQUES", "EQUAL PIXELS"), Set::Beam => tr("MOUVEMENT NET (120 HZ ET +)", "CLEAR MOTION (120 HZ+)"),
+            Set::Stereo => tr("STEREO LEGERE", "LIGHT STEREO"), Set::Quick => tr("SON SANS RETARD", "SHORT SOUND DELAY"), Set::Dead => tr("ZONE MORTE DU STICK", "STICK DEAD ZONE"), Set::Resume => tr("REPRENDRE OU J'AI QUITTE", "RESUME WHERE I LEFT"),
+            Set::Loud(k) => [tr("VOIX 1 (CARRE)", "VOICE 1 (PULSE)"), tr("VOIX 2 (CARRE)", "VOICE 2 (PULSE)"), tr("BASSE (TRIANGLE)", "BASS (TRIANGLE)"), tr("BRUITS", "NOISE"), tr("ECHANTILLONS", "SAMPLES"), tr("PUCE DE LA CARTOUCHE", "CARTRIDGE CHIP")][k],
             Set::Ahead => tr("REPONSE", "RESPONSE"), Set::Fast => tr("AVANCE RAPIDE", "FAST FORWARD"), Set::Rest => tr("PAUSE HORS FENETRE", "PAUSE IN BACKGROUND"), Set::Covers => tr("JAQUETTES (INTERNET)", "COVERS (INTERNET)"),
             Set::Language => "LANGUE / LANGUAGE", Set::Reset => tr("REGLAGES D'ORIGINE", "DEFAULT SETTINGS"), Set::Own => tr("REGLAGES A PART", "OWN SETTINGS"), Set::Go(p) => p.title(),
         }
     }
     fn switch(self, c: &mut Config) -> Option<&mut bool> {
-        Some(match self { Set::Full => &mut c.full, Set::Wide => &mut c.wide, Set::Textures => &mut c.textures, Set::Sync => &mut c.sync, Set::Border => &mut c.border, Set::Rest => &mut c.rest, Set::Covers => &mut c.covers, Set::Own => c.own.as_mut()?, _ => return None })
+        Some(match self { Set::Full => &mut c.full, Set::Wide => &mut c.wide, Set::Textures => &mut c.textures, Set::Exact => &mut c.exact, Set::Beam => &mut c.beam, Set::Stereo => &mut c.stereo, Set::Quick => &mut c.quick, Set::Resume => &mut c.resume, Set::Sync => &mut c.sync, Set::Border => &mut c.border, Set::Rest => &mut c.rest, Set::Covers => &mut c.covers, Set::Own => c.own.as_mut()?, _ => return None })
     }
     fn value(self, c: &Config) -> String {
         match self {
+            Set::Force => forces()[c.force as usize].0.into(), Set::Dead => format!("{} %", DEAD[c.dead as usize]),
             Set::Filter => names()[c.filter as usize].into(), Set::Palette => palettes()[c.palette as usize].into(), Set::Speed => speeds()[c.speed as usize].0.into(), Set::Ahead => ahead()[c.ahead as usize].into(), Set::Fast => format!("X{}", FAST[c.fast as usize]),
             Set::Language => tr("FRANCAIS", "ENGLISH").into(), Set::Go(Page::Account) => if c.token.is_empty() { tr("NON CONNECTE", "NOT CONNECTED").into() } else { c.user.clone() }, Set::Go(_) => "...".into(),
             // Said beside the switch.
@@ -305,7 +331,9 @@ impl Set {
     }
     fn change(self, c: &mut Config, less: bool, ok: bool) {
         match self {
-            Set::Volume => c.volume = if less { c.volume.saturating_sub(1) } else if ok && c.volume == 10 { 0 } else { (c.volume + 1).min(10) },
+            Set::Volume | Set::Loud(_) => { let v = if let Set::Loud(k) = self { &mut c.loud[k] } else { &mut c.volume }; *v = if less { v.saturating_sub(1) } else if ok && *v == 10 { 0 } else { (*v + 1).min(10) }; }
+            Set::Force => c.force = turn(c.force, forces().len(), less),
+            Set::Dead => c.dead = turn(c.dead, DEAD.len(), less),
             Set::Filter => c.filter = turn(c.filter, names().len(), less),
             Set::Palette => c.palette = turn(c.palette, palettes().len(), less),
             Set::Speed => c.speed = turn(c.speed, speeds().len(), less),
@@ -313,7 +341,7 @@ impl Set {
             Set::Fast => c.fast = turn(c.fast, FAST.len(), less),
             Set::Language => { c.english = !c.english; lang::set(c.english); }
             // Neither the folder, nor the keys, nor the account.
-            Set::Reset => if ok { let d = Config::default(); c.apply(&d.look()); (c.volume, c.sync, c.border, c.fast, c.rest) = (d.volume, d.sync, d.border, d.fast, d.rest); },
+            Set::Reset => if ok { let d = Config::default(); c.apply(&d.look()); (c.volume, c.sync, c.border, c.fast, c.rest, c.quick, c.dead, c.resume) = (d.volume, d.sync, d.border, d.fast, d.rest, d.quick, d.dead, d.resume); },
             _ => if let Some(on) = self.switch(c) { *on = !*on; },
         }
     }
@@ -321,7 +349,7 @@ impl Set {
 /// `past`: where the pages before were left. `waiting`: for a key, or a button.
 struct Settings { page: Page, at: usize, past: Vec<(Page, usize)>, waiting: bool, user: String, pass: String }
 /// The other keys, on the keyboard and on the pad.
-fn help() -> [(&'static str, &'static str); 12] { [("MENU", tr("ECHAP", "ESC")), (tr("PLEIN ECRAN", "FULL SCREEN"), "F11"), (tr("SAUVER L'ETAT", "SAVE STATE"), "F5"), (tr("CHARGER L'ETAT", "LOAD STATE"), "F7"), (tr("CHANGER D'EMPLACEMENT", "NEXT STATE SLOT"), "F6"), (tr("CAPTURE D'ECRAN", "SCREENSHOT"), "F9"), (tr("AVANCE RAPIDE", "FAST FORWARD"), tr("TENIR TAB", "HOLD TAB")),
+fn help() -> [(&'static str, &'static str); 14] { [("MENU", tr("ECHAP", "ESC")), (tr("PLEIN ECRAN", "FULL SCREEN"), "F11"), (tr("SAUVER L'ETAT", "SAVE STATE"), "F5"), (tr("CHARGER L'ETAT", "LOAD STATE"), "F7"), (tr("CHANGER D'EMPLACEMENT", "NEXT STATE SLOT"), "F6"), (tr("CAPTURE D'ECRAN", "SCREENSHOT"), "F9"), (tr("AVANCE RAPIDE", "FAST FORWARD"), tr("TENIR TAB", "HOLD TAB")), (tr("RALENTI", "SLOW MOTION"), "F8"), (tr("IMAGE PAR IMAGE", "FRAME BY FRAME"), "F4"),
     (tr("REVENIR EN ARRIERE", "REWIND"), tr("TENIR RETOUR", "HOLD BACKSPACE")), (tr("MANETTE: MENU", "PAD: MENU"), "SELECT+START"), (tr("MANETTE: RAPIDE", "PAD: FAST FORWARD"), tr("GACHETTE DROITE", "RIGHT TRIGGER")), (tr("MANETTE: REVENIR", "PAD: REWIND"), tr("GACHETTE GAUCHE", "LEFT TRIGGER")), (tr("PISTOLET HORS ECRAN", "GUN OFF SCREEN"), tr("CLIC DROIT", "RIGHT CLICK"))] }
 
 impl Settings {
@@ -421,7 +449,7 @@ impl Settings {
                         round(s, x - 22, y, 22, 10, 5, if on { 0x4FB860 } else { GREY });
                         round(s, if on { x - 11 } else { x - 21 }, y + 1, 10, 8, 4, WHITE);
                     }
-                    if *r == Set::Volume { for k in 0..10 { let h = 1 + k * 7 / 9; rect(s, x - 58 + k * 6, y + 8 - h, 4, h + 1, if k < c.volume as i32 { GOLD } else { GREY }); } }
+                    if let Set::Volume | Set::Loud(_) = *r { let loud = if let Set::Loud(k) = *r { c.loud[k] } else { c.volume }; for k in 0..10 { let h = 1 + k * 7 / 9; rect(s, x - 58 + k * 6, y + 8 - h, 4, h + 1, if k < loud as i32 { GOLD } else { GREY }); } }
                 }
             }
         }
@@ -822,9 +850,11 @@ pub struct Game {
     pub entry: Entry,
     /// Has a saved state: only known for the selected game.
     pub state: bool,
+    /// Was left in the middle: known likewise.
+    pub left: bool,
 }
 #[derive(Clone, Copy)]
-enum Action { Play, Resume, Star, Mods, Online }
+enum Action { Play, Go, Resume, Star, Mods, Online }
 
 enum View { List, Actions(usize), Settings(Settings),
     /// An empty page: the answer is awaited. `sure`: asks before it deletes. `read`: lines already read of the description. `past`: pages to go back to.
@@ -833,7 +863,7 @@ enum View { List, Actions(usize), Settings(Settings),
     Online { game: Entry, local: Option<bool>, at: usize, code: String, typed: String, called: bool } }
 /// `Play`: from its saved state or not.
 #[derive(PartialEq, Debug)]
-pub enum Order { Nothing, Play(Entry, bool), Ask(Entry, Ask), Rescan, Quit,
+pub enum Order { Nothing, Play(Entry, From), Ask(Entry, Ask), Rescan, Quit,
     /// Looks for another player, on the local network or not; no longer; at this address.
     Online(Entry, bool), Alone, Call(std::net::SocketAddrV4) }
 
@@ -978,7 +1008,7 @@ impl Launcher {
     pub fn selected_mut(&mut self) -> Option<&mut Game> { self.shown.get(self.at).map(|&i| &mut self.games[i]) }
     /// What can be done with a game.
     fn actions(&self, g: &Game) -> Vec<(Action, &'static str)> {
-        let mut l = vec![(Action::Play, tr("JOUER", "PLAY"))];
+        let mut l = if g.left && self.cfg.resume { vec![(Action::Go, tr("REPRENDRE LA PARTIE", "CONTINUE THE GAME")), (Action::Play, tr("RECOMMENCER LE JEU", "START AGAIN"))] } else { vec![(Action::Play, tr("JOUER", "PLAY"))] };
         if g.state { l.push((Action::Resume, tr("REPRENDRE L'ETAT SAUVE", "RESUME SAVED STATE"))); }
         l.push((Action::Star, if self.cfg.favorites.contains(&g.entry.id()) { tr("RETIRER DES FAVORIS", "REMOVE FROM FAVORITES") } else { tr("AJOUTER AUX FAVORIS", "ADD TO FAVORITES") }));
         l.push((Action::Mods, tr("MODS ET TEXTURES HD...", "MODS AND HD TEXTURES...")));
@@ -1066,7 +1096,7 @@ impl Launcher {
                     self.status.clear();
                     let Some(mut entry) = self.shown.get(self.at).map(|&g| self.games[g].entry.clone()) else { self.view = View::List; return Order::Nothing };
                     match item.pick {
-                        Pick::Play(patch) => { self.view = View::List; self.played(entry.id()); entry.patch = Some(patch); return Order::Play(entry, false); }
+                        Pick::Play(patch) => { self.view = View::List; self.played(entry.id()); entry.patch = Some(patch); return Order::Play(entry, From::Start); }
                         Pick::Ask(ask) => {
                             let next = Mods { picture: if item.picture.is_empty() { page.picture.clone() } else { item.picture }, title: item.name, ..Mods::default() };
                             let mut past = std::mem::take(past);
@@ -1108,9 +1138,9 @@ impl Launcher {
                 if i.ok {
                     let action = list[k.min(list.len() - 1)].0;
                     match action {
-                        Action::Play | Action::Resume => {
+                        Action::Play | Action::Go | Action::Resume => {
                             self.played(id);
-                            return Order::Play(entry, matches!(action, Action::Resume));
+                            return Order::Play(entry, match action { Action::Go => From::Left, Action::Resume => From::State, _ => From::Start });
                         }
                         Action::Mods => self.view = View::Mods { page: mods::local(&entry, &self.mods), at: 0, sure: false, read: 0, past: vec![] },
                         Action::Online => { self.status.clear(); self.view = View::Online { game: entry, local: None, at: 0, code: String::new(), typed: String::new(), called: false }; }
@@ -1309,7 +1339,7 @@ mod tests {
     fn press(l: &mut Launcher, f: impl Fn(&mut Input)) -> Order { let mut i = Input::default(); f(&mut i); l.update(&i) }
     fn entry(n: &str, kind: u8) -> Entry { Entry { name: n.into(), kind, place: crate::zip::Place::File(n.into()), patch: None } }
     fn launcher() -> Launcher {
-        let g = |n: &str, k: u8| Game { entry: entry(n, k), state: false };
+        let g = |n: &str, k: u8| Game { entry: entry(n, k), state: false, left: false };
         Launcher::new(Config::default(), vec![g("Kirby", 0), g("Metroid Fusion", 0), g("Metroid II", 0), g("Zelda", 0)])
     }
     fn book() -> Book {
@@ -1324,12 +1354,12 @@ mod tests {
         assert_eq!(l.shown, [1, 2]);
         press(&mut l, |i| i.right = true);
         press(&mut l, |i| i.ok = true);
-        assert_eq!(press(&mut l, |i| i.ok = true), Order::Play(entry("Metroid II", 0), false));
+        assert_eq!(press(&mut l, |i| i.ok = true), Order::Play(entry("Metroid II", 0), From::Start));
         assert_eq!(l.cfg.recents, ["Metroid II"]);
         // A saved state adds a line below.
         l.selected_mut().unwrap().state = true;
         press(&mut l, |i| i.ok = true); press(&mut l, |i| i.down = true);
-        assert_eq!(press(&mut l, |i| i.ok = true), Order::Play(entry("Metroid II", 0), true));
+        assert_eq!(press(&mut l, |i| i.ok = true), Order::Play(entry("Metroid II", 0), From::State));
         // Escape clears the search before leaving.
         assert_eq!(press(&mut l, |i| i.back = true), Order::Nothing);
         assert_eq!((l.shown.len(), press(&mut l, |i| i.back = true)), (4, Order::Quit));
@@ -1364,7 +1394,7 @@ mod tests {
         assert!(l.status.starts_with("CE MOD EST"));
         press(&mut l, |i| i.down = true);
         press(&mut l, |i| i.down = true);
-        let Order::Play(e, false) = press(&mut l, |i| i.ok = true) else { panic!() };
+        let Order::Play(e, From::Start) = press(&mut l, |i| i.ok = true) else { panic!() };
         assert_eq!((e.id().as_str(), &l.cfg.recents[..]), ("Kirby + Kirby - Bleu", &["Kirby".to_string()][..]));
         // An answer that comes too late, then a refusal.
         l.found(Err("tard".into()));
@@ -1400,7 +1430,7 @@ mod tests {
         for _ in 0..3 { press(&mut c, |i| i.up = true); } press(&mut c, |i| i.ok = true); // settings
         press(&mut c, |i| i.ok = true); // in a window
         press(&mut c, |i| i.down = true); press(&mut c, |i| i.left = true); // volume
-        for _ in 0..3 { press(&mut c, |i| i.down = true); }
+        for _ in 0..4 { press(&mut c, |i| i.down = true); }
         press(&mut c, |i| i.ok = true); press(&mut c, |i| i.ok = true); // controls, keys of the first player
         press(&mut c, |i| i.ok = true); press(&mut c, |i| i.key = Some(0x51)); // A = Q
         press(&mut c, |i| i.back = true); press(&mut c, |i| i.back = true);
@@ -1421,16 +1451,17 @@ mod tests {
         (c.ask, c.said) = (None, String::new());
         (c.user, c.token) = ("Moi".into(), "abc".into());
         (c.palette, c.ahead, c.rest, c.border, c.wide, c.fast) = (2, 2, false, true, false, 2);
+        (c.force, c.exact, c.beam, c.stereo, c.loud, c.quick, c.dead, c.resume) = (0, true, true, true, [10, 9, 0, 3, 10, 5], false, 4, false);
         c.waiting.push(Waiting { user: "Moi".into(), id: 5, hash: "ff".into(), when: 9 });
         assert_eq!(Config::read(&c.write()), c);
         // The settings of a game replace its own share only.
         let mut game = Config { volume: 3, ..Config::default() };
         game.apply(&c.look());
-        assert!(game.palette == 2 && game.ahead == 2 && !game.wide && game.volume == 3 && game.rest);
+        assert!(game.palette == 2 && game.ahead == 2 && !game.wide && game.volume == 3 && game.rest && game.loud == c.loud && game.quick);
         // Every page can be drawn; everything but the keys and the account goes back as it was.
-        for english in [false, true] { lang::set(english); for page in [Page::Settings, Page::Picture, Page::Game, Page::Controls, Page::Keys(1), Page::Pad, Page::Account, Page::Help] { Settings { page, ..Settings::new() }.draw(&mut blank(), &Config { own: Some(true), pack: Hd::Bad, ..c.clone() }, 0); } }
+        for english in [false, true] { lang::set(english); for page in [Page::Settings, Page::Picture, Page::Sound, Page::Game, Page::Controls, Page::Keys(1), Page::Pad, Page::Account, Page::Help] { Settings { page, ..Settings::new() }.draw(&mut blank(), &Config { own: Some(true), pack: Hd::Bad, ..c.clone() }, 0); } }
         Set::Reset.change(&mut c, false, true);
-        assert!(c.look() == Config::default().look() && c.token == "abc" && c.keys[0][0] == 0x51);
+        assert!(c.look() == Config::default().look() && c.quick && c.resume && c.token == "abc" && c.keys[0][0] == 0x51);
     }
 
     #[test]

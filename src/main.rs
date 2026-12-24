@@ -7,8 +7,7 @@ fn main() {
     nes_recomp::with_room(|| match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--bench", rom, n] => nes_recomp::bench::run(rom, n.parse().unwrap_or(3600), None),
         ["--bench", rom, n, out] => nes_recomp::bench::run(rom, n.parse().unwrap_or(3600), Some(out)),
-        ["--window", rom] => measure(rom, 600),
-        ["--window", rom, n] => measure(rom, n.parse().unwrap_or(600)),
+        ["--window", rom, ref rest @ ..] => measure(rom, rest),
         [path, ..] => play(Path::new(path)),
         [] => launch(),
     });
@@ -18,10 +17,14 @@ fn play(rom: &Path) { nes_recomp::watch(); nes_recomp::direct(rom) }
 #[cfg(windows)]
 fn launch() { nes_recomp::watch(); nes_recomp::launcher(None) }
 #[cfg(windows)]
-fn measure(rom: &str, n: u32) { nes_recomp::watch(); nes_recomp::measure(Path::new(rom), n) }
+fn measure(rom: &str, rest: &[&str]) {
+    nes_recomp::watch();
+    let number = |k: usize| rest.get(k).and_then(|n| n.parse::<u32>().ok());
+    nes_recomp::measure(Path::new(rom), number(0).unwrap_or(600), number(1).map(|f| f as u8), rest.contains(&"sync"), rest.contains(&"card"), rest.contains(&"beam"))
+}
 #[cfg(not(windows))]
 fn play(_: &Path) { launch() }
 #[cfg(not(windows))]
-fn measure(_: &str, _: u32) { launch() }
+fn measure(_: &str, _: &[&str]) { launch() }
 #[cfg(not(windows))]
 fn launch() { eprintln!("Hors de Windows : nes-recomp --bench jeu.nes images [image.bmp]"); }

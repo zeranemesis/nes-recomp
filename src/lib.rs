@@ -35,6 +35,8 @@ mod console;
 #[cfg(windows)]
 mod crash;
 #[cfg(windows)]
+mod audio;
+#[cfg(windows)]
 mod image;
 #[cfg(windows)]
 mod mods;

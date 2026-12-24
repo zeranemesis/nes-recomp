@@ -19,6 +19,8 @@ pub struct Console {
     pub wide: usize,
 }
 
+fn heard(n: &Nes) -> Vec<[i16; 2]> { if n.apu.stage.on { n.apu.stage.pcm[..n.pcm_len].to_vec() } else { n.pcm[..n.pcm_len].iter().map(|&s| [s; 2]).collect() } }
+
 /// What a sandwich of borrows would forbid: the codes held in memory, before each picture.
 fn hold(pokes: &[Poke], n: &mut Nes) {
     for p in pokes.iter().filter(|p| p.at < 0x8000) {
@@ -42,7 +44,15 @@ impl Console {
         if let Some(p) = &mut self.pack { p.renew(); }
     }
     pub fn period(&self) -> Duration { Duration::from_nanos(if self.n.pal50 { 19_997_194 } else { 16_639_267 }) } // 50.007 and 60.0988 Hz
-    pub fn pcm(&self) -> &[i16] { &self.n.pcm[..self.n.pcm_len] }
+    /// Sound of the last picture, left and right.
+    pub fn pcm(&self) -> Vec<[i16; 2]> { heard(&self.n) }
+    /// How loud each voice is, 0 to 10, and whether they are a little apart.
+    pub fn voices(&mut self, loud: [u8; 6], stereo: bool) {
+        const APART: [[i32; 2]; 6] = [[320, 192], [192, 320], [256, 256], [224, 288], [256, 256], [288, 224]];
+        let s = &mut self.n.apu.stage;
+        s.on = stereo || loud != [10; 6];
+        s.gains = std::array::from_fn(|k| (if stereo { APART[k] } else { [256; 2] }).map(|g| g * loud[k] as i32 / 10));
+    }
     /// Memory kept by the battery.
     pub fn battery(&mut self) -> &mut [u8] { let n = if self.n.battery { self.n.ram_len } else { 0 }; &mut self.n.wram[..n] }
     /// What the processor would read there, without touching anything: for the achievements.
@@ -98,7 +108,7 @@ impl Console {
     /// Goes on from what `agree` showed.
     pub fn adopt(&mut self) { if let Some(a) = &self.ahead { self.n.as_mut().clone_from(a); } }
     /// Sound of the last picture of `agree`.
-    pub fn foreseen(&self) -> &[i16] { self.ahead.as_ref().map_or(&[], |a| &a.pcm[..a.pcm_len]) }
+    pub fn foreseen(&self) -> Vec<[i16; 2]> { self.ahead.as_ref().map_or(vec![], |a| heard(a)) }
     fn copy(&mut self) { match &mut self.ahead { Some(a) => a.as_mut().clone_from(&self.n), None => self.ahead = Some(self.n.clone()) } }
     /// Lines are noted for the textures, by the console whose picture is shown.
     fn note(&mut self, ahead: bool) {

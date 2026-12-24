@@ -17,7 +17,9 @@ macro_rules! wide { ($(#[$m:meta])* $v:vis fn $name:ident($($a:ident: $t:ty),* $
 } }
 pub(crate) use wide;
 
-pub fn names() -> [&'static str; 4] { [tr("PIXELS NETS", "SHARP PIXELS"), tr("LISSE (XBR)", "SMOOTH (XBR)"), tr("TELE CATHODIQUE", "CRT TELEVISION"), tr("ECRAN LCD", "LCD SCREEN")] }
+pub fn names() -> [&'static str; 5] { [tr("PIXELS NETS", "SHARP PIXELS"), tr("LISSE (XBR)", "SMOOTH (XBR)"), tr("TELE CATHODIQUE", "CRT TELEVISION"), tr("ECRAN LCD", "LCD SCREEN"), tr("TELE BOMBEE", "CURVED TELEVISION")] }
+/// How much xBR smooths, out of 256: small letters suffer from too much.
+pub fn forces() -> [(&'static str, u32); 3] { [(tr("LEGER", "LIGHT"), 96), (tr("MOYEN", "MEDIUM"), 176), (tr("FORT", "STRONG"), 256)] }
 pub fn palettes() -> [&'static str; 4] { [tr("D'ORIGINE", "DEFAULT"), tr("VIVES", "VIVID"), tr("DOUCES", "SOFT"), "PALETTE.PAL"] }
 /// The colours of a palette; `file`: 64 times red, green and blue, for the last one.
 pub fn palette(which: u8, file: Option<&[u8]>) -> Option<[u32; 64]> {
@@ -42,9 +44,11 @@ fn tinted(base: &[u32; 64], tint: usize, c: usize) -> u32 {
 /// A palette under each of the eight emphases.
 pub fn shades(base: &[u32; 64]) -> [[u32; 64]; 8] { std::array::from_fn(|t| std::array::from_fn(|c| tinted(base, t, c))) }
 
-const SMOOTH: u8 = 1;
-const TUBE: u8 = 2;
-const GRID: u8 = 3;
+pub const SMOOTH: u8 = 1;
+pub const TUBE: u8 = 2;
+pub const GRID: u8 = 3;
+/// On a graphics card only; otherwise the flat one.
+pub const CURVED: u8 = 4;
 
 /// A picture whose lines may hold more dots than their width: line `y` starts at `y * stride`, `scale` gives its dots
 /// for each column and its rows, `sub` apart.
@@ -99,20 +103,30 @@ pub fn share(out: &mut [u32], size: usize, f: impl Fn(usize, &mut [u32]) + Sync)
 }
 
 const PAD: usize = 2;
-#[derive(Default)]
 pub struct Filter {
+    /// See `forces`.
+    pub force: u32,
     /// One dot for each column, with two more on each side; then whether each line changed.
     from: Vec<u32>, new: Vec<u32>, changed: Vec<bool>, scale: Vec<(u8, u8)>,
     /// The picture before it is fitted to the window, then after, and what they were made for.
-    big: Vec<u32>, out: Vec<u32>, made: [usize; 6],
+    big: Vec<u32>, out: Vec<u32>, made: [usize; 7],
 }
+impl Default for Filter { fn default() -> Filter { Filter { force: 256, from: vec![], new: vec![], changed: vec![], scale: vec![], big: vec![], out: vec![], made: [0; 7] } } }
 
 impl Filter {
     /// Something was drawn over the last picture: the next one is made whole.
-    pub fn again(&mut self) { self.made = [0; 6]; }
+    pub fn again(&mut self) { self.made = [0; 7]; }
+    /// The picture alone for the graphics card, one dot for each column. None if some lines are finer.
+    pub fn plain(&mut self, s: &Source) -> Option<&[u32]> {
+        if s.scale[..s.h].iter().any(|&a| a != (1, 1)) { return None; }
+        self.new.clear();
+        for y in 0..s.h { self.new.extend_from_slice(s.row(y, 0)); }
+        Some(&self.new)
+    }
     /// The picture at the size of the window, `to`, or as large as 1440 lines: its width, height, and dots.
     pub fn apply(&mut self, kind: u8, s: &Source, to: (usize, usize)) -> (usize, usize, &mut [u32]) {
         let (tw, th) = if to.1 > 1440 { (to.0 * 1440 / to.1, 1440) } else { (to.0.max(1), to.1.max(1)) };
+        let kind = if kind == CURVED { TUBE } else { kind };
         // Too small for lines to be seen.
         let kind = if kind == TUBE && th < 2 * s.h || kind == GRID && th < 3 * s.h { 0 } else { kind };
         let fine = |y: usize| s.scale[y] != (1, 1);
@@ -126,7 +140,8 @@ impl Filter {
             if a == 1 { self.new.extend_from_slice(row); } else { self.new.extend(row.iter().step_by(a)); }
             self.new.extend([row[row.len() - 1]; PAD]);
         }
-        let made = [kind as usize, s.w, s.h, k, tw, th];
+        let made = [kind as usize, s.w, s.h, k, tw, th, self.force as usize];
+        let force = self.force;
         // shortcut: the grid is laid over whole pictures, to be laid line by line if it ever costs too much.
         let all = self.made != made || kind == GRID;
         self.made = made;
@@ -140,7 +155,7 @@ impl Filter {
             share(&mut self.big, s.w * k * k, |first, part| for (y, out) in part.chunks_exact_mut(s.w * k * k).enumerate() {
                 let y = first + y;
                 if !changed[y] { continue; }
-                if kind == SMOOTH && !fine(y) { smooth(&from[y * wide..(y + 2 * PAD + 1) * wide], wide, out); continue; }
+                if kind == SMOOTH && !fine(y) { smooth(&from[y * wide..(y + 2 * PAD + 1) * wide], wide, force, out); continue; }
                 let (a, b) = (s.scale[y].0 as usize, s.scale[y].1 as usize);
                 for (r, line) in out.chunks_exact_mut(s.w * k).enumerate() {
                     let row = s.row(y, r * b / k);
@@ -241,7 +256,7 @@ fn apart(a: u32, b: u32) -> u32 {
 }
 /// One line, four times larger, from itself and two more on each side. Hyllian's xBR: where a slanted edge passes, its
 /// corner takes the colour of the other side.
-fn smooth(near: &[u32], wide: usize, out: &mut [u32]) {
+fn smooth(near: &[u32], wide: usize, force: u32, out: &mut [u32]) {
     let d = apart;
     let like = |a: u32, b: u32| d(a, b) < 155;
     let w = wide - 2 * PAD;
@@ -259,7 +274,7 @@ fn smooth(near: &[u32], wide: usize, out: &mut [u32]) {
             let across = d(h, dd) + d(h, i5) + d(f, i4) + d(f, b) + 4 * d(e, i);
             if along > across { continue; }
             let ink = if d(e, f) <= d(e, h) { f } else { h };
-            let mut put = |k: usize, n: u32| { let o = &mut dots[CELLS[turn][k]]; *o = blend(*o, ink, n); };
+            let mut put = |k: usize, n: u32| { let o = &mut dots[CELLS[turn][k]]; *o = blend(*o, ink, n * force / 256); };
             let edge = along < across && (!like(f, b) && !like(h, dd) || like(e, i) && !like(f, i4) && !like(h, i5) || like(e, g) || like(e, c));
             if !edge { put(15, 128); continue; }
             let (ke, ki) = (d(f, g), d(h, c));
