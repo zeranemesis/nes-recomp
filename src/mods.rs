@@ -300,7 +300,8 @@ fn settle(from: &Path, to: &Path) -> Result<bool, String> {
 
 /// Runs away from the window: every step may take a while. `get`: a page of GameBanana, or a picture.
 pub fn answer(e: &Entry, dir: &Path, ask: Ask, get: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Page, String> {
-    let api = |path: &str| get(&format!("/apiv11/{path}")).and_then(|d| Json::read(&String::from_utf8_lossy(&d))).ok_or(tr("GAMEBANANA NE REPOND PAS", "GAMEBANANA DOES NOT ANSWER").to_string());
+    // The same page may be unreadable once, then fine: asked again.
+    let api = |path: &str| (0..2).find_map(|_| get(&format!("/apiv11/{path}")).and_then(|d| Json::read(&String::from_utf8_lossy(&d)))).ok_or(tr("GAMEBANANA NE REPOND PAS", "GAMEBANANA DOES NOT ANSWER").to_string());
     let picture = |r: &Json, large: bool| r.at("_aPreviewMedia").at("_aImages").list().first().and_then(|i| {
         let file = [if large { "_sFile530" } else { "_sFile220" }, "_sFile"].map(|k| i.at(k).text()).into_iter().find(|f| !f.is_empty())?;
         Some(format!("{}/{file}", i.at("_sBaseUrl").text().strip_prefix("https://images.gamebanana.com")?))
@@ -504,7 +505,7 @@ mod tests {
             let Pick::Ask(files) = m.pick else { panic!() };
             // What the site said, if it cannot be understood.
             let said = std::cell::RefCell::new(String::new());
-            let get = |p: &str| { let d = crate::web::mods(p); *said.borrow_mut() = format!("{p}: {:?}", d.as_ref().map(|d| (d.len(), String::from_utf8_lossy(d).chars().take(3000).collect::<String>()))); d };
+            let get = |p: &str| { let d = crate::web::mods(p); *said.borrow_mut() = format!("{p}: {:?}", d.as_ref().map(|d| (d.len(), String::from_utf8_lossy(&d[d.len().saturating_sub(5000)..]).into_owned()))); d };
             let p = answer(&e, &dir, files, &get).unwrap_or_else(|why| panic!("{why}: {}", said.borrow()));
             println!("{} | {} | {}", p.title, p.list[0].name, p.about.replace('\n', " / ").chars().take(90).collect::<String>());
             let kind = p.list[0].name.rsplit('.').next().unwrap_or("").to_string();
