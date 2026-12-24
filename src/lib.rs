@@ -166,7 +166,7 @@ pub fn repair(rom: &mut [u8]) {
     // The copier holds no game to start: it opens its menu instead.
     if parse(rom).is_ok_and(|r| r.mapper == COPIER) { rom[0x2622..0x2625].copy_from_slice(&[0x4C, 0x80, 0xFF]); }
     // Place, what is there now, first byte of what must be there.
-    const TRAPS: [&[(usize, [u8; 3], u8)]; 9] = [
+    const TRAPS: [&[(usize, [u8; 3], u8)]; 11] = [
         &[(0x3C7E2, [0xCF, 0x01, 0x09], 0x29)], // Final Fantasy (Japan)
         &[(0x3C7E0, [0xCF, 0x01, 0x09], 0x29)], // Final Fantasy (USA)
         &[(0x3C8C9, [0xCF, 0x01, 0x09], 0x29)], // Final Fantasy II
@@ -178,6 +178,8 @@ pub fn repair(rom: &mut [u8]) {
         &[(0xBF0E, [0x14, 0x8D, 0x03], 0x8D), (0xBF0F, [0x8D, 0x03, 0xA5], 0x02)], // AV Mei Shao Nv Zhan Shi: damaged, its eight other copies of this routine are not
         &[(0x1C0C8, [0xAD, 0xDA, 0x20], 0xE6), (0x1C0C9, [0xDA, 0x20, 0xE6], 0xFE), (0x1C0CB, [0xE6, 0xFE, 0x40], 0xAD), (0x1C0CC, [0xFE, 0x40, 0x20], 0xDA)], // Dash Yarou: when a pause ends, music before the wait for sprite 0; after it, it may last into the next picture and crash
         &[(0x1A9B, [0x03, 0x0A, 0x10], 0x03), (0x1A9E, [0x02, 0x18, 0x60], 0x00)], // Kyuukyoku Harikiri Koushien: with an empty battery, goes on instead of waiting for the reset button
+        &[(0x3CABD, [0x9D, 0x00, 0x05], 0xBD), (0x3CB40, [0x9D, 0x00, 0x05], 0xBD), (0x3DD8C, [0x9D, 0x00, 0x05], 0xBD), (0x3E331, [0x9D, 0x00, 0x05], 0xBD)], // Family School: a second player pressing when a game starts became an object without code, and crashed it
+        &[(0x198B3, [0xA9, 0x00, 0x85], 0x85), (0x198B4, [0x00, 0x85, 0x33], 0x32)], // Decathlon: after a game over, clears also the state that made the next game freeze
     ];
     for game in TRAPS {
         if game.iter().all(|(at, now, _)| rom.get(at + 16..at + 19) == Some(now)) { for (at, _, was) in game { rom[at + 16] = *was; } }
@@ -206,10 +208,12 @@ pub fn parse(rom: &[u8]) -> Result<Rom<'_>, String> {
     if c == p || (c - p) % 0x2000 != 0 || (e - c) % 0x400 != 0 || rom.len() < e { return Err("ROM tronquee".into()); }
     let size = |n: u8| if n == 0 { 0 } else { 64usize << n };
     let ram = if nes2 { size(rom[10] & 15) + size(rom[10] >> 4) } else { 0 };
+    // No RAM at all: only believed for the common boards, which put nothing else at $6000.
+    let bare = nes2 && ram == 0 && rom[6] & 6 == 0 && matches!(mapper, 0..=4 | 7 | 9 | 11 | 66 | 71 | 206);
     // Without a submapper, only Fire Hawk's board is guessed.
     let sub = if nes2 { rom[8] >> 4 } else { (mapper == 71) as u8 };
     Ok(Rom { prg: &rom[p..c], chr: &rom[c..e], mapper, flags: rom[6] as u16 | (sub as u16) << 8,
-        region: if nes2 { rom[12] & 3 } else { rom[9] & 1 }, device: if nes2 { rom[15] & 0x3F } else { devices::PADS }, ram: ram.next_power_of_two().clamp(0x2000, WRAM) })
+        region: if nes2 { rom[12] & 3 } else { rom[9] & 1 }, device: if nes2 { rom[15] & 0x3F } else { devices::PADS }, ram: if bare { 0 } else { ram.next_power_of_two().clamp(0x2000, WRAM) } })
 }
 
 /// Blocks by PRG offset, with their longest time.
@@ -280,8 +284,11 @@ pub fn load(rom: &'static [u8], blocks: &[Entry]) -> Result<(Box<Nes>, Table), S
     let table = Table::new(r.prg.len(), blocks);
     let mut n = Box::new(Nes::new(r.prg, r.chr, r.mapper, r.flags));
     if n.ram_len == 0x2000 { n.ram_len = r.ram; }
+    if r.ram == 0 { n.wmap = WRAM; }
     n.device = r.device;
-    n.region(r.region);
+    // Made for the consoles of Asia at 50 Hz, which its header does not say: it waits forever for sprite 0 on the others.
+    let asian = r.region == 2 && r.prg.get(0xEF..0xF6) == Some(&[0xAD, 0x02, 0x20, 0x29, 0x40, 0xF0, 0xF9]);
+    n.region(if asian { 3 } else { r.region });
     // The English texts of Kid Dracula are not in the file, its emulator brought them: empty ones let the game go on.
     if r.prg.get(0x8C80..0x8C84) == Some(&[0xBD, 0x61, 0x82, 0x60]) { n.wram[..0x1000].fill(0xFF); }
     // Minna no Taabou reads a list in RAM before writing it, and hangs unless it finds an end mark: a cold console holds zeros and ones.
@@ -396,7 +403,7 @@ impl Nes {
     const fn io_rd(&mut self, a: u16) -> u8 {
         if a == 0x4015 { return self.apu_status(); }
         if a >= 0x4020 && self.expansion() { return self.board_rd(a); }
-        if a != 0x4016 && a != 0x4017 { return 0; }
+        if a != 0x4016 && a != 0x4017 { return (a >> 8) as u8; } // nothing answers, see `low_rd`
         self.pads_rd((a & 1) as usize)
     }
 
@@ -444,7 +451,7 @@ impl Nes {
         let low = (self.pc & 0x1FFF) as usize;
         if self.pc >= 0x8000 { return self.prg_map[(self.pc >> 13 & 3) as usize] + low; }
         // A bank of the ROM shown in place of the cartridge RAM, but for the boards that put something else there: see `low_rd`.
-        if self.pc >= 0x6000 && self.wmap >= WRAM && !matches!(self.mapper, 16 | 157 | 159 | 188 | 515 | 547) { return (self.wmap - WRAM + low) % self.prg.len(); }
+        if self.pc >= 0x6000 && self.wmap >= WRAM && self.ram_len != 0 && !matches!(self.mapper, 16 | 157 | 159 | 188 | 515 | 547) { return (self.wmap - WRAM + low) % self.prg.len(); }
         self.prg.len() + place(self.pc)
     }
 

@@ -121,12 +121,14 @@ pub struct Config {
     pub ahead: u8,
     /// Pause when another window comes to the front.
     pub rest: bool,
+    /// White border around the light gun games: camera guns such as the Sinden look for it.
+    pub border: bool,
     /// In a game: whether it has settings of its own. Never written.
     pub own: Option<bool>,
     pub favorites: Vec<String>, pub recents: Vec<String>,
 }
 impl Default for Config {
-    fn default() -> Config { Config { dir: PathBuf::new(), full: false, wide: true, filter: 1, speed: 0, textures: true, pack: "OUI", volume: 10, keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], pad: DEFAULT_PAD, palette: 0, ahead: 1, rest: true, own: None, favorites: vec![], recents: vec![] } }
+    fn default() -> Config { Config { dir: PathBuf::new(), full: false, wide: true, filter: 1, speed: 0, textures: true, pack: "OUI", volume: 10, keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], pad: DEFAULT_PAD, palette: 0, ahead: 1, rest: true, border: false, own: None, favorites: vec![], recents: vec![] } }
 }
 impl Config {
     pub fn read(t: &str) -> Config { let mut c = Config::default(); c.apply(t); c }
@@ -153,6 +155,7 @@ impl Config {
                 "palette" => c.palette = v.parse().ok().filter(|&f| (f as usize) < PALETTES.len()).unwrap_or(0),
                 "avance" => c.ahead = v.parse().ok().filter(|&f| (f as usize) < AHEAD.len()).unwrap_or(0),
                 "pause" => c.rest = v == "1",
+                "cadre" => c.border = v == "1",
                 "favori" => c.favorites.push(v.into()),
                 "recent" => c.recents.push(v.into()),
                 _ => {}
@@ -162,7 +165,7 @@ impl Config {
     pub fn write(&self) -> String {
         let keys = self.keys.map(|k| k.map(|k| k.to_string()).join(" "));
         let mut t = format!("dossier={}\nplein_ecran={}\nlarge={}\nfiltre={}\nvitesse={}\ntextures={}\nvolume={}\ntouches={}\ntouches2={}\n", self.dir.display(), self.full as u8, self.wide as u8, self.filter, self.speed, self.textures as u8, self.volume, keys[0], keys[1]);
-        t += &format!("manette={}\npalette={}\navance={}\npause={}\n", self.pad.map(|k| k.to_string()).join(" "), self.palette, self.ahead, self.rest as u8);
+        t += &format!("manette={}\npalette={}\navance={}\npause={}\ncadre={}\n", self.pad.map(|k| k.to_string()).join(" "), self.palette, self.ahead, self.rest as u8, self.border as u8);
         for f in &self.favorites { t += &format!("favori={f}\n"); }
         for r in &self.recents { t += &format!("recent={r}\n"); }
         t
@@ -178,9 +181,9 @@ fn step(at: usize, n: usize, i: &Input) -> usize {
 #[derive(Clone, Copy, PartialEq)]
 enum Page { Settings, Keys(usize), Pad, Help }
 struct Settings { page: Page, at: usize, waiting: bool }
-const SETTINGS: usize = 13;
+const SETTINGS: usize = 14;
 /// Line of the keys of the first player; the second one, the pad and the help follow.
-const KEYS: usize = 9;
+const KEYS: usize = 10;
 const AHEAD: [&str; 3] = ["D'ORIGINE", "+1 IMAGE", "+2 IMAGES"];
 /// Saved states of a game.
 pub const SLOTS: usize = 4;
@@ -236,7 +239,8 @@ impl Settings {
                 6 => c.speed = turn(c.speed, SPEEDS.len(), less),
                 7 => c.ahead = turn(c.ahead, AHEAD.len(), less),
                 8 => c.rest = !c.rest,
-                12 => { if i.ok { self.page = Page::Help; } return false; }
+                9 => c.border = !c.border,
+                13 => { if i.ok { self.page = Page::Help; } return false; }
                 SETTINGS => c.own = c.own.map(|o| !o),
                 k => if i.ok { self.page = if k == KEYS + 2 { Page::Pad } else { Page::Keys(k - KEYS) }; self.at = 0; return false; },
             }
@@ -250,7 +254,7 @@ impl Settings {
                 ("IMAGE".into(), if c.wide { "16:9 ADAPTATIF" } else { "4:3 D'ORIGINE" }.into()),
                 ("FILTRE".into(), NAMES[c.filter as usize].into()), ("COULEURS".into(), PALETTES[c.palette as usize].into()), ("TEXTURES HD".into(), if c.textures { c.pack } else { "NON" }.into()),
                 ("RALENTISSEMENTS".into(), SPEEDS[c.speed as usize].0.into()),
-                ("REPONSE".into(), AHEAD[c.ahead as usize].into()), ("PAUSE HORS FENETRE".into(), if c.rest { "OUI" } else { "NON" }.into()), ("TOUCHES JOUEUR 1".into(), "...".into()), ("TOUCHES JOUEUR 2".into(), "...".into()), ("MANETTE".into(), "...".into()), ("AUTRES COMMANDES".into(), "...".into())].into_iter()
+                ("REPONSE".into(), AHEAD[c.ahead as usize].into()), ("PAUSE HORS FENETRE".into(), if c.rest { "OUI" } else { "NON" }.into()), ("CADRE PISTOLET".into(), if c.border { "OUI" } else { "NON" }.into()), ("TOUCHES JOUEUR 1".into(), "...".into()), ("TOUCHES JOUEUR 2".into(), "...".into()), ("MANETTE".into(), "...".into()), ("AUTRES COMMANDES".into(), "...".into())].into_iter()
                 .chain(c.own.map(|o| ("REGLAGES A PART".into(), if o { "OUI" } else { "NON" }.into()))).collect(),
             Page::Help => HELP.iter().map(|l| (l.0.into(), l.1.into())).collect(),
             Page::Pad => (0..4).map(|b| (BUTTONS[b].into(), if self.waiting && b == self.at { "APPUYEZ...".into() } else { pad_name(c.pad[b]) }))
@@ -989,7 +993,7 @@ mod tests {
         let mut s = Settings { page: Page::Pad, at: 1, waiting: true };
         s.update(&Input { pad: 0x8000, back: true, ..Default::default() }, &mut c);
         assert!(!s.waiting && c.pad[1] == 1 << 16 | 1 << 18 | 0x8000 && pad_name(c.pad[1]) == "Y / N1 N3");
-        (c.palette, c.ahead, c.rest) = (2, 2, false);
+        (c.palette, c.ahead, c.rest, c.border) = (2, 2, false, true);
         assert_eq!(Config::read(&c.write()), c);
         // The settings of a game replace its own share only.
         let mut game = Config { volume: 3, ..Config::default() };

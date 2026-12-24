@@ -123,6 +123,7 @@ impl Nes {
             _ => return,
         };
     }
+    pub const fn device_is_gun(&self) -> bool { matches!(self.device, 8..=GUN_BANDAI) }
     /// Place of the mouse across the original picture, 0 to 255.
     const fn across(&self) -> u32 { let x = self.aim.0 - M as i32; if x < 0 { 0 } else if x > 255 { 255 } else { x as u32 } }
 

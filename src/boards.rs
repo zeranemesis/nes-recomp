@@ -417,6 +417,8 @@ impl Nes {
             188 => return 0x60 | 3 & !self.pad[0],
             515 => return 0,
             547 => return self.wram[self.qta_ram(a)],
+            // Nothing answers: the last byte of the address stays on the bus. The music of Low G Man loops forever on a 0.
+            _ if self.ram_len == 0 => return (a >> 8) as u8,
             _ => {}
         }
         self.prg[(self.wmap - WRAM + (a & 0x1FFF) as usize) % self.prg.len()]

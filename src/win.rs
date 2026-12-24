@@ -181,7 +181,13 @@ const fn fit(cw: i32, ch: i32, shape: Shape) -> (i32, i32, i32, i32, i32) {
     let (dw, dh) = if want < 256 { (cw, cw * 240 / 256) } else if want > 427 { (ch * 16 / 9, ch) } else { (cw, ch) };
     (sw, (cw - dw) / 2, (ch - dh) / 2, dw, dh)
 }
+/// The same inside a border `edge` dots wide.
+const fn framed(cw: i32, ch: i32, shape: Shape, edge: i32) -> (i32, i32, i32, i32, i32) {
+    let (sw, x, y, w, h) = fit(if cw > 2 * edge { cw - 2 * edge } else { 1 }, if ch > 2 * edge { ch - 2 * edge } else { 1 }, shape);
+    (sw, x + edge, y + edge, w, h)
+}
 const _: () = {
+    assert!(matches!(framed(1920, 1080, Shape::Original, 30), (256, 280, 30, 1360, 1020)));
     assert!(matches!(fit(1920, 1080, Shape::Adaptive), (426, 0, 0, 1920, 1080)));
     assert!(matches!(fit(1024, 768, Shape::Adaptive), (320, 0, 0, 1024, 768)));
     assert!(matches!(fit(3440, 1440, Shape::Adaptive), (426, 440, 0, 2560, 1440)));
@@ -252,7 +258,9 @@ struct Window { hwnd: Ptr, dib: Dib, filter: Filter, kind: u8, sound: Sound, pad
     /// Message shown over the picture, for how many more, and that picture.
     note: (String, u32), noted: Vec<u32>,
     /// Picture laid over the launcher, and its place.
-    art: Option<(std::sync::Arc<crate::image::Picture>, (i32, i32, i32, i32))> }
+    art: Option<(std::sync::Arc<crate::image::Picture>, (i32, i32, i32, i32))>,
+    /// White border asked for the running game.
+    border: bool }
 
 impl Window {
     unsafe fn open(title: &str) -> Window {
@@ -264,7 +272,7 @@ impl Window {
         RegisterClassW(&WndClass { style: 3, proc, cls: 0, wnd: 0, inst: null(), icon: null(), cursor: LoadCursorW(null(), 32512 as Ptr), brush: null(), menu: null(), name: class.as_ptr() });
         let hwnd = CreateWindowExW(0, class.as_ptr(), name.as_ptr(), 0x10CF_0000, 100, 100, 1296, 759, null(), null(), null(), null());
         assert!(!hwnd.is_null(), "fenetre refusee par Windows");
-        Window { hwnd, dib, filter: Filter::default(), kind: 0, sound: Sound::open(), pad: Pad::open(), due: Instant::now(), full: false, place: [0; 4], input: Input::default(), held: 0, repeat: 0, raw: 0, palette: 0, shot: None, note: (String::new(), 0), noted: vec![], art: None }
+        Window { hwnd, dib, filter: Filter::default(), kind: 0, sound: Sound::open(), pad: Pad::open(), due: Instant::now(), full: false, place: [0; 4], input: Input::default(), held: 0, repeat: 0, raw: 0, palette: 0, shot: None, note: (String::new(), 0), noted: vec![], art: None, border: false }
     }
 
     /// Reads messages into `input`; false once the window is closed.
@@ -358,7 +366,8 @@ impl Window {
         GetClientRect(self.hwnd, &mut rc);
         let (cw, ch) = (rc[2], rc[3]);
         if cw <= 0 || ch <= 0 { return; }
-        let (sw, x, y, w, h) = fit(cw, ch, shape);
+        let edge = if self.border { ch / 36 } else { 0 };
+        let (sw, x, y, w, h) = framed(cw, ch, shape, edge);
         let to = (w as usize, h as usize);
         let p = match game { Some(n) if self.filter.pack.is_some() => self.filter.textures(n, sw as usize, to).expect("textures"), _ => self.filter.apply(self.kind, fb, tint, sw as usize, to) };
         let mut dots = p.dots;
@@ -385,8 +394,10 @@ impl Window {
         let dc = GetDC(self.hwnd);
         SetStretchBltMode(dc, 3);
         StretchDIBits(dc, x, y, w, h, p.left as i32, 0, p.wide as i32, p.h as i32, dots.as_ptr().cast(), &self.dib, 0, 0x00CC_0020);
-        for (bx, by, bw, bh) in [(0, 0, x, ch), (x + w, 0, cw - x - w, ch), (0, 0, cw, y), (0, y + h, cw, ch - y - h)] {
-            if bw > 0 && bh > 0 { PatBlt(dc, bx, by, bw, bh, 0x42); }
+        let (iw, ih) = (cw - 2 * edge, ch - 2 * edge);
+        for (bx, by, bw, bh, color) in [(edge, edge, x - edge, ih, 0x42), (x + w, edge, edge + iw - x - w, ih, 0x42), (edge, edge, iw, y - edge, 0x42), (edge, y + h, iw, edge + ih - y - h, 0x42),
+            (0, 0, edge, ch, 0xFF_0062), (cw - edge, 0, edge, ch, 0xFF_0062), (0, 0, cw, edge, 0xFF_0062), (0, ch - edge, cw, edge, 0xFF_0062)] {
+            if bw > 0 && bh > 0 { PatBlt(dc, bx, by, bw, bh, color); }
         }
         ReleaseDC(self.hwnd, dc);
     }
@@ -397,7 +408,7 @@ impl Window {
         GetCursorPos(&mut p);
         ScreenToClient(self.hwnd, &mut p);
         GetClientRect(self.hwnd, &mut rc);
-        let (sw, x, y, w, h) = fit(rc[2].max(1), rc[3].max(1), shape);
+        let (sw, x, y, w, h) = framed(rc[2].max(1), rc[3].max(1), shape, if self.border { rc[3] / 36 } else { 0 });
         (((W as i32 - sw) / 2 + (p[0] - x) * sw / w.max(1), (p[1] - y) * H as i32 / h.max(1)), GetForegroundWindow() == self.hwnd && GetAsyncKeyState(1) < 0)
     }
 
@@ -525,6 +536,8 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
     let open = loop {
         if !w.poll(cfg) { break false; }
         let shape = if cfg.wide { Shape::Adaptive } else { Shape::Original };
+        let gun = g.n().device_is_gun();
+        w.border = gun && cfg.border;
         tick = tick.wrapping_add(1);
         // Every five seconds.
         if tick % 300 == 0 && !battery.keep(g.n()) { w.say("SAUVEGARDE IMPOSSIBLE"); }
@@ -648,6 +661,8 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         if g.n().device > devices::PADS {
             (g.n().aim, g.n().trigger) = w.mouse(shape);
             let here = GetForegroundWindow() == w.hwnd;
+            // A shot outside the screen: guns sold for PCs send the right button for it.
+            if gun && here && GetAsyncKeyState(2) < 0 { (g.n().aim, g.n().trigger) = ((-99, -99), true); }
             g.n().keys = devices::keys(g.n().device).iter().enumerate().filter(|k| here && *k.1 != 0 && GetAsyncKeyState(*k.1 as i32) < 0).fold(0, |s, k| s | 1 << k.0);
         }
         if g.n().reads_codes() {
@@ -710,6 +725,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, g: &mut Loaded, title: &str, be
         w.wait(period);
     };
     w.filter.pack = None;
+    w.border = false;
     cfg.pack = "OUI";
     // The second call waits for the first, and tries again if it failed.
     battery.keep(g.n());

@@ -395,6 +395,17 @@ const _: () = {
     assert!(n.oam_addr == 0);
 };
 
+// A cartridge without RAM: reading there gives back the high byte of the address, and nothing is kept.
+const _: () = {
+    const P: [u8; 0x4000] = [0; 0x4000];
+    let mut n = Nes::new(&P, &[], 4, 0);
+    n.wr(0x7D7D, 5);
+    assert!(n.rd(0x7D7D) == 5);
+    (n.ram_len, n.wmap) = (0, crate::WRAM);
+    n.wr(0x7D7D, 6);
+    assert!(n.rd(0x7D7D) == 0x7D);
+};
+
 // Pads and other devices, read the way games do.
 const _: () = {
     const P: [u8; 0x4000] = [0; 0x4000];

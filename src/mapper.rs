@@ -115,7 +115,7 @@ impl Nes {
         let bank = outer | (p & 0x0F) as usize;
         // Boards with 16K or 32K of RAM bank it with the same register.
         let ram = match self.ram_len { 0x8000 => c0 >> 2 & 3, 0x4000 if self.chr.len() > 0x2000 => c0 >> 4 & 1, 0x4000 => c0 >> 3 & 1, _ => 0 };
-        self.wmap = ram as usize * 0x2000;
+        self.wmap = if self.ram_len == 0 { crate::WRAM } else { ram as usize * 0x2000 };
         let last = if outer != 0 || self.prg.len() > 0x40000 { outer | 15 } else { self.prg.len() / 0x4000 - 1 };
         match ctrl >> 2 & 3 {
             2 => { self.prg(0, 2, outer * 2); self.prg(2, 2, bank * 2); }
