@@ -317,12 +317,12 @@ impl Nes {
         t - self.unheard
     }
 
-    /// Earliest clock at which an audio interrupt may fire.
+    /// Clock of the next audio interrupt; always later than what `apu_run` has done.
     pub(crate) const fn apu_irq_at(&self) -> u64 {
         let a = &self.apu;
-        let frame = if a.five || a.inhibit { u64::MAX } else { a.seq_base + SEQ[a.pal & 1][3] - 1 };
+        let frame = if a.five || a.inhibit || a.seq > 3 { u64::MAX } else { a.seq_base + SEQ[a.pal & 1][3] - 1 };
         let dmc = if a.dmc_ctrl & 0x80 == 0 || a.dmc_left == 0 { u64::MAX }
-            else { a.dmc_at + (a.dmc_left as u64 - 1) * 8 * DMC[a.pal & 1][(a.dmc_ctrl & 15) as usize] as u64 };
+            else { a.dmc_at + 1 + (a.dmc_left as u64 * 8 + a.dmc_bits as u64 - 9) * DMC[a.pal & 1][(a.dmc_ctrl & 15) as usize] as u64 };
         let t = if frame < dmc { frame } else { dmc };
         if t == u64::MAX { return t; }
         let t = t + self.unheard;
@@ -530,7 +530,7 @@ impl Nes {
             }
             _ => {}
         }
-        self.set_limit();
+        self.set_next();
     }
 
     /// Timings of the console sold there: 1 = Europe, 3 = Dendy; to be called before the first instruction.

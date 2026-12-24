@@ -395,15 +395,35 @@ const _: () = {
     assert!(n.oam_addr == 0);
 };
 
-// A cartridge without RAM: reading there gives back the high byte of the address, and nothing is kept.
+// A cartridge without RAM: reading there gives back the high byte of the address, until the game writes.
 const _: () = {
     const P: [u8; 0x4000] = [0; 0x4000];
     let mut n = Nes::new(&P, &[], 4, 0);
     n.wr(0x7D7D, 5);
     assert!(n.rd(0x7D7D) == 5);
     (n.ram_len, n.wmap) = (0, crate::WRAM);
-    n.wr(0x7D7D, 6);
     assert!(n.rd(0x7D7D) == 0x7D);
+    n.wr(0x7D7D, 6); // the file was wrong
+    assert!(n.rd(0x7D7D) == 6);
+};
+
+// The interrupt of the sound is seen at its clock, even between two far events of the picture.
+const _: () = {
+    const P: [u8; 0x4000] = [0; 0x4000];
+    let mut n = Nes::new(&P, &[], 0, 0);
+    n.wr(0x4017, 0);
+    let at = n.apu_irq_at();
+    while n.irq == 0 { n.cyc = n.next; n.sync(); }
+    assert!(n.cyc == at);
+    n.wr(0x4017, 0x40);
+    n.wr(0x4010, 0x8F);
+    n.wr(0x4013, 1);
+    n.wr(0x4015, 0x10);
+    assert!(n.irq == 0);
+    let begin = n.cyc;
+    while n.irq == 0 { n.cyc = n.next; n.sync(); }
+    let long = n.cyc - begin; // 17 bytes, less the first one or two, at 54 clocks per bit
+    assert!(long > 15 * 8 * 54 && long <= 17 * 8 * 54);
 };
 
 // Pads and other devices, read the way games do.

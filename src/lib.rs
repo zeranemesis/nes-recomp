@@ -389,10 +389,18 @@ impl Nes {
             2 => self.io_wr(a, v),
             3 if !self.low => {
                 let o = self.wmap + (a & 0x1FFF) as usize;
-                if o < WRAM { self.wram[o] = v; }
+                if o < WRAM { self.wram[o] = v; } else if self.ram_len == 0 { self.ram_after_all(a, v); }
             }
             _ => self.mapper_wr(a, v),
         }
+    }
+
+    /// The file says that the cartridge has no RAM, but its game writes there (Tanigawa Kouji no Shougi Shinan III).
+    #[cold]
+    #[inline(never)]
+    const fn ram_after_all(&mut self, a: u16, v: u8) {
+        (self.ram_len, self.wmap) = (0x2000, 0);
+        self.wram[(a & 0x1FFF) as usize] = v;
     }
 
     /// Operands rewritten by the game, for its code in RAM.
@@ -434,6 +442,8 @@ impl Nes {
     pub(crate) const fn set_next(&mut self) {
         self.ev_at = self.clock_at(self.frame_start + self.ev_dot(self.ev));
         self.next = if self.timer_at < self.ev_at { self.timer_at } else { self.ev_at };
+        let sound = self.apu_irq_at();
+        if sound < self.next { self.next = sound; }
         self.set_limit();
     }
 

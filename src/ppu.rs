@@ -50,8 +50,8 @@ impl Nes {
             if self.timer_at <= self.next {
                 if !matches!(self.mapper, 64 | 158) || self.irq_en { self.irq |= 8; }
                 self.timer_at = if self.timer_every > 0 { self.timer_at + self.timer_every } else { u64::MAX };
-                if self.cyc < self.ev_at || self.ev_at > self.next { self.set_next(); continue; }
             }
+            if self.ev_at > self.next { self.set_next(); continue; }
             let on = self.mask & 0x18 != 0;
             // Drawing brings the sprite address back to 0: the next copy starts at sprite 0.
             if on && !matches!(self.ev, 240 | 241) { self.oam_addr = 0; }

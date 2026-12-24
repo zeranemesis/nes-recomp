@@ -222,13 +222,14 @@ pub extern "C" fn together() -> bool {
         a.cyc == b.cyc && a.pc == b.pc
     }
 }
-/// First byte of their states that differs, or -1: finer than pictures and sounds.
+/// First byte of their states that differs, from that one on, or -1: finer than pictures and sounds.
 #[no_mangle]
-pub extern "C" fn differ() -> i32 {
+pub extern "C" fn differ(from: usize) -> i32 {
     unsafe {
         for s in SIDES.iter_mut() { s.n.steps = [0; 3]; }
         let (a, b) = (SIDES[0].n.state(), SIDES[1].n.state());
-        a.iter().zip(&b).skip(12).position(|(a, b)| a != b).map_or(-1, |k| k as i32 + 12)
+        let from = from.max(12);
+        a.iter().zip(&b).skip(from).position(|(a, b)| a != b).map_or(-1, |k| (k + from) as i32)
     }
 }
 #[no_mangle]
