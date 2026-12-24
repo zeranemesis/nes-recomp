@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: .github/homebrew.sh
-      - run: rustup target add i686-pc-windows-msvc && ./livraison.sh
+      - run: rustup target add i686-pc-windows-msvc && bash livraison.sh
       - name: Vitesse et images
         run: |
           mkdir -p shots; echo "COEURS $(nproc)"
