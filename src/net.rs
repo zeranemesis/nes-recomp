@@ -197,8 +197,8 @@ impl Lobby {
     /// No answer for long: the message to show.
     pub fn trouble(&self) -> Option<&'static str> {
         match (self.local, &self.code, self.friend) {
-            (false, None, _) if self.tick > 600 => Some(crate::lang::tr("PAS D'ACCES A INTERNET", "NO INTERNET ACCESS")),
-            (false, _, Some(_)) if self.tick > 1800 => Some(crate::lang::tr("PAS DE LIAISON: VERIFIEZ LES DEUX CODES", "NO CONNECTION: CHECK BOTH CODES")),
+            (false, None, _) if self.tick > 600 => Some(crate::lang::tr("PAS D'ACCÈS À INTERNET", "NO INTERNET ACCESS")),
+            (false, _, Some(_)) if self.tick > 1800 => Some(crate::lang::tr("PAS DE LIAISON: VÉRIFIEZ LES DEUX CODES", "NO CONNECTION: CHECK BOTH CODES")),
             _ => None,
         }
     }

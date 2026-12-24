@@ -170,10 +170,10 @@ pub fn local(e: &Entry, dir: &Path) -> Page {
     all.extend(inside(e.file().parent().unwrap_or(Path::new(""))).into_iter().filter(|p| is_patch(&p.to_string_lossy()) && stem(p).strip_prefix(e.name.as_str()).is_some_and(|r| r.is_empty() || r.starts_with(" - "))));
     let mut list: Vec<_> = all.into_iter().map(|p| kept(p.clone(), stem(&p), Pick::Play(p))).collect();
     let hd = packs(dir).join(&e.name);
-    if hd.join("hires.txt").is_file() { list.push(kept(hd.clone(), tr("TEXTURES HD INSTALLEES", "HD TEXTURES INSTALLED").into(), Pick::Delete(hd))); }
-    list.push(line(tr("CHERCHER SUR GAMEBANANA", "SEARCH GAMEBANANA"), tr("Les mods de ce jeu et ses textures HD, avec leur image et leur description.\n\nRien n'est telecharge avant d'avoir choisi un fichier, et le jeu d'origine n'est jamais modifie.", "The mods of this game and its HD textures, with their picture and description.\n\nNothing is downloaded before you choose a file, and the original game is never changed."), Pick::Ask(Ask::Mods)));
-    list.push(line(tr("OUVRIR LE DOSSIER DES TEXTURES", "OPEN THE TEXTURES FOLDER"), tr("Pour un pack au format de Mesen que vous avez deja: mettez son fichier hires.txt et ses images dans ce dossier.", "For a pack in the format of Mesen that you already have: put its file hires.txt and its pictures in this folder."), Pick::Ask(Ask::Folder)));
-    list.push(line(tr("ESPACE DISQUE", "DISK SPACE"), tr("Ce que prennent les mods de tous les jeux et les images gardees, et de quoi faire de la place.", "What the mods of all games and the stored pictures take, and a way to make room."), Pick::Ask(Ask::Disk)));
+    if hd.join("hires.txt").is_file() { list.push(kept(hd.clone(), tr("TEXTURES HD INSTALLÉES", "HD TEXTURES INSTALLED").into(), Pick::Delete(hd))); }
+    list.push(line(tr("CHERCHER SUR GAMEBANANA", "SEARCH GAMEBANANA"), tr("Les mods de ce jeu et ses textures HD, avec leur image et leur description.\n\nRien n'est téléchargé avant d'avoir choisi un fichier, et le jeu d'origine n'est jamais modifié.", "The mods of this game and its HD textures, with their picture and description.\n\nNothing is downloaded before you choose a file, and the original game is never changed."), Pick::Ask(Ask::Mods)));
+    list.push(line(tr("OUVRIR LE DOSSIER DES TEXTURES", "OPEN THE TEXTURES FOLDER"), tr("Pour un pack au format de Mesen que vous avez déjà: mettez son fichier hires.txt et ses images dans ce dossier.", "For a pack in the format of Mesen that you already have: put its file hires.txt and its pictures in this folder."), Pick::Ask(Ask::Folder)));
+    list.push(line(tr("ESPACE DISQUE", "DISK SPACE"), tr("Ce que prennent les mods de tous les jeux et les images gardées, et de quoi faire de la place.", "What the mods of all games and the stored pictures take, and a way to make room."), Pick::Ask(Ask::Disk)));
     Page { title: tr("JOUER AVEC UN MOD", "PLAY WITH A MOD").into(), list, ..Page::default() }
 }
 /// The mods of all the games, the heaviest first, then the pictures. `dir`: folder of the mods, beside the others.
@@ -187,7 +187,7 @@ fn disk(dir: &Path) -> Page {
     all.sort_by_key(|i| std::cmp::Reverse(i.0));
     let mut list: Vec<_> = all.into_iter().map(|i| i.1).collect();
     let (images, games) = (dir.with_file_name("images"), dir.with_file_name("sauvegardes"));
-    list.push(Item { note: size(weight(&images)), ..line(tr("VIDER LES IMAGES GARDEES", "CLEAR STORED PICTURES"), tr("Jaquettes des jeux et badges des succes. Elles reviennent d'Internet quand elles sont affichees.", "Covers of the games and badges of the achievements. They come back from the Internet when they are shown."), Pick::Delete(images.clone())) });
+    list.push(Item { note: size(weight(&images)), ..line(tr("VIDER LES IMAGES GARDÉES", "CLEAR STORED PICTURES"), tr("Jaquettes des jeux et badges des succès. Elles reviennent d'Internet quand elles sont affichées.", "Covers of the games and badges of the achievements. They come back from the Internet when they are shown."), Pick::Delete(images.clone())) });
     let title = trf!("DISQUE: MODS {}  IMAGES {}  PARTIES {}  LIBRE {}", "DISK: MODS {}  PICTURES {}  SAVES {}  FREE {}", size(weight(dir) + weight(&packs(dir))), size(weight(&images)), size(weight(&games)), size(free(dir)));
     Page { title, list, ..Page::default() }
 }
@@ -272,7 +272,7 @@ fn below(dir: &Path, deep: u32, out: &mut Vec<PathBuf>) {
 fn dress(file: &Path, game: &str, all: &Path) -> Result<bool, String> {
     let to = all.join(game);
     let out = all.join(format!("{}.tmp", std::process::id()));
-    let bad = |e: std::io::Error| trf!("ECRITURE IMPOSSIBLE: {e}", "CANNOT WRITE: {e}");
+    let bad = |e: std::io::Error| trf!("ÉCRITURE IMPOSSIBLE: {e}", "CANNOT WRITE: {e}");
     fs::create_dir_all(&out).map_err(bad)?;
     // It refuses by itself the names that lead out of the folder.
     let ok = tool("tar.exe").and_then(|mut c| c.arg("-xf").arg(file).arg("-C").arg(&out).stdout(Stdio::null()).status().ok()).is_some_and(|s| s.success());
@@ -285,14 +285,14 @@ fn settle(from: &Path, to: &Path) -> Result<bool, String> {
     let mut all = vec![];
     below(from, 0, &mut all);
     let Some(list) = all.iter().find(|p| textures(&p.to_string_lossy())) else { return Ok(false) };
-    if to.join("hires.txt").exists() { return Err(tr("CE JEU A DEJA DES TEXTURES HD: SUPPRIMEZ-LES D'ABORD", "THIS GAME ALREADY HAS HD TEXTURES: DELETE THEM FIRST").into()); }
+    if to.join("hires.txt").exists() { return Err(tr("CE JEU A DÉJÀ DES TEXTURES HD: SUPPRIMEZ-LES D'ABORD", "THIS GAME ALREADY HAS HD TEXTURES: DELETE THEM FIRST").into()); }
     let top = list.parent().unwrap_or(from);
     let fresh = !to.exists();
     // The list last: without it, the pack does not exist.
     let copy = || { for f in all.iter().filter(|f| *f != list).chain([list]) {
         let Ok(end) = f.strip_prefix(top) else { continue };
         let end = to.join(if f == list { Path::new("hires.txt") } else { end });
-        fs::create_dir_all(end.parent().unwrap_or(to)).and_then(|_| fs::rename(f, end)).map_err(|e| trf!("ECRITURE IMPOSSIBLE: {e}", "CANNOT WRITE: {e}"))?;
+        fs::create_dir_all(end.parent().unwrap_or(to)).and_then(|_| fs::rename(f, end)).map_err(|e| trf!("ÉCRITURE IMPOSSIBLE: {e}", "CANNOT WRITE: {e}"))?;
     } Ok(true) };
     // Half a pack only takes room; what was there before is not ours to remove.
     copy().inspect_err(|_: &String| if fresh { let _ = fs::remove_dir_all(to); })
@@ -312,7 +312,7 @@ fn closed(t: &str) -> String {
 /// Runs away from the window: every step may take a while. `get`: a page of GameBanana, or a picture.
 pub fn answer(e: &Entry, dir: &Path, ask: Ask, get: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Page, String> {
     // The site cuts the end of some pages: what came before is enough.
-    let api = |path: &str| get(&format!("/apiv11/{path}")).and_then(|d| { let t = String::from_utf8_lossy(&d); Json::read(&t).or_else(|| Json::read(&closed(&t))) }).ok_or(tr("GAMEBANANA NE REPOND PAS", "GAMEBANANA DOES NOT ANSWER").to_string());
+    let api = |path: &str| get(&format!("/apiv11/{path}")).and_then(|d| { let t = String::from_utf8_lossy(&d); Json::read(&t).or_else(|| Json::read(&closed(&t))) }).ok_or(tr("GAMEBANANA NE RÉPOND PAS", "GAMEBANANA DOES NOT ANSWER").to_string());
     let picture = |r: &Json, large: bool| r.at("_aPreviewMedia").at("_aImages").list().first().and_then(|i| {
         let file = [if large { "_sFile530" } else { "_sFile220" }, "_sFile"].map(|k| i.at(k).text()).into_iter().find(|f| !f.is_empty())?;
         Some(format!("{}/{file}", i.at("_sBaseUrl").text().strip_prefix("https://images.gamebanana.com")?))
@@ -338,8 +338,8 @@ pub fn answer(e: &Entry, dir: &Path, ask: Ask, get: &dyn Fn(&str) -> Option<Vec<
         Ask::Files(id, title) => {
             let page = api(&format!("Mod/{id}/ProfilePage"))?;
             let picture = picture(&page, true);
-            let mut text = trf!("PAR {} - {} TELECHARGEMENTS - {} J'AIME\n{}\n{}", "BY {} - {} DOWNLOADS - {} LIKES\n{}\n{}", plain(page.at("_aSubmitter").at("_sName").text()), page.at("_nDownloadCount").num(), page.at("_nLikeCount").num(), plain(page.at("_sDescription").text()), plain(page.at("_sText").text()));
-            if inside(&dir.join(e.id())).iter().any(|p| wanted(&p.to_string_lossy()) && stem(p).strip_prefix(&safe(&title)).is_some_and(|r| r.is_empty() || r.starts_with(" - "))) { text = trf!("DEJA INSTALLE\n{text}", "ALREADY INSTALLED\n{text}"); }
+            let mut text = trf!("PAR {} - {} TÉLÉCHARGEMENTS - {} J'AIME\n{}\n{}", "BY {} - {} DOWNLOADS - {} LIKES\n{}\n{}", plain(page.at("_aSubmitter").at("_sName").text()), page.at("_nDownloadCount").num(), page.at("_nLikeCount").num(), plain(page.at("_sDescription").text()), plain(page.at("_sText").text()));
+            if inside(&dir.join(e.id())).iter().any(|p| wanted(&p.to_string_lossy()) && stem(p).strip_prefix(&safe(&title)).is_some_and(|r| r.is_empty() || r.starts_with(" - "))) { text = trf!("DÉJÀ INSTALLÉ\n{text}", "ALREADY INSTALLED\n{text}"); }
             // Only what the antivirus of the site found clean and that holds a patch or a game: the contents are known before any download.
             let mut list: Vec<_> = page.at("_aFiles").list().iter().filter(|f| f.at("_sAvResult").text() == "clean").filter_map(|f| {
                 let (name, id) = (f.at("_sFile").text(), f.at("_idRow").num());
@@ -351,13 +351,13 @@ pub fn answer(e: &Entry, dir: &Path, ask: Ask, get: &dyn Fn(&str) -> Option<Vec<
             Ok(Page { title, list, picture, about: text, gallery: false })
         }
         Ask::Install { id, file, title, picture, about } => {
-            let data = get(&format!("/dl/{id}")).ok_or(tr("GAMEBANANA NE REPOND PAS", "GAMEBANANA DOES NOT ANSWER"))?;
+            let data = get(&format!("/dl/{id}")).ok_or(tr("GAMEBANANA NE RÉPOND PAS", "GAMEBANANA DOES NOT ANSWER"))?;
             // A mod and its picture, unpacked, and some air.
-            if free(dir) < (32 * data.len() as u64).min(3 * data.len() as u64 + (1 << 30)) + (16 << 20) { return Err(tr("DISQUE PLEIN: RIEN N'EST INSTALLE", "DISK FULL: NOTHING WAS INSTALLED").into()); }
+            if free(dir) < (32 * data.len() as u64).min(3 * data.len() as u64 + (1 << 30)) + (16 << 20) { return Err(tr("DISQUE PLEIN: RIEN N'EST INSTALLÉ", "DISK FULL: NOTHING WAS INSTALLED").into()); }
             let mut dressed = false;
             let files = if wanted(&file) { vec![(file, data)] } else {
                 let kept = dir.join(format!("{}.tmp", std::process::id()));
-                write_whole(&kept, &data).map_err(|e| trf!("ECRITURE IMPOSSIBLE: {e}", "CANNOT WRITE: {e}"))?;
+                write_whole(&kept, &data).map_err(|e| trf!("ÉCRITURE IMPOSSIBLE: {e}", "CANNOT WRITE: {e}"))?;
                 let files = unpacked(&data, &kept);
                 drop(data);
                 let hd = dress(&kept, &e.name, &packs(dir));
@@ -367,7 +367,7 @@ pub fn answer(e: &Entry, dir: &Path, ask: Ask, get: &dyn Fn(&str) -> Option<Vec<
             };
             let files: Vec<_> = files.into_iter().filter(|(_, d)| patch(d) || game(d)).collect();
             // Otherwise a page of the site, for instance.
-            if files.is_empty() && !dressed { return Err(tr("NI MOD NI TEXTURES NES DANS CE TELECHARGEMENT", "NO NES MOD OR TEXTURES IN THIS DOWNLOAD").into()); }
+            if files.is_empty() && !dressed { return Err(tr("NI MOD NI TEXTURES NES DANS CE TÉLÉCHARGEMENT", "NO NES MOD OR TEXTURES IN THIS DOWNLOAD").into()); }
             let shot = if picture.is_empty() { None } else { get(&picture) };
             for (name, d) in files {
                 let name = name.trim_end().rsplit(['/', '\\']).next().unwrap_or("");
@@ -375,10 +375,10 @@ pub fn answer(e: &Entry, dir: &Path, ask: Ask, get: &dyn Fn(&str) -> Option<Vec<
                 let (title, stem) = (safe(&title), safe(stem));
                 let name = if title == stem { title } else { format!("{title} - {stem}") };
                 let path = dir.join(e.id()).join(format!("{name}.{}", kind.to_ascii_lowercase()));
-                write_whole(&path, &d).map_err(|e| trf!("ECRITURE IMPOSSIBLE: {e}", "CANNOT WRITE: {e}"))?;
+                write_whole(&path, &d).map_err(|e| trf!("ÉCRITURE IMPOSSIBLE: {e}", "CANNOT WRITE: {e}"))?;
                 let [words, picture] = beside(&path);
                 // Only for the eye: the mod is there without them.
-                let _ = write_whole(&words, about.trim_start_matches(tr("DEJA INSTALLE\n", "ALREADY INSTALLED\n")).as_bytes());
+                let _ = write_whole(&words, about.trim_start_matches(tr("DÉJÀ INSTALLÉ\n", "ALREADY INSTALLED\n")).as_bytes());
                 if let Some(d) = &shot { let _ = write_whole(&picture, d); }
             }
             Ok(local(e, dir))
@@ -459,14 +459,14 @@ mod tests {
         let p = go(Ask::Mods).unwrap();
         assert!(p.gallery && p.list.len() == 1 && p.list[0].picture == "/img/ss/220_a.jpg" && p.list[0].pick == Pick::Ask(Ask::Files(7, "Mon mod".into())));
         let p = go(Ask::Files(7, "Mon mod".into())).unwrap();
-        assert_eq!((p.picture.as_str(), p.about.as_str()), ("/img/ss/530_a.jpg", "PAR Moi - 0 TELECHARGEMENTS - 3 J'AIME\n\nUn beau mod\n& rapide"));
+        assert_eq!((p.picture.as_str(), p.about.as_str()), ("/img/ss/530_a.jpg", "PAR Moi - 0 TÉLÉCHARGEMENTS - 3 J'AIME\n\nUn beau mod\n& rapide"));
         assert_eq!(p.list.iter().map(|i| (i.name.as_str(), i.note.as_str())).collect::<Vec<_>>(), [("INSTALLER a.7z", "2 KO"), ("INSTALLER d.ips", "1 KO")]);
         // Installed with its words and its picture, then seen on the disk, then gone with them.
         let Pick::Ask(install) = p.list[1].pick.clone() else { panic!() };
         let l = go(install).unwrap();
         let path = dir.join(e.id()).join("Mon mod - d.ips");
         assert!(l.list[0].pick == Pick::Play(path.clone()) && l.list[0].about.ends_with("rapide") && l.list[0].picture.ends_with("Mon mod - d.jpg"));
-        assert!(go(Ask::Files(7, "Mon mod".into())).unwrap().about.starts_with("DEJA INSTALLE"));
+        assert!(go(Ask::Files(7, "Mon mod".into())).unwrap().about.starts_with("DÉJÀ INSTALLÉ"));
         let d = go(Ask::Disk).unwrap();
         assert!(d.list[0].pick == Pick::Delete(path.clone()) && d.list.len() == 2 && d.title.contains("MODS 1 KO") && !d.title.contains("LIBRE 0 KO"));
         for bad in [root.clone(), dir.clone(), root.join("x.nes"), dir.join("a/b/c.ips")] { assert!(go(Ask::Delete(bad, true)).is_err()); }

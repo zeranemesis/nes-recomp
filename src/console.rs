@@ -34,7 +34,7 @@ fn hold(pokes: &[Poke], n: &mut Nes) {
 impl Console {
     pub fn new(mut rom: Vec<u8>) -> Result<Console, String> {
         repair(&mut rom);
-        let say = |e: String| format!("{}\n{e}", tr("JEU NON GERE", "GAME NOT SUPPORTED"));
+        let say = |e: String| format!("{}\n{e}", tr("JEU NON GÉRÉ", "GAME NOT SUPPORTED"));
         parse(&rom).map_err(say)?;
         let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
         let n = crate::load(rom)?;
@@ -268,7 +268,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn a_game_and_what_it_shows() {
-        assert!(Console::new(vec![0; 100]).is_err_and(|e| e.starts_with("JEU NON GERE\n")));
+        assert!(Console::new(vec![0; 100]).is_err_and(|e| e.starts_with("JEU NON GÉRÉ\n")));
         let mut c = Console::new(rom()).unwrap();
         for _ in 0..3 { c.play(false); }
         c.wide = 320;

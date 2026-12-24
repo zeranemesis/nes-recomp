@@ -29,12 +29,21 @@ Start            Entrée              Y
 
 Les manettes marchent aussi.
 
-Échap            menu                F5   sauver l'état
+F1               ouvrir et fermer le menu du jeu (Échap l'ouvre aussi ; à la
+                 manette, Select et Start ensemble)
+                                     F5   sauver l'état
 F11              plein écran ou fenêtre (le choix est retenu)
 Tab              avance rapide       F6   changer d'emplacement
 Retour arrière   revenir en arrière  F7   charger l'état
 F8               ralenti             F4   image par image (F8 pour repartir)
                                      F9   capture d'écran
+
+Dans les menus, la souris marche aussi : clic gauche pour choisir, clic droit
+pour revenir, molette pour défiler. Dans la page IMAGE, le jeu reste visible à
+droite et montre chaque réglage tout de suite.
+
+F1 reste à la touche du jeu quand un jeu s'en sert (Family BASIC, par exemple) :
+le menu s'ouvre alors avec Échap.
 
 Un jeu quitté en cours de route propose REPRENDRE LA PARTIE la fois suivante.
 
@@ -52,7 +61,7 @@ Tout se coupe dans les réglages, pour retrouver l'image et le son d'origine.
   écran réglé sur 120, 180 ou 240 Hz. L'effet est plus beau sur un OLED.
 - 16:9 : les côtés montrent le vrai décor, que le programme va chercher en
   avance. Certains jeux n'ont pas de décor à montrer.
-- STEREO LEGERE, et volume de chaque voix de la console : page SON.
+- STÉRÉO LÉGÈRE, et volume de chaque voix de la console : page SON.
 - SON SANS RETARD : à couper si le son craque.
 
 
@@ -87,7 +96,7 @@ SUCCÈS, JAQUETTES ET CODES
 JOUER À DEUX EN RÉSEAU
 ----------------------
 Les deux joueurs ont la même version du programme et le même jeu, puis
-choisissent JOUER A DEUX EN RESEAU dans le menu du jeu.
+choisissent JOUER À DEUX EN RÉSEAU dans le menu du jeu.
 - Même réseau : les deux PC se trouvent seuls.
 - Par Internet : chacun donne son code à l'autre. Ce code contient votre
   adresse Internet : ne le donnez qu'à quelqu'un de confiance. Le trouver

@@ -75,13 +75,13 @@ impl Nes {
     /// Goes back to a state; nothing changes if it is refused.
     pub fn restore(&mut self, state: &[u8]) -> Result<(), &'static str> {
         let (mut seal, mut body, mut now) = ([0u32; 3], state, vec![]);
-        seal.take(&mut body).ok_or(tr("ETAT ILLISIBLE", "STATE CANNOT BE READ"))?;
+        seal.take(&mut body).ok_or(tr("ÉTAT ILLISIBLE", "STATE CANNOT BE READ"))?;
         let own = self.seal(body);
-        if seal[0] != own[0] { return Err(tr("ETAT D'UNE AUTRE VERSION", "STATE OF ANOTHER VERSION")); }
-        if seal[1] != own[1] { return Err(tr("ETAT D'UN AUTRE JEU", "STATE OF ANOTHER GAME")); }
+        if seal[0] != own[0] { return Err(tr("ÉTAT D'UNE AUTRE VERSION", "STATE OF ANOTHER VERSION")); }
+        if seal[1] != own[1] { return Err(tr("ÉTAT D'UN AUTRE JEU", "STATE OF ANOTHER GAME")); }
         self.put(&mut now);
-        if seal[2] != own[2] || now.len() != body.len() { return Err(tr("ETAT ILLISIBLE", "STATE CANNOT BE READ")); }
-        self.take(&mut body).ok_or(tr("ETAT ILLISIBLE", "STATE CANNOT BE READ"))
+        if seal[2] != own[2] || now.len() != body.len() { return Err(tr("ÉTAT ILLISIBLE", "STATE CANNOT BE READ")); }
+        self.take(&mut body).ok_or(tr("ÉTAT ILLISIBLE", "STATE CANNOT BE READ"))
     }
 }
 
@@ -134,8 +134,8 @@ fn states_come_back() {
     assert!(n.restore(&kept).is_ok() && n.ram[7] == 4 && n.wram[36000] == 5);
     kept[5000] ^= 1;
     n.ram[7] = 9;
-    assert_eq!(n.restore(&kept), Err(tr("ETAT ILLISIBLE", "STATE CANNOT BE READ")));
+    assert_eq!(n.restore(&kept), Err(tr("ÉTAT ILLISIBLE", "STATE CANNOT BE READ")));
     assert!(n.restore(&kept[..40]).is_err() && n.restore(&[]).is_err() && n.ram[7] == 9);
     kept[4] ^= 1;
-    assert_eq!(n.restore(&kept), Err(tr("ETAT D'UN AUTRE JEU", "STATE OF ANOTHER GAME")));
+    assert_eq!(n.restore(&kept), Err(tr("ÉTAT D'UN AUTRE JEU", "STATE OF ANOTHER GAME")));
 }

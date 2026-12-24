@@ -46,7 +46,7 @@ pub fn apply(rom: &[u8], patch: &[u8], most: usize) -> Result<Vec<u8>, String> {
     let head = take(&mut p, 2).ok_or_else(bad)?;
     // Tables of its own: nobody makes them.
     if head[0] != 0 || head[1] & !5 != 0 { return Err(bad()); }
-    if head[1] & 1 != 0 && byte(&mut p) != Some(2) { return Err(tr("PATCH XDELTA COMPRESSE D'UNE FACON NON GEREE", "XDELTA PATCH PACKED IN AN UNSUPPORTED WAY").into()); }
+    if head[1] & 1 != 0 && byte(&mut p) != Some(2) { return Err(tr("PATCH XDELTA COMPRESSÉ D'UNE FAÇON NON GÉRÉE", "XDELTA PATCH PACKED IN AN UNSUPPORTED WAY").into()); }
     if head[1] & 4 != 0 { number(&mut p).and_then(|n| take(&mut p, n)).ok_or_else(bad)?; }
     let (orders, mut out) = (orders(), vec![]);
     // Each kind of section goes on from one window to the next.

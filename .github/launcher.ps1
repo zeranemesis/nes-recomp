@@ -25,12 +25,16 @@ $old = "$cfg\sauvegardes\zeta"
 Check 'etat sauve (F5)' (Test-Path "$old.etat")
 Key 117; Key 116; Start-Sleep 3; Check 'deuxieme etat (F6)' (Test-Path "$old.etat2")
 Key 118; Start-Sleep 2; Key 119; Start-Sleep 1; Shot '5-ralenti'; Key 115; Key 115; Shot '5-image-par-image'; Key 119; Start-Sleep 1; Key 120; Start-Sleep 1; Check 'capture (F9)' (Test-Path "$env:USERPROFILE\Pictures\nes-recomp\zeta *.png")
-Key $esc; Start-Sleep 1; Shot '6-pause'; Keys $down $down $enter; Start-Sleep 2; Shot '7-etats'; Key $esc; Key $esc; Start-Sleep 1
+$f1 = 112; Remove-Item "$old.etat2"
+Key $f1; Start-Sleep 1; Shot '6-pause'; Keys $down $down $enter; Start-Sleep 2; Shot '7-etats'; Key $esc
+foreach ($k in 1..3) { Key $down }; Keys $enter $down $down $enter $down; Start-Sleep 1; Shot '7-reglages'
+Key 116; Start-Sleep 2; Check 'menu ouvert (F1), le jeu attend' (!(Test-Path "$old.etat2"))
+Key $f1; Start-Sleep 1; Key 116; Start-Sleep 3; Check 'menu ferme (F1), le jeu continue' (Test-Path "$old.etat2")
 foreach ($k in 9, 8) { [U]::keybd_event($k,0,0,[UIntPtr]::Zero); Start-Sleep 2; Shot "8-touche-$k"; [U]::keybd_event($k,0,2,[UIntPtr]::Zero); Start-Sleep -m 300 }
 Start-Sleep 5
 if ([IO.File]::ReadAllBytes("$roms\zeta.nes")[6] -band 2) { Check 'pile ecrite pendant le jeu' (Test-Path "$old.sav") }
 Check 'aucun fichier a moitie ecrit' (!(Test-Path "$cfg\sauvegardes\*.tmp"))
-Key $esc; Key $up; Key $enter; Start-Sleep 2; Check 'partie gardee pour la reprise' (Test-Path "$old.reprise"); Check 'retour au lanceur' (!$p.HasExited); Shot '9-retour'
+Key $f1; Key $up; Key $enter; Start-Sleep 2; Check 'partie gardee pour la reprise' (Test-Path "$old.reprise"); Check 'retour au lanceur' (!$p.HasExited); Shot '9-retour'
 [void]$p.CloseMainWindow(); Check 'fermeture' ($p.WaitForExit(5000))
 $t = [IO.File]::ReadAllText("$cfg\reglages.txt"); Check 'reglages gardes' ($t.Contains('recent=zeta') -and $t.Contains($roms))
 Check 'aucun plantage' (!(Test-Path "$cfg\plantage.txt"))

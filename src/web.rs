@@ -52,9 +52,9 @@ pub fn mods(path: &str) -> Option<Vec<u8>> { ask(if path.starts_with("/img/") { 
 fn request(fields: &[(&str, &str)]) -> Result<Json, String> {
     let body = fields.iter().map(|(k, v)| format!("{k}={}", code(v))).collect::<Vec<_>>().join("&");
     let answer = ask(HOST, "/dorequest.php", Some(&body)).ok_or(tr("SERVEUR INJOIGNABLE", "SERVER CANNOT BE REACHED"))?;
-    let j = Json::read(&String::from_utf8_lossy(&answer)).ok_or(tr("REPONSE ILLISIBLE", "ANSWER CANNOT BE READ"))?;
+    let j = Json::read(&String::from_utf8_lossy(&answer)).ok_or(tr("RÉPONSE ILLISIBLE", "ANSWER CANNOT BE READ"))?;
     if j.at("Success") == &Json::Bool(true) { return Ok(j); }
-    Err(match j.at("Error").text() { "" => tr("REFUSE PAR LE SERVEUR", "REFUSED BY THE SERVER").into(), e => e.into() })
+    Err(match j.at("Error").text() { "" => tr("REFUSÉ PAR LE SERVEUR", "REFUSED BY THE SERVER").into(), e => e.into() })
 }
 
 enum Job {
@@ -72,7 +72,7 @@ fn open(user: &str, token: &str, game: &Entry) -> Result<(Book, String), String>
     let rom = game.read()?;
     let hash = md5(rom.strip_prefix(b"NES\x1a").map_or(&rom[..], |r| r.get(12..).unwrap_or_default()));
     let game = request(&[("r", "gameid"), ("m", &hash)])?.at("GameID").num();
-    if game == 0 { return Err(tr("JEU SANS SUCCES CONNUS", "NO KNOWN ACHIEVEMENTS FOR THIS GAME").into()); }
+    if game == 0 { return Err(tr("JEU SANS SUCCÈS CONNUS", "NO KNOWN ACHIEVEMENTS FOR THIS GAME").into()); }
     let game = game.to_string();
     let who = [("u", user), ("t", token), ("g", &game)];
     let patch = request(&[&[("r", "patch")][..], &who].concat())?;
@@ -128,10 +128,10 @@ impl Ra {
         let mut say = None;
         while let Ok(n) = self.from.try_recv() {
             match n {
-                News::Login(Ok((user, token))) => { (cfg.user, cfg.token, cfg.said) = (user, token, tr("CONNECTE", "CONNECTED").into()); if let Some(g) = game { self.open(cfg, g); } }
+                News::Login(Ok((user, token))) => { (cfg.user, cfg.token, cfg.said) = (user, token, tr("CONNECTÉ", "CONNECTED").into()); if let Some(g) = game { self.open(cfg, g); } }
                 News::Login(Err(why)) => cfg.said = why,
                 News::Open(turn, r) if turn == self.turn => match r {
-                    Ok((book, hash)) => { self.toasts.push_back(Toast::new(book.title.clone(), trf!("{} SUCCES SUR {}", "{} OF {} ACHIEVEMENTS", book.got(), book.list.len()), book.icon.clone())); (self.book, self.hash) = (book, hash); }
+                    Ok((book, hash)) => { self.toasts.push_back(Toast::new(book.title.clone(), trf!("{} SUCCÈS SUR {}", "{} OF {} ACHIEVEMENTS", book.got(), book.list.len()), book.icon.clone())); (self.book, self.hash) = (book, hash); }
                     Err(why) => say = Some(format!("RETROACHIEVEMENTS: {why}")),
                 },
                 News::Open(..) => {}

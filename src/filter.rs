@@ -17,9 +17,9 @@ macro_rules! wide { ($(#[$m:meta])* $v:vis fn $name:ident($($a:ident: $t:ty),* $
 } }
 pub(crate) use wide;
 
-pub fn names() -> [&'static str; 5] { [tr("PIXELS NETS", "SHARP PIXELS"), tr("LISSE (XBR)", "SMOOTH (XBR)"), tr("TELE CATHODIQUE", "CRT TELEVISION"), tr("ECRAN LCD", "LCD SCREEN"), tr("TELE BOMBEE", "CURVED TELEVISION")] }
+pub fn names() -> [&'static str; 5] { [tr("PIXELS NETS", "SHARP PIXELS"), tr("LISSE (XBR)", "SMOOTH (XBR)"), tr("TÉLÉ CATHODIQUE", "CRT TELEVISION"), tr("ÉCRAN LCD", "LCD SCREEN"), tr("TÉLÉ BOMBÉE", "CURVED TELEVISION")] }
 /// How much xBR smooths, out of 256: small letters suffer from too much.
-pub fn forces() -> [(&'static str, u32); 3] { [(tr("LEGER", "LIGHT"), 96), (tr("MOYEN", "MEDIUM"), 176), (tr("FORT", "STRONG"), 256)] }
+pub fn forces() -> [(&'static str, u32); 3] { [(tr("LÉGER", "LIGHT"), 96), (tr("MOYEN", "MEDIUM"), 176), (tr("FORT", "STRONG"), 256)] }
 pub fn palettes() -> [&'static str; 4] { [tr("D'ORIGINE", "DEFAULT"), tr("VIVES", "VIVID"), tr("DOUCES", "SOFT"), "PALETTE.PAL"] }
 /// The colours of a palette; `file`: 64 times red, green and blue, for the last one.
 pub fn palette(which: u8, file: Option<&[u8]>) -> Option<[u32; 64]> {

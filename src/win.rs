@@ -413,7 +413,7 @@ struct Window { hwnd: Ptr, dib: Dib,
     /// See `Config::exact` and `Config::beam`; how much xBR smooths; a picture read back from the graphics card.
     whole: bool, beam: bool, back: Vec<u32>,
     /// The last picture was shown on a curved glass.
-    bent: bool,
+    bent: bool, mouse_at: isize,
     /// To measure: pictures left, and when each one went.
     test: Option<(u32, Vec<Instant>)>,
     /// Likewise: the game is given the rate of the screen, whatever it is; filters by Direct3D even without a graphics card.
@@ -445,7 +445,7 @@ impl Window {
         let place = if full { fill(hwnd) } else { [0; 4] };
         ShowWindow(hwnd, 5);
         let (screen, pace) = (screen::Screen::open(hwnd), screen::Pace::new(TICK.as_secs_f64()));
-        Window { hwnd, dib, screen, again: None, period: TICK, every: 0, pace, free: None, sync: true, filter: Filter::default(), kind: 0, sound: Sound { quick: true, short: None, wave: None, again: 0 }, mixer: Mixer::new(), voice: vec![], pad: Pad::open(), due: Instant::now(), full, place, beat: 0, rate: 0, input: Input::default(), held: 0, raw: 0, repeat: 0, note: (String::new(), 0), effect: None, ra: Ra::start(), art: Art::start(config_path().with_file_name("images")), border: false, png: None, whole: false, beam: false, back: vec![], bent: false, test: None, fake: false, forced: false }
+        Window { hwnd, dib, screen, again: None, period: TICK, every: 0, pace, free: None, sync: true, filter: Filter::default(), kind: 0, sound: Sound { quick: true, short: None, wave: None, again: 0 }, mixer: Mixer::new(), voice: vec![], pad: Pad::open(), due: Instant::now(), full, place, beat: 0, rate: 0, input: Input::default(), held: 0, raw: 0, repeat: 0, note: (String::new(), 0), effect: None, ra: Ra::start(), art: Art::start(config_path().with_file_name("images")), border: false, png: None, whole: false, beam: false, back: vec![], bent: false, mouse_at: 0, test: None, fake: false, forced: false }
     }
 
     /// Reads messages into `input`; false once the window is closed.
@@ -466,10 +466,21 @@ impl Window {
                         0x0D if m.msg == 0x104 => cfg.full ^= new, // Alt+Enter
                         0x0D => i.ok |= new, 0x1B => i.back |= new,
                         0x7A => cfg.full ^= new, // F11
-                        0x09 => i.menu |= new, 0x21 => i.page_up = true, 0x22 => i.page_down = true, 0x08 => i.erase = true,
+                        0x70 => i.f1 |= new, 0x09 => i.menu |= new, 0x21 => i.page_up = true, 0x22 => i.page_down = true, 0x08 => i.erase = true,
                         _ => {}
                     }
                 }
+                // The mouse over the menus: moves only when it really does.
+                0x200 | 0x201 | 0x204 => {
+                    let (cw, ch) = self.size();
+                    let (_, (x, y, w, h)) = framed(cw, ch, Shape::Menus, 0, false);
+                    if (m.msg != 0x200 || self.mouse_at != m.l) && w > 0 && h > 0 {
+                        self.input.mouse = Some((((m.l & 0xFFFF) as i16 as i32 - x) * ui::W as i32 / w, ((m.l >> 16 & 0xFFFF) as i16 as i32 - y) * ui::H as i32 / h));
+                    }
+                    self.mouse_at = m.l;
+                    if m.msg == 0x201 { self.input.click = true; } else if m.msg == 0x204 { self.input.leave = true; }
+                }
+                0x20A => if (m.w >> 16 & 0xFFFF) as i16 > 0 { i.up = true; } else { i.down = true; },
                 0x102 => if let Some(c) = char::from_u32(m.w as u32) { if !c.is_control() { i.text.push(c); } },
                 _ => {}
             }
@@ -660,7 +671,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
     let mut link = peer.and_then(|p| Link::open(p, c.n.game()).ok());
     // A mod does not start from the save of the game: its own may be beside it.
     let mut battery = if online { Battery::none() } else { Battery::open(c, save_path(id, "sav"), e.patch.as_deref().unwrap_or(e.file())) };
-    if !battery.on && !online { w.say(tr("SAUVEGARDE ILLISIBLE, NON REMPLACEE", "SAVE CANNOT BE READ, NOT REPLACED")); }
+    if !battery.on && !online { w.say(tr("SAUVEGARDE ILLISIBLE, NON REMPLACÉE", "SAVE CANNOT BE READ, NOT REPLACED")); }
     let (mut past, mut count, mut stuck) = (Rewind::default(), 0u32, 0u32);
     // The place that F5 and F7 use: the last one saved, loaded or chosen.
     let mut slot = latest(id).unwrap_or(0);
@@ -694,7 +705,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
 
     let shape = |cfg: &Config| if cfg.wide { Shape::Adaptive } else { Shape::Original };
     let save = |w: &mut Window, c: &mut Console, v: View, slot: usize| {
-        if write_whole(&state_path(id, slot), &c.save()).is_err() { return w.say(tr("ETAT NON SAUVE", "STATE NOT SAVED")); }
+        if write_whole(&state_path(id, slot), &c.save()).is_err() { return w.say(tr("ÉTAT NON SAUVÉ", "STATE NOT SAVED")); }
         w.effect = Some(ui::Effect::saved(slot, w.shot(&c.source(), v)));
         w.voice = ui::chime(true, SAMPLE_RATE as u32);
     };
@@ -706,15 +717,15 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
                 w.ra.book.restart();
             }
             Ok((_, Err(why))) => w.say(why),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => w.say(tr("AUCUN ETAT SAUVE", "NO SAVED STATE")),
-            Err(_) => w.say(tr("ETAT ILLISIBLE", "STATE CANNOT BE READ")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => w.say(tr("AUCUN ÉTAT SAUVÉ", "NO SAVED STATE")),
+            Err(_) => w.say(tr("ÉTAT ILLISIBLE", "STATE CANNOT BE READ")),
         }
     };
     let mut codes = cheats::read(&if online { String::new() } else { String::from_utf8_lossy(&std::fs::read(cheats_path(id)).unwrap_or_default()).into_owned() });
     let on = cheats::pokes(&codes);
     if !on.is_empty() { w.say(&trf!("CODES DE TRICHE ACTIFS: {}", "CHEAT CODES ON: {}", on.len())); }
     c.cheat(on);
-    if online { w.note = (if link.is_some() { trf!("JOUEUR {me}, PARTIE NON SAUVEGARDEE", "PLAYER {me}, GAME NOT SAVED") } else { tr("RESEAU INDISPONIBLE, PARTIE NON SAUVEGARDEE", "NO NETWORK, GAME NOT SAVED").into() }, 300); }
+    if online { w.note = (if link.is_some() { trf!("JOUEUR {me}, PARTIE NON SAUVEGARDÉE", "PLAYER {me}, GAME NOT SAVED") } else { tr("RÉSEAU INDISPONIBLE, PARTIE NON SAUVEGARDÉE", "NO NETWORK, GAME NOT SAVED").into() }, 300); }
     w.ra.open(cfg, e);
 
     let gun = c.n.device_is_gun();
@@ -723,14 +734,17 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
     c.wide = v.0 as usize;
     match from {
         From::State => load(w, c, v, slot),
-        From::Left => match std::fs::read(left_path(id)).map(|d| c.load(&d)) { Ok(Ok(())) => {} Ok(Err(why)) => w.say(why), Err(_) => w.say(tr("ETAT ILLISIBLE", "STATE CANNOT BE READ")) },
+        From::Left => match std::fs::read(left_path(id)).map(|d| c.load(&d)) { Ok(Ok(())) => {} Ok(Err(why)) => w.say(why), Err(_) => w.say(tr("ÉTAT ILLISIBLE", "STATE CANNOT BE READ")) },
         From::Start => {}
     }
     // Pictures shown for each one played, and whether the player asks for them one by one.
     let (mut slow, mut single) = (1u32, false);
     let mut pause: Option<Pause> = None;
+    if w.note.1 == 0 && w.test.is_none() { w.say("F1: MENU"); }
     // The state playing on in its card.
     let mut demo = None;
+    // The game behind the menu, and the settings that made it.
+    let mut behind = (None, (vec![], 0));
     let mut screen: Box<Screen> = vec![0; ui::PW * ui::PH].into_boxed_slice().try_into().unwrap();
     let (mut tick, mut combo, mut was_front) = (0u32, false, false);
     // Buttons still down since a menu: not for the game until they are released.
@@ -757,11 +771,11 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
             w.pad_input(&cfg.pad);
             let choice = p.update(&w.input, cfg, &w.ra.book);
             if p.cheats != codes {
-                if online { p.cheats = codes.clone(); w.say(tr("PAS A DEUX EN RESEAU", "NOT WHILE PLAYING ONLINE")); } else {
+                if online { p.cheats = codes.clone(); w.say(tr("PAS À DEUX EN RÉSEAU", "NOT WHILE PLAYING ONLINE")); } else {
                     codes = p.cheats.clone();
                     c.cheat(cheats::pokes(&codes));
                     demo = None;
-                    if write_whole(&cheats_path(id), cheats::write(&codes).as_bytes()).is_err() { w.say(tr("CODES NON ENREGISTRES", "CODES NOT SAVED")); }
+                    if write_whole(&cheats_path(id), cheats::write(&codes).as_bytes()).is_err() { w.say(tr("CODES NON ENREGISTRÉS", "CODES NOT SAVED")); }
                 }
             }
             // Without settings of its own any more, the game takes the shared ones again.
@@ -772,9 +786,16 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
             let chosen = p.chosen();
             if chosen != demo { demo = chosen; c.rest(); if let Some(shot) = chosen.and_then(|k| c.demo(Some(std::fs::read(state_path(id, k)).ok()?))) { p.alive(shot); } }
             else if chosen.is_some() { if let Some(shot) = c.demo(None) { p.alive(shot); } }
-            let wide = if c.wide == 256 { ui::H * 4 / 3 } else { (ui::H * c.wide / H).min(ui::W) };
-            screen.fill(0);
-            ui::picture(&mut screen, &c.source(), ((ui::W - wide) / 2, 0, wide, ui::H), true);
+            // Made again when a setting changes how the game looks.
+            let look = Some((cfg.filter, cfg.force, cfg.palette, cfg.wide, cfg.textures, cfg.exact));
+            let back = framed(ui::PW as i32, ui::PH as i32, shape(cfg), 0, cfg.exact);
+            let (x, y, wide, high) = back.1;
+            if behind.0 != look {
+                w.dress(cfg);
+                c.wide = back.0 as usize;
+                behind = (look, w.shot(&c.source(), back));
+            }
+            ui::behind(&mut screen, [x, y, wide, high], &behind.1);
             p.draw(&mut screen, cfg, &title, (4, 3), (&w.ra.book, &w.art.map), tick);
             w.menus(&screen);
             w.hush(cfg.volume);
@@ -784,7 +805,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
                 Choice::Stay => {}
                 Choice::Resume => pause = None,
                 Choice::Save(k) => { slot = k; save(w, c, v, k); pause = None; }
-                Choice::Load(_) | Choice::Reset if link.is_some() => { w.say(tr("PAS A DEUX EN RESEAU", "NOT WHILE PLAYING ONLINE")); pause = None; }
+                Choice::Load(_) | Choice::Reset if link.is_some() => { w.say(tr("PAS À DEUX EN RÉSEAU", "NOT WHILE PLAYING ONLINE")); pause = None; }
                 Choice::Load(k) => { slot = k; load(w, c, v, k); pause = None; }
                 Choice::Reset => { c.reset(); w.ra.book.restart(); pause = None; }
                 Choice::Quit => break true,
@@ -811,12 +832,13 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
             }
             Some(0x73) if free(0x73) => { if !single { w.say(tr("F4: IMAGE SUIVANTE   F8: REPRENDRE", "F4: NEXT FRAME   F8: GO ON")); } (single, one) = (true, true); }
             Some(0x74) if free(0x74) => save(w, c, v, slot),
-            Some(0x76) if free(0x76) && link.is_some() => w.say(tr("PAS A DEUX EN RESEAU", "NOT WHILE PLAYING ONLINE")),
+            Some(0x76) if free(0x76) && link.is_some() => w.say(tr("PAS À DEUX EN RÉSEAU", "NOT WHILE PLAYING ONLINE")),
             Some(0x76) if free(0x76) => load(w, c, v, slot),
             Some(0x75) if free(0x75) => {
                 slot = (slot + 1) % ui::SLOTS;
-                w.say(&trf!("EMPLACEMENT {}: {}", "SLOT {}: {}", slot + 1, if state_path(id, slot).is_file() { tr("OCCUPE", "USED") } else { tr("VIDE", "EMPTY") }));
+                w.say(&trf!("EMPLACEMENT {}: {}", "SLOT {}: {}", slot + 1, if state_path(id, slot).is_file() { tr("OCCUPÉ", "USED") } else { tr("VIDE", "EMPTY") }));
             }
+            Some(0x70) if free(0x70) => stop = true,
             Some(0x78) if free(0x78) => {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
                 let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
@@ -836,11 +858,11 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
         // Backspace or the left trigger goes back in time, Tab or the right one runs faster.
         let held = |k: u16, pull: bool| front && (pull || free(k) && GetAsyncKeyState(k as i32) < 0);
         let (back, fast) = (held(0x08, w.pad.now.iter().any(|p| p.pull[0])), held(0x09, w.pad.now.iter().any(|p| p.pull[1])));
-        // Escape, or Select and Start together on a pad.
+        // F1, Escape, or Select and Start together on a pad.
         let both = front && w.pad.now.iter().any(|p| p.buttons(&cfg.pad) & (SELECT | START) == SELECT | START);
         stop |= w.input.back || both && !combo;
         combo = both;
-        if stop { w.held = w.pad.now.iter().fold(0, |s, p| s | p.buttons(&cfg.pad)); w.effect = None; cursor(ARROW); pause = Some(Pause::new(from_launcher, slots(c, id), slot, codes.clone())); }
+        if stop { w.held = w.pad.now.iter().fold(0, |s, p| s | p.buttons(&cfg.pad)); w.effect = None; cursor(ARROW); (behind.0, w.note.1) = (None, 0); pause = Some(Pause::new(from_launcher, if cfg.covers { format!("0/{}", e.name) } else { String::new() }, slots(c, id), slot, codes.clone())); }
         w.period = c.period();
         if w.fake && w.rate > 0 { w.period = Duration::from_secs_f64(1.0 / w.rate as f64); }
         let own = w.period.as_secs_f64();
@@ -854,7 +876,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
                     // The game goes on alone from what is on screen.
                     c.adopt();
                     link = None;
-                    w.say(if end == Turn::Apart { tr("LES DEUX PARTIES DIFFERENT: LIAISON COUPEE", "THE TWO GAMES DIFFER: DISCONNECTED") } else { tr("L'AUTRE JOUEUR EST PARTI", "THE OTHER PLAYER LEFT") });
+                    w.say(if end == Turn::Apart { tr("LES DEUX PARTIES DIFFÈRENT: LIAISON COUPÉE", "THE TWO GAMES DIFFER: DISCONNECTED") } else { tr("L'AUTRE JOUEUR EST PARTI", "THE OTHER PLAYER LEFT") });
                 }
             }
             w.show(&c.source(), v);
@@ -952,7 +974,7 @@ fn start(path: &Path) -> Result<(), String> {
         let mut w = Window::open(&e.name, true);
         cfg.full = true;
         let left = cfg.resume && left_path(&e.id()).is_file();
-        if left { w.say(tr("REPRISE DE LA PARTIE. POUR RECOMMENCER: ECHAP", "GAME CONTINUED. TO START AGAIN: ESC")); }
+        if left { w.say(tr("REPRISE DE LA PARTIE. POUR RECOMMENCER: F1", "GAME CONTINUED. TO START AGAIN: F1")); }
         play(&mut w, &mut cfg, &mut c, &e, false, if left { From::Left } else { From::Start }, None);
         DestroyWindow(w.hwnd);
     }
@@ -989,7 +1011,7 @@ pub fn launcher(dir: Option<&Path>) {
     let list = games(&cfg.dir);
     let mut l = Launcher::new(cfg, list);
     l.mods = config_path().with_file_name("mods");
-    if crash::news() { l.status = trf!("LE PROGRAMME S'EST ARRETE LA DERNIERE FOIS. RAPPORT: {}", "THE PROGRAM CRASHED LAST TIME. REPORT: {}", crash::path().display()); }
+    if crash::news() { l.status = trf!("LE PROGRAMME S'EST ARRÊTÉ LA DERNIÈRE FOIS. RAPPORT: {}", "THE PROGRAM CRASHED LAST TIME. REPORT: {}", crash::path().display()); }
     // Where the last question to GameBanana is answered: older ones no longer matter.
     let mut site: Option<Receiver<Result<mods::Page, String>>> = None;
     // Search for another player, and the one found.
@@ -1002,7 +1024,7 @@ pub fn launcher(dir: Option<&Path>) {
         let mut resumed = false;
         while w.poll(&mut l.cfg) {
             w.pad_input(&l.cfg.pad);
-            if w.ra.poll(&mut l.cfg, None).is_some() || l.cfg.said == tr("CONNECTE", "CONNECTED") { l.cfg.said = tr("CONNEXION REUSSIE", "CONNECTED TO THE ACCOUNT").into(); write_config(&l.cfg); }
+            if w.ra.poll(&mut l.cfg, None).is_some() || l.cfg.said == tr("CONNECTÉ", "CONNECTED") { l.cfg.said = tr("CONNEXION RÉUSSIE", "CONNECTED TO THE ACCOUNT").into(); write_config(&l.cfg); }
             let input = std::mem::take(&mut w.input);
             let mut order = l.update(&input);
             if let Some((e, b)) = &mut lobby {
@@ -1026,8 +1048,8 @@ pub fn launcher(dir: Option<&Path>) {
                 Order::Call(a) => if let Some((_, b)) = &mut lobby { b.call(a); },
                 Order::Online(e, local) => {
                     let ready = e.open().and_then(|c| {
-                        if c.n.device > 3 { return Err(tr("CE JEU NE SE JOUE PAS EN RESEAU", "THIS GAME CANNOT BE PLAYED ONLINE").into()); }
-                        Lobby::open(c.n.game(), local).map_err(|e| trf!("RESEAU INDISPONIBLE: {e}", "NO NETWORK: {e}"))
+                        if c.n.device > 3 { return Err(tr("CE JEU NE SE JOUE PAS EN RÉSEAU", "THIS GAME CANNOT BE PLAYED ONLINE").into()); }
+                        Lobby::open(c.n.game(), local).map_err(|e| trf!("RÉSEAU INDISPONIBLE: {e}", "NO NETWORK: {e}"))
                     });
                     match ready { Ok(b) => lobby = Some((e, b)), Err(why) => { l.found_player(); l.status = why.replace('\n', ": "); } }
                 }
