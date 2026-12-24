@@ -33,7 +33,27 @@ Les manettes marchent aussi.
 F11              plein écran ou fenêtre (le choix est retenu)
 Tab              avance rapide       F6   changer d'emplacement
 Retour arrière   revenir en arrière  F7   charger l'état
+F8               ralenti             F4   image par image (F8 pour repartir)
                                      F9   capture d'écran
+
+Un jeu quitté en cours de route propose REPRENDRE LA PARTIE la fois suivante.
+
+
+IMAGE ET SON
+------------
+Tout se coupe dans les réglages, pour retrouver l'image et le son d'origine.
+- FILTRE : pixels nets, lissage xBR (force au choix), télé cathodique avec halo
+  et masque, la même avec un écran bombé, écran LCD. La carte graphique fait le
+  travail ; sans elle, le processeur s'en charge, avec une télé plus simple.
+- PIXELS TOUS IDENTIQUES : chaque pixel du jeu a exactement la même taille.
+  L'image peut être plus petite que l'écran.
+- MOUVEMENT NET (120 HZ ET +) : imite le balayage d'une télé, les mouvements
+  sont moins flous et l'image plus sombre. Il faut une carte graphique et un
+  écran réglé sur 120, 180 ou 240 Hz. L'effet est plus beau sur un OLED.
+- 16:9 : les côtés montrent le vrai décor, que le programme va chercher en
+  avance. Certains jeux n'ont pas de décor à montrer.
+- STEREO LEGERE, et volume de chaque voix de la console : page SON.
+- SON SANS RETARD : à couper si le son craque.
 
 
 JEUX AU PISTOLET
@@ -82,7 +102,10 @@ MODS ET TEXTURES HD
 MODS ET TEXTURES HD, dans le menu d'un jeu, montre les mods de GameBanana avec
 leurs images, leur description, leur taille et la place libre. Entrée installe.
 Patchs acceptés : IPS, BPS, UPS, xdelta, seuls ou dans un zip, 7z ou rar.
-Textures : packs HD au format Mesen. Le jeu d'origine n'est jamais modifié.
+Textures : packs HD au format Mesen, avec leurs musiques et leurs bruitages.
+Certains de ces packs changent aussi le jeu : le programme le fait en mémoire
+si votre fichier est celui que le pack attend. RetroAchievements ne reconnaît
+alors plus le jeu. Le fichier d'origine n'est jamais modifié.
 La même page montre la place prise par chacun et permet de les enlever.
 
 

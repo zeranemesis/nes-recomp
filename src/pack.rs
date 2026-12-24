@@ -1,6 +1,6 @@
 //! Texture packs in the format of Mesen: `hires.txt` tells which picture replaces which tile.
-//! shortcut: neither music nor sound effects, nor patched ROMs; add them if packs that need them are wanted.
-use crate::{png, Nes, H, M, W};
+//! Its music is in `tunes.rs`.
+use crate::{png, tunes::{sha1, List}, Nes, H, M, W};
 use std::collections::HashMap;
 
 /// A sprite on a line: place of its tile in the pattern memory, row of that tile, position and attributes.
@@ -48,6 +48,7 @@ pub struct Pack {
     rules: HashMap<(Tile, u32), Vec<Rule>>, any: HashMap<Tile, Vec<Rule>>,
     sceneries: Vec<Scenery>,
     only: bool,
+    pub sounds: List,
     pub lines: Box<[Line; H]>,
     out: Vec<u32>,
     /// What `out` was made from: lines, their emphasis, conditions, tiles made by the game.
@@ -74,7 +75,7 @@ impl Pack {
         let text = file("hires.txt").ok_or("hires.txt absent")?;
         let text = String::from_utf8_lossy(&text);
         let mut p = Pack { scale: 1, images: vec![], tests: vec![Test::MirrorH, Test::MirrorV, Test::Behind], rules: HashMap::new(), any: HashMap::new(),
-            sceneries: vec![], only: false, lines: Line::none(), out: vec![], last: Line::none(), tint: [0; H], known: vec![], chr: vec![] };
+            sceneries: vec![], only: false, sounds: List::default(), lines: Line::none(), out: vec![], last: Line::none(), tint: [0; H], known: vec![], chr: vec![] };
         let mut names: Vec<String> = ["hmirror", "vmirror", "bgpriority"].map(String::from).to_vec();
         let mut version = 100;
         for (k, l) in text.trim_start_matches('\u{FEFF}').lines().enumerate() {
@@ -84,7 +85,7 @@ impl Pack {
             let f: Vec<&str> = rest.split(',').map(str::trim).collect();
             p.tag(tag, &f, when, &mut names, &mut version, &file).ok_or_else(|| format!("hires.txt, ligne {} : {l}", k + 1))?;
         }
-        if p.images.is_empty() && p.sceneries.is_empty() { return Err("hires.txt : aucune image".into()); }
+        if p.images.is_empty() && p.sceneries.is_empty() && p.sounds.music.is_empty() && p.sounds.effects.is_empty() { return Err("hires.txt : aucune image".into()); }
         Ok(p)
     }
 
@@ -134,10 +135,27 @@ impl Pack {
                 names.push(f[0].into());
                 self.tests.push(test);
             }
-            // Sound, patches, borders: the picture does without.
+            "bgm" | "sfx" => {
+                let place = (number(f[0], false)? as u16) << 8 | number(f.get(1)?, false)? as u16 & 255;
+                let name = f.get(2)?.replace('\\', "/");
+                if tag == "sfx" { self.sounds.effects.insert(place, name); } else { self.sounds.music.insert(place, (name, f.get(3).and_then(|n| n.parse().ok()).unwrap_or(0))); }
+            }
+            // Patches are for `changes`; borders: the picture does without.
             _ => {}
         }
         Some(())
+    }
+
+    /// The game as the pack wants it: music needs a patched one. None if nothing is for this game.
+    /// `apply` makes it from a patch.
+    pub fn changes(rom: &[u8], file: impl Fn(&str) -> Option<Vec<u8>>, apply: impl Fn(&[u8], Vec<u8>) -> Result<Vec<u8>, String>) -> Option<Vec<u8>> {
+        let text = file("hires.txt")?;
+        let text = String::from_utf8_lossy(&text);
+        let list: Vec<(&str, &str)> = text.lines().filter_map(|l| l.trim().strip_prefix("<patch>")?.split_once(',')).map(|(f, h)| (f.trim(), h.trim())).collect();
+        if list.is_empty() { return None; }
+        let own = [sha1(rom), sha1(rom.get(16..)?)];
+        let (name, _) = list.into_iter().find(|p| own.iter().any(|o| o.eq_ignore_ascii_case(p.1)))?;
+        apply(rom, file(name)?).ok()
     }
 
     /// Is this tile at this place of the screen?

@@ -11,6 +11,8 @@ pub mod lang;
 mod mapper;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod net;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ogg;
 pub mod pack;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod png;
@@ -19,6 +21,8 @@ mod rare;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod scout;
 pub mod state;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod tunes;
 mod unlicensed;
 
 mod asm;
@@ -96,7 +100,7 @@ const WRAM: usize = 0x10000;
 /// Largest cartridge RAM for patterns.
 const CHR_RAM: usize = 0x10000;
 
-crate::state::fields!(Nes: a x y sp pc nr zr c v i d cyc next limit ev_at timer_at timer_every low sub wide_regs m5 m5_line m5_status m5_mul chr_b count count_from count_mask counting nt_from chr_off ee steps nmi irq late_at sei_at apu ram wram wmap ram_len chr_ram prg_map chr_map nt mapper four battery mr msel mshift mlast irq_latch irq_cnt irq_reload irq_en a12 vram pal oam ctrl mask status oam_addr buf bus bus_at va ta fx line_fx latch ev frame_start frame tags rows cur cur_n old old_n epoch hit_x pad shift strobe device tint aim trigger keys code serial device_row device_half device_out pal50 dendy boost extra hold unheard seen_at seen open uneven on_line oam_new tall tiles cells cells_for cells_stale; prg chr lines fb pcm pcm_len scout halt kept kept_to kept_hit turn);
+crate::state::fields!(Nes: a x y sp pc nr zr c v i d cyc next limit ev_at timer_at timer_every low sub wide_regs m5 m5_line m5_status m5_mul chr_b count count_from count_mask counting nt_from chr_off ee steps nmi irq late_at sei_at apu ram wram wmap ram_len chr_ram prg_map chr_map nt mapper four battery mr msel mshift mlast irq_latch irq_cnt irq_reload irq_en a12 vram pal oam ctrl mask status oam_addr buf bus bus_at va ta fx line_fx latch ev frame_start frame tags rows cur cur_n old old_n epoch hit_x pad shift strobe device tint aim trigger keys code serial device_row device_half device_out pal50 dendy boost extra hold unheard seen_at seen open uneven on_line oam_new tall tiles cells cells_for cells_stale; prg chr lines fb pcm pcm_len scout halt kept kept_to kept_hit turn sung orders orders_n);
 /// In the order written: the native code wants the first ones close, and `nmi`, `irq` and `halt` together.
 #[repr(C)]
 #[derive(Clone)]
@@ -164,6 +168,8 @@ pub struct Nes {
     pub boost: u64, extra: u64,
     /// Copy sent ahead to find scenery.
     scout: bool,
+    /// Music of a texture pack, if there is one: what the game reads of it, and what it asked for during this picture.
+    pub(crate) sung: Option<u8>, pub(crate) orders: [(u8, u8); 32], pub(crate) orders_n: usize,
     /// Sound does not hear them: when they begin and how long they last, then the total of the previous ones.
     hold: (u64, u64), unheard: u64,
     /// Scenery already shown, by world position: `seen_at` tells which place a slot holds.
@@ -296,7 +302,7 @@ impl Nes {
             hit_x: ppu::NO_HIT,
             pad: [0; 4], shift: [0; 2], strobe: false, device: devices::PADS, tint: [0; H], lines: std::ptr::null_mut(), aim: (-99, -99), trigger: false, keys: 0,
             code: ([0; 2], 0, 1, 0), serial: [0; 2], device_row: 0, device_half: 0, device_out: 0,
-            pal50: false, dendy: false, boost: 0, extra: 0, scout: false, hold: (u64::MAX, 0), unheard: 0, seen_at: [u32::MAX; SEEN], seen: [0; SEEN],
+            pal50: false, dendy: false, boost: 0, extra: 0, scout: false, sung: None, orders: [(0, 0); 32], orders_n: 0, hold: (u64::MAX, 0), unheard: 0, seen_at: [u32::MAX; SEEN], seen: [0; SEEN],
             open: [false; 2], uneven: [0; 2], on_line: [0; 240], oam_new: true, tall: false, tiles: [0; 56],
             cells: [0; 56], cells_for: [0; 3], cells_stale: true, kept: [0; W], kept_to: 0, kept_hit: 0, turn: 0, fb: [0x0F; W * H],
         };
@@ -357,6 +363,8 @@ impl Nes {
     #[inline(never)]
     const fn io_rd(&mut self, a: u16) -> u8 {
         if a == 0x4015 { return self.apu_status(); }
+        // The music of a texture pack: what it does, its first version, and the letters it is known by.
+        if a >= 0x4100 && a < 0x4105 { if let Some(s) = self.sung { return match a & 7 { 0 => s, 1 => 1, 2 => b'N', 3 => b'E', _ => b'A' }; } }
         if a >= 0x4020 && self.expansion() { return self.board_rd(a); }
         if a != 0x4016 && a != 0x4017 { return (a >> 8) as u8; } // nothing answers, see `low_rd`
         self.pads_rd((a & 1) as usize)
@@ -376,6 +384,7 @@ impl Nes {
         } else if a == 0x4016 {
             self.pads_wr(v);
         } else if a < 0x4018 { self.apu_wr(a, v); }
+        else if a >= 0x4100 && a < 0x4107 && self.sung.is_some() { if self.orders_n < 32 { self.orders[self.orders_n] = (a as u8, v); self.orders_n += 1; } }
         else if self.expansion() { self.mapper_wr(a, v); }
     }
 

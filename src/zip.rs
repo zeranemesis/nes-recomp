@@ -16,10 +16,10 @@ impl Entry {
     pub fn file(&self) -> &Path { let (Place::File(p) | Place::Packed { archive: p, .. }) = &self.place; p }
     /// The console with the game in it, and its mod.
     pub fn open(&self) -> Result<Console, String> { Console::new(self.read()?) }
-    /// The file of the game, changed by its mod.
+    /// The file of the game, changed by its mod, or by its texture pack.
     pub fn read(&self) -> Result<Vec<u8>, String> {
         let rom = self.place.read()?;
-        let Some(p) = &self.patch else { return Ok(rom) };
+        let Some(p) = &self.patch else { return Ok(crate::pack::Pack::changes(&rom, crate::win::texture(&self.name), crate::mods::play).unwrap_or(rom)) };
         crate::mods::play(&rom, std::fs::read(p).map_err(|e| trf!("LECTURE IMPOSSIBLE\n{e}", "CANNOT READ\n{e}"))?)
     }
 }

@@ -1,5 +1,5 @@
 //! A game being played: the console, its native code, the cheat codes, and the picture as the filters want it.
-use crate::{cheats::Poke, filter::{shades, Source}, lang::tr, net::Link, pack::Pack, parse, repair, scout::Scout, Nes, Table, H, W};
+use crate::{cheats::Poke, filter::{shades, Source}, lang::tr, net::Link, pack::Pack, parse, repair, scout::Scout, tunes::Tunes, Nes, Table, H, W};
 use std::time::Duration;
 
 pub struct Console {
@@ -14,6 +14,8 @@ pub struct Console {
     demo: Option<(Vec<u8>, Box<Nes>, u32)>,
     /// Texture pack, and whether it is wanted.
     pub pack: Option<Pack>, pub textures: bool,
+    /// Its music, and whether it is wanted.
+    pub tunes: Option<Tunes>, pub sings: bool,
     colors: [[u32; 64]; 8], dots: Vec<u32>, scale: [(u8, u8); H],
     /// Columns to show.
     pub wide: usize,
@@ -37,7 +39,7 @@ impl Console {
         let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
         let n = crate::load(rom)?;
         Ok(Console { start: n.clone(), n, table: Table::default(), rom, cheated: None, pokes: vec![], ahead: None, scout: Scout::default(), demo: None,
-            pack: None, textures: true, colors: shades(&crate::COLORS), dots: vec![0; W * H], scale: [(1, 1); H], wide: 256 })
+            pack: None, textures: true, tunes: None, sings: true, colors: shades(&crate::COLORS), dots: vec![0; W * H], scale: [(1, 1); H], wide: 256 })
     }
     pub fn paint(&mut self, base: &[u32; 64]) {
         self.colors = shades(base);
@@ -45,7 +47,11 @@ impl Console {
     }
     pub fn period(&self) -> Duration { Duration::from_nanos(if self.n.pal50 { 19_997_194 } else { 16_639_267 }) } // 50.007 and 60.0988 Hz
     /// Sound of the last picture, left and right.
-    pub fn pcm(&self) -> Vec<[i16; 2]> { heard(&self.n) }
+    pub fn pcm(&mut self) -> Vec<[i16; 2]> {
+        let mut pcm = heard(&self.n);
+        if let Some(t) = self.tunes.as_mut().filter(|_| self.sings) { t.mix(&mut pcm); }
+        pcm
+    }
     /// How loud each voice is, 0 to 10, and whether they are a little apart.
     pub fn voices(&mut self, loud: [u8; 6], stereo: bool) {
         const APART: [[i32; 2]; 6] = [[320, 192], [192, 320], [256, 256], [224, 288], [256, 256], [288, 224]];
@@ -87,7 +93,11 @@ impl Console {
     pub fn play(&mut self, skip: bool) {
         hold(&self.pokes, &mut self.n);
         self.note(false);
+        let mut tunes = self.tunes.as_mut().filter(|_| self.sings);
+        self.n.sung = tunes.as_ref().map(|t| t.status());
         self.n.run_frame(&mut self.table);
+        let n = std::mem::take(&mut self.n.orders_n);
+        if let Some(t) = &mut tunes { for &(r, v) in &self.n.orders[..n] { t.order(r, v); } }
         if !skip { self.draw(false); }
     }
     /// What these buttons will show in `k` pictures; the game itself stays where it is.
@@ -99,6 +109,8 @@ impl Console {
     }
     /// One more turn of a game with another PC.
     pub fn agree(&mut self, l: &mut Link) {
+        // The other PC may not have this music.
+        self.n.sung = None;
         l.settle(&mut self.n, |n| n.run_frame(&mut self.table));
         self.copy();
         self.note(true);
@@ -143,6 +155,7 @@ impl Console {
         let kept = self.n.wram;
         self.n.as_mut().clone_from(&self.start);
         self.n.wram = kept;
+        if let Some(t) = &mut self.tunes { t.stop(); }
         self.scout = Scout::default();
     }
     /// The codes in use leave no trace there.
@@ -229,6 +242,29 @@ pub(crate) mod tests {
         c.cheat(pokes(&read("8001:05")));
         c.play(false);
         assert_eq!((c.seen(0), c.load(&s), c.seen(0)), (5, Ok(()), 1));
+    }
+    /// A game that asks its texture pack for a piece of music, then keeps what the pack says of it.
+    #[test]
+    fn a_game_plays_the_music_of_its_pack() {
+        let mut rom = rom();
+        // LDA #1; STA $4105; then LDA $4100; STA 0; LDA $4103; STA 1; again.
+        rom[16..34].copy_from_slice(&[0xA9, 1, 0x8D, 5, 0x41, 0xAD, 0, 0x41, 0x85, 0, 0xAD, 3, 0x41, 0x85, 1, 0x4C, 5, 0x80]);
+        let list = "<ver>106\n<bgm>0,1,m\\son.ogg\n<sfx>0,1,son.ogg\n<patch>a.ips,".to_string() + &crate::tunes::sha1(&rom).to_uppercase();
+        let file = move |f: &str| match f { "hires.txt" => Some(list.clone().into_bytes()), "m/son.ogg" => Some(include_bytes!("../tests/son.ogg").to_vec()), "a.ips" => Some(vec![2]), _ => None };
+        // The patch asks for the second piece, which does not exist.
+        let apply = |rom: &[u8], p: Vec<u8>| Ok([&rom[..17], &p, &rom[18..]].concat());
+        let new = Pack::changes(&rom, &file, apply).unwrap();
+        assert!(new[17] == 2 && Pack::changes(&new, &file, apply).is_none());
+        for (rom, sings, said) in [(rom.clone(), true, [1, b'E']), (new, true, [4, b'E']), (rom, false, [0x41, 0x41])] {
+            let mut c = Console::new(rom).unwrap();
+            c.tunes = Tunes::new(Pack::read(&file).unwrap().sounds, Box::new(file.clone()));
+            c.sings = sings;
+            let mut most = 0;
+            for _ in 0..10 { c.play(false); most = most.max(c.pcm().iter().map(|p| p[0]).max().unwrap()); }
+            assert_eq!(([c.seen(0), c.seen(1)], most > 7000), (said, said[0] == 1));
+            c.reset();
+            assert!(c.tunes.as_ref().unwrap().status() == 0);
+        }
     }
     #[test]
     fn a_game_and_what_it_shows() {

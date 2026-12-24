@@ -1,6 +1,6 @@
 //! Minimal Win32 front end: no dependency, and nothing written to the disk but settings, saved games and states.
 use crate::lang::{tr, trf};
-use crate::{art::Art, audio::Short, cheats, console::Console, crash, devices, filter::{self, Filter, Source}, mods, net::{Link, Lobby, Peer, Turn}, pack::Pack, png, screen, state::Rewind,
+use crate::{art::Art, audio::Short, cheats, console::Console, crash, devices, filter::{self, Filter, Source}, mods, net::{Link, Lobby, Peer, Turn}, pack::Pack, png, screen, state::Rewind, tunes::Tunes,
     ui::{self, Choice, Config, From, Game, Hd, Input, Launcher, Order, Pause, Screen, DEFAULT_KEYS}, web::{self, Ra}, zip::{Entry, Library, Place}, H, SAMPLE_RATE, W};
 use std::{ffi::c_void, io::Write as _, mem::size_of, path::{Path, PathBuf}, ptr::null, sync::{atomic::{AtomicUsize, Ordering::Relaxed}, mpsc::{channel, Receiver}}, time::{Duration, Instant}};
 
@@ -342,6 +342,12 @@ impl Battery {
 }
 
 fn beside(folder: &str, name: String) -> PathBuf { config_path().with_file_name(folder).join(name) }
+/// Reads the texture pack of a game, beside the settings: textures\\<name of the game>\\hires.txt.
+/// Names come from the pack: none may lead out of its folder.
+pub(crate) fn texture(game: &str) -> impl Fn(&str) -> Option<Vec<u8>> + 'static {
+    let dir = beside("textures", game.into());
+    move |name| if name.contains("..") || Path::new(name).has_root() || name.contains(':') { None } else { std::fs::read(dir.join(name)).ok() }
+}
 fn save_path(id: &str, kind: &str) -> PathBuf { beside("sauvegardes", format!("{id}.{kind}")) }
 fn state_path(id: &str, slot: usize) -> PathBuf { save_path(id, &if slot == 0 { "etat".into() } else { format!("etat{}", slot + 1) }) }
 /// The place of the last state saved.
@@ -671,14 +677,12 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
         write_config(&c);
         c
     };
-    // A texture pack goes beside the settings: textures\<name of the game>\hires.txt.
     let dir = beside("textures", e.name.clone());
-    // Names come from the pack: none may lead out of its folder.
-    let file = |name: &str| if name.contains("..") || Path::new(name).has_root() || name.contains(':') { None } else { std::fs::read(dir.join(name)).ok() };
+    let file = texture(&e.name);
     cfg.pack = Hd::None;
     if dir.join("hires.txt").is_file() {
         match Pack::read(file) {
-            Ok(p) => { c.pack = Some(p); cfg.pack = Hd::Ready; }
+            Ok(p) => { c.tunes = Tunes::new(p.sounds.clone(), Box::new(texture(&e.name))); c.pack = Some(p); cfg.pack = Hd::Ready; }
             Err(why) => { cfg.pack = Hd::Bad; w.say(tr("PACK DE TEXTURES ILLISIBLE", "TEXTURE PACK CANNOT BE READ")); let _ = std::fs::write(dir.join("erreur.txt"), why); }
         }
     }
@@ -761,7 +765,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
             if cfg.own == Some(false) { if had { cfg.apply(&shared.look()); } else { shared = cfg.clone(); } }
             had = cfg.own == Some(true);
             if colors != cfg.palette { colors = cfg.palette; paint(w, c, colors); }
-            c.textures = cfg.textures;
+            (c.textures, c.sings) = (cfg.textures, cfg.tunes);
             let chosen = p.chosen();
             if chosen != demo { demo = chosen; c.rest(); if let Some(shot) = chosen.and_then(|k| c.demo(Some(std::fs::read(state_path(id, k)).ok()?))) { p.alive(shot); } }
             else if chosen.is_some() { if let Some(shot) = c.demo(None) { p.alive(shot); } }

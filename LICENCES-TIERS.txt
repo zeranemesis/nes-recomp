@@ -2,7 +2,9 @@ NES RECOMP est distribué sous la licence GPL-3.0 ou ultérieure : voir LICENSE.
 
 Le comportement de certaines cartouches a été écrit en s'appuyant sur Mesen2
 (Sour et contributeurs, GPL-3.0), FCEUX et FCEUmm (leurs auteurs, GPL-2.0 ou
-ultérieure). Les cartouches à synthèse FM (src/fm.rs) suivent emu2413 :
+ultérieure). L'idée d'imiter le balayage d'une télé sur un écran rapide vient de
+Blur Busters (Mark Rejhon) et de Timothy Lottes ; le code est le nôtre. Les
+cartouches à synthèse FM (src/fm.rs) suivent emu2413 :
 
 The MIT License (MIT)
 
