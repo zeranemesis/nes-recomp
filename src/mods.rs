@@ -298,10 +298,21 @@ fn settle(from: &Path, to: &Path) -> Result<bool, String> {
     copy().inspect_err(|_: &String| if fresh { let _ = fs::remove_dir_all(to); })
 }
 
+/// A text of JSON that stops too soon, up to its last whole value, with everything closed.
+fn closed(t: &str) -> String {
+    let (mut open, mut good) = (vec![], (0, vec![]));
+    let (mut quoted, mut escaped) = (false, false);
+    for (k, c) in t.char_indices() {
+        if quoted { if escaped { escaped = false; } else if c == '\\' { escaped = true; } else if c == '"' { quoted = false; } continue; }
+        match c { '"' => quoted = true, '{' => open.push('}'), '[' => open.push(']'), '}' | ']' => { open.pop(); } ',' => good = (k, open.clone()), _ => {} }
+    }
+    t[..good.0].chars().chain(good.1.into_iter().rev()).collect()
+}
+
 /// Runs away from the window: every step may take a while. `get`: a page of GameBanana, or a picture.
 pub fn answer(e: &Entry, dir: &Path, ask: Ask, get: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Page, String> {
-    // The same page may be unreadable once, then fine: asked again.
-    let api = |path: &str| (0..2).find_map(|_| get(&format!("/apiv11/{path}")).and_then(|d| Json::read(&String::from_utf8_lossy(&d)))).ok_or(tr("GAMEBANANA NE REPOND PAS", "GAMEBANANA DOES NOT ANSWER").to_string());
+    // The site cuts the end of some pages: what came before is enough.
+    let api = |path: &str| get(&format!("/apiv11/{path}")).and_then(|d| { let t = String::from_utf8_lossy(&d); Json::read(&t).or_else(|| Json::read(&closed(&t))) }).ok_or(tr("GAMEBANANA NE REPOND PAS", "GAMEBANANA DOES NOT ANSWER").to_string());
     let picture = |r: &Json, large: bool| r.at("_aPreviewMedia").at("_aImages").list().first().and_then(|i| {
         let file = [if large { "_sFile530" } else { "_sFile220" }, "_sFile"].map(|k| i.at(k).text()).into_iter().find(|f| !f.is_empty())?;
         Some(format!("{}/{file}", i.at("_sBaseUrl").text().strip_prefix("https://images.gamebanana.com")?))
@@ -494,6 +505,12 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    #[test]
+    fn a_page_cut_short() {
+        let j = Json::read(&closed(r#"{"a": [1, {"b": "x, \"]", "c": {}}, 2], "d": [{"e": 3, "f": "lo"#)).unwrap();
+        assert!(j.at("a").list()[1].at("b").text() == "x, \"]" && j.at("a").list().len() == 3 && j.at("d").list()[0].at("e").num() == 3);
+        assert!(Json::read(&closed("<html>")).is_none() && Json::read(&closed("")).is_none());
+    }
     /// Reads the real site: `cargo test --release -- --ignored`.
     #[test]
     #[ignore]
