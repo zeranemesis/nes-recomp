@@ -237,7 +237,7 @@ mod tests {
     fn what_xdelta_makes() {
         let rom: Vec<u8> = (0..0x8000u32).map(|k| (k * k >> 5 ^ k >> 8) as u8).collect();
         let mut new = rom[..0x7000].to_vec();
-        new[0x100..0x110].copy_from_slice(b"NES RECOMP 1234!");
+        new[0x100..0x110].copy_from_slice(b"SEGAMARK3NATIVE!");
         new.splice(0x4000..0x4000, (0..40).flat_map(|k| format!("ligne {k} du texte, ").into_bytes()));
         new.extend([7; 500]);
         new.extend(&rom[0x200..0x900]);

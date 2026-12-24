@@ -1372,7 +1372,7 @@ mod tests {
         open(&mut l); press(&mut l, |i| i.ok = true); l.found(Err("non".into()));
         assert_eq!(l.status, "non");
         // Back to the page before, then to the list.
-        assert!(matches!(&l.view, View::Mods { page, .. } if page.list.len() == 2));
+        assert!(matches!(&l.view, View::Mods { page, .. } if page.list.len() == 3));
         press(&mut l, |i| i.back = true);
         assert_eq!(press(&mut l, |i| i.back = true), Order::Quit);
     }

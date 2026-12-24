@@ -11,7 +11,7 @@ COMMENCER
    Ne lancez pas le programme depuis l'intérieur du fichier zip.
 2. Ouvrez nes-recomp.exe. Sur un Windows 32 bits, prenez nes-recomp-32bits.exe.
 3. Au premier démarrage, allez jusqu'au dossier de vos jeux avec les flèches et
-   Entrée, puis validez CHOISIR CE DOSSIER. Pour en changer : Tab deux fois.
+   Entrée, puis validez CHOISIR CE DOSSIER.
 4. Choisissez un jeu, puis Entrée.
 
 Le programme n'est pas signé : Windows ou votre antivirus peut vous avertir.
@@ -46,14 +46,22 @@ de l'image, comme le Sinden : Réglages, CADRE PISTOLET.
 Le pistolet d'origine de la NES ne se branche pas sur un PC.
 
 
-RECOMPILER UN JEU (facultatif)
-------------------------------
-Tous les jeux se jouent tout de suite. Les recompiler en vrais programmes
-Windows les rend plus rapides et plus légers pour le processeur. Il faut
-pour cela installer Rust, gratuit : https://rustup.rs
-Son installateur propose aussi les outils de Microsoft nécessaires.
-Ensuite, dans le menu d'un jeu : RECOMPILER.
-Un jeu recompilé contient le jeu lui-même : ne le distribuez pas.
+CODE NATIF
+----------
+Chaque jeu est traduit en code pour votre processeur, en mémoire, au moment où
+il s'ouvre. Il n'y a rien à installer ni à préparer, et rien du jeu n'est
+écrit sur le disque.
+
+
+SUCCÈS, JAQUETTES ET CODES
+--------------------------
+- RetroAchievements : Réglages, RETROACHIEVEMENTS, puis votre compte. Votre mot
+  de passe sert une fois et n'est pas gardé. Les succès se gagnent en mode
+  normal (softcore).
+- Jaquettes : cherchées sur Internet d'après le nom du fichier (réglage
+  JAQUETTES). Votre propre image, à côté du jeu et de même nom, passe avant.
+- Codes de triche : menu du jeu, CODES DE TRICHE. Codes Game Genie (6 ou 8
+  lettres) ou adresse:valeur, comme 0075:09.
 
 
 JOUER À DEUX EN RÉSEAU
@@ -69,19 +77,21 @@ Certaines connexions, surtout mobiles, ne permettent pas cette liaison.
 La partie en réseau n'est pas sauvegardée par la pile du jeu.
 
 
-MODS (TEXTURES HD)
-------------------
-TEXTURES DE GAMEBANANA, dans le menu d'un jeu, montre les mods de ce jeu avec
+MODS ET TEXTURES HD
+-------------------
+MODS ET TEXTURES HD, dans le menu d'un jeu, montre les mods de GameBanana avec
 leurs images, leur description, leur taille et la place libre. Entrée installe.
-Seuls les packs de textures HD (format Mesen) sont pris en charge.
-MODS INSTALLES ET DISQUE montre la place prise par chacun et permet de les
-enlever, pour de bon.
+Patchs acceptés : IPS, BPS, UPS, xdelta, seuls ou dans un zip, 7z ou rar.
+Textures : packs HD au format Mesen. Le jeu d'origine n'est jamais modifié.
+La même page montre la place prise par chacun et permet de les enlever.
 
 
 VOS FICHIERS
 ------------
 Sauvegardes, réglages et textures : %APPDATA%\nes-recomp
 Captures d'écran : Images\nes-recomp
+Si le programme s'arrête tout seul : %APPDATA%\nes-recomp\plantage.txt dit où.
+Il n'est envoyé à personne.
 Pour tout enlever, supprimez ces dossiers et celui du programme.
 
 

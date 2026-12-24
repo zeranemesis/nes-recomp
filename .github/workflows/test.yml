@@ -4,100 +4,43 @@ permissions:
   contents: read
 defaults: { run: { shell: bash } }
 jobs:
-  console:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+  exactitude:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: { target: [x86_64-pc-windows-msvc, i686-pc-windows-msvc] }
     steps:
       - uses: actions/checkout@v4
-      - run: rustup target add wasm32-unknown-unknown && RUSTFLAGS="-C link-arg=-zstack-size=8388608" cargo build --release --target wasm32-unknown-unknown --example console
-      - uses: actions/upload-artifact@v4
-        with: { name: console, path: target/wasm32-unknown-unknown/release/examples/console.wasm }
-  exactitude:
+      - run: rustup target add ${{ matrix.target }}
+      - run: git clone -q --depth 1 https://github.com/christopherpow/nes-test-roms ../roms & .github/homebrew.sh; wait
+      # The native code against the reference processor, picture by picture, on the free games and the test programs.
+      - run: |
+          export NES_TEST_ROMS="$(cygpath -m "$PWD/../roms")" NES_GAMES="$(cygpath -m "$PWD/../homebrew")"
+          cargo test --release --target ${{ matrix.target }} --no-fail-fast -- --include-ignored --nocapture
+  programme:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: git clone -q --depth 1 https://github.com/christopherpow/nes-test-roms ../roms
-      - run: cargo check
-      - run: NES_TEST_ROMS="$(cygpath -m "$PWD/../roms")" cargo test --release --no-fail-fast -- --include-ignored --nocapture
-      - name: ROM de test des mappers 5 et 22
-        if: always()
-        run: |
-          mkdir -p ../boards shots && cp ../roms/mmc5test/mmc5test.nes ../boards/mmc5a.nes && cp ../roms/mmc5test_v2/mmc5test.nes ../boards/mmc5b.nes
-          cp ../roms/exram/mmc5exram.nes ../boards/exram.nes && cp ../roms/m22chrbankingtest/0-127.nes ../boards/vrc2.nes
-          cargo run -q --release -- boards ../boards/*.nes && cd boards && cargo build -q --release
-          for g in mmc5a mmc5b exram vrc2; do echo "== $g"; target/release/nes-$g.exe --bench 600 ../shots/carte-$g.bmp; done
-  jeux:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
       - run: .github/homebrew.sh
-      - name: Recompilation et vitesse
+      - run: rustup target add i686-pc-windows-msvc && ./livraison.sh
+      - name: Vitesse et images
         run: |
-          mkdir -p shots
-          cargo run --release -- games ../homebrew/*.nes
-          cd games
-          time cargo build --release
-          target/release/nes-nova.exe --bench 60 # quick failure
-          for r in ../../homebrew/*.nes; do
-            g=$(basename "$r" .nes); exe="target/release/nes-$g.exe"
-            echo "== $g mapper $(( $(od -An -tu1 -j6 -N1 "$r") >> 4 )), $(stat -c %s "$exe") octets"
-            "$exe" --bench 900 "../shots/$g-900.bmp" >/dev/null
-            "$exe" --bench 3600 "../shots/$g-3600.bmp"
-          done
-      - name: Huit jeux en simultane
-        if: always()
-        run: |
-          cd games; echo "COEURS $(nproc)"
-          printf '%s\n' nova stallar roborun fixers epicki snake tennis flappy | xargs -P 8 -I{} sh -c 'r=$(target/release/nes-{}.exe --bench 7200); e=$?; echo "PARALLELE {}: $(echo "$r" | grep ^recompile | cut -d, -f1), $(echo "$r" | grep ^identiques), code $e"; exit $e'
-      - name: Huit fenetres en simultane
-        if: always()
-        shell: powershell
-        run: .github/eight.ps1
+          mkdir -p shots; echo "COEURS $(nproc)"
+          for r in ../homebrew/*.nes; do for e in nes-recomp nes-recomp-32bits; do
+            g=$(basename "$r" .nes); echo "== $g, $e"
+            dist/nes-recomp/$e.exe --bench "$r" 3600 "shots/$g-$e.bmp" | tee shots/bench.txt; grep -q ^natif shots/bench.txt
+          done; cmp "shots/$g-nes-recomp.bmp" "shots/$g-nes-recomp-32bits.bmp"; done
       - name: Fenetre
-        if: always()
-        shell: powershell
-        run: foreach ($g in 'nova', 'roborun') { .github/window.ps1 (Resolve-Path "games/target/release/nes-$g.exe") "$PWD/shots/fenetre-$g" }
+        run: |
+          for e in nes-recomp nes-recomp-32bits; do dist/nes-recomp/$e.exe --window ../homebrew/nova.nes 600 | tee shots/$e.txt; grep -q ^image= shots/$e.txt; done
       - name: Lanceur
         if: always()
         shell: powershell
         run: |
-          New-Item -ItemType Directory ../lanceur | Out-Null; Copy-Item ../homebrew/*.nes ../lanceur; Copy-Item ../homebrew/nova.nes ../lanceur/zeta.nes; Copy-Item ../homebrew/nova.nes '../lanceur/Super Mario Bros 2.nes'
-          .github/launcher.ps1 (Resolve-Path target/release/nes-recomp.exe) (Resolve-Path ../lanceur).Path "$PWD/games" "$PWD/shots/lanceur"
-      - name: Planche
-        if: always()
-        shell: powershell
-        run: .github/sheet.ps1
+          New-Item -ItemType Directory ../lanceur | Out-Null; Copy-Item ../homebrew/*.nes ../lanceur; Copy-Item ../homebrew/nova.nes ../lanceur/zeta.nes
+          .github/launcher.ps1 (Resolve-Path dist/nes-recomp/nes-recomp.exe).Path (Resolve-Path ../lanceur).Path "$PWD/shots/lanceur"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: shots, path: shots }
-  vitesse:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - run: .github/homebrew.sh
-      - name: Ancienne et nouvelle version sur la meme machine
-        run: |
-          build() { (cd $1 && cargo run -q --release -- games ../homebrew/nova.nes ../homebrew/stallar.nes && cd games && cargo build -q --release); }
-          git worktree add -q ../avant 1528185
-          mkdir -p ../homebrew && build ../avant && build .
-          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do for g in nova stallar; do
-            echo "DUEL $g $(for d in ../avant .; do $d/games/target/release/nes-$g.exe --bench 3600 | grep ^recompile | tr -dc '0-9 ,' | cut -d, -f1 | tr '\n' ' '; done)"
-          done; done
-      - name: 32 bits
-        if: always()
-        run: |
-          cd games
-          rustup target add i686-pc-windows-msvc
-          cargo build -q --release -p nes-nova --target i686-pc-windows-msvc
-          target/i686-pc-windows-msvc/release/nes-nova.exe --bench 3600
-      - name: Comparaison avec TetaNES
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          git clone --depth 1 https://github.com/lukexor/tetanes ../tetanes
-          export TETANES_BENCH_ROMS="$(cygpath -m "$PWD/../homebrew")" TETANES_BENCH_FRAMES=3600 TETANES_BENCH_ITERS=3 TETANES_BENCH_NO_OUTPUT=1
-          (cd ../tetanes && cargo bench -p tetanes-core --bench clock_frame 2>&1 | tail -40)
+        with: { name: essais, path: "shots\ndist/nes-recomp.zip" }
