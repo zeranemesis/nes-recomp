@@ -83,3 +83,9 @@ VOS FICHIERS
 Sauvegardes, réglages et textures : %APPDATA%\nes-recomp
 Captures d'écran : Images\nes-recomp
 Pour tout enlever, supprimez ces dossiers et celui du programme.
+
+
+LICENCE
+-------
+Logiciel libre, licence GPL-3.0 ou ultérieure : voir LICENSE. Code source :
+https://github.com/zeranemesis/nes-recomp
