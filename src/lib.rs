@@ -94,7 +94,7 @@ const WRAM: usize = 0x10000;
 /// Largest cartridge RAM for patterns.
 const CHR_RAM: usize = 0x10000;
 
-crate::state::fields!(Nes: a x y sp pc nr zr c v i d cyc next limit ev_at timer_at timer_every low sub wide_regs m5 m5_line m5_status m5_mul chr_b count count_from count_mask counting nt_from chr_off ee steps nmi irq late_at sei_at apu ram wram wmap ram_len chr_ram prg_map chr_map nt mapper four battery mr msel mshift mlast irq_latch irq_cnt irq_reload irq_en a12 vram pal oam ctrl mask status oam_addr buf bus bus_at va ta fx line_fx latch ev frame_start frame tags rows cur cur_n old old_n epoch hit_x pad shift strobe device tint aim trigger keys code serial device_row device_half device_out pal50 dendy boost extra hold unheard seen_at seen open uneven on_line oam_new tall tiles cells cells_for cells_stale; prg chr lines fb pcm pcm_len scout halt);
+crate::state::fields!(Nes: a x y sp pc nr zr c v i d cyc next limit ev_at timer_at timer_every low sub wide_regs m5 m5_line m5_status m5_mul chr_b count count_from count_mask counting nt_from chr_off ee steps nmi irq late_at sei_at apu ram wram wmap ram_len chr_ram prg_map chr_map nt mapper four battery mr msel mshift mlast irq_latch irq_cnt irq_reload irq_en a12 vram pal oam ctrl mask status oam_addr buf bus bus_at va ta fx line_fx latch ev frame_start frame tags rows cur cur_n old old_n epoch hit_x pad shift strobe device tint aim trigger keys code serial device_row device_half device_out pal50 dendy boost extra hold unheard seen_at seen open uneven on_line oam_new tall tiles cells cells_for cells_stale; prg chr lines fb pcm pcm_len scout halt kept kept_to kept_hit turn);
 /// In the order written: the native code wants the first ones close, and `nmi`, `irq` and `halt` together.
 #[repr(C)]
 #[derive(Clone)]
@@ -174,6 +174,9 @@ pub struct Nes {
     /// Place in the pattern memory of each cell, and its palette.
     tiles: [u32; 56],
     cells: [u16; 56], cells_for: [i32; 3], cells_stale: bool,
+    /// Start of the line being drawn, when something changes on the way (see `cut`): its length, 0 for none, and its first
+    /// sprite-0 collision. `turn`: how far to the right the rest begins, if the game moved it. All empty between two pictures.
+    kept: [u8; W], kept_to: usize, kept_hit: u64, turn: i32,
     /// NES colour indices (0..64).
     pub fb: [u8; W * H],
 }
@@ -293,7 +296,7 @@ impl Nes {
             code: ([0; 2], 0, 1, 0), serial: [0; 2], device_row: 0, device_half: 0, device_out: 0,
             pal50: false, dendy: false, boost: 0, extra: 0, scout: false, hold: (u64::MAX, 0), unheard: 0, seen_at: [u32::MAX; SEEN], seen: [0; SEEN],
             open: [false; 2], uneven: [0; 2], on_line: [0; 240], oam_new: true, tall: false, tiles: [0; 56],
-            cells: [0; 56], cells_for: [0; 3], cells_stale: true, fb: [0x0F; W * H],
+            cells: [0; 56], cells_for: [0; 3], cells_stale: true, kept: [0; W], kept_to: 0, kept_hit: 0, turn: 0, fb: [0x0F; W * H],
         };
         n.set_next();
         n.mapper_reset(flags & 1 != 0);
@@ -377,14 +380,15 @@ impl Nes {
     /// Interrupts must land on the exact instruction: just before one may occur, instructions run one by one.
     pub(crate) const fn set_limit(&mut self) {
         let mmc3 = self.irq_en && (self.irq_cnt <= 1 || self.irq_reload || self.mapper == 5 && self.ev + 1 == self.m5_line as u16);
-        let soon = self.ev == 240 || self.i == 0 && (mmc3 || self.timer_at <= self.next + MAX_CYCLES || self.apu_irq_at() <= self.next + MAX_CYCLES);
+        // The samples read take their time from the processor at once.
+        let soon = self.ev == 240 || self.dmc_at() <= self.next + MAX_CYCLES || self.i == 0 && (mmc3 || self.timer_at <= self.next + MAX_CYCLES || self.apu_irq_at() <= self.next + MAX_CYCLES);
         self.limit = if soon { self.next.saturating_sub(MAX_CYCLES) } else { self.next };
     }
 
     pub(crate) const fn set_next(&mut self) {
         self.ev_at = self.clock_at(self.frame_start + self.ev_dot(self.ev));
         self.next = if self.timer_at < self.ev_at { self.timer_at } else { self.ev_at };
-        let sound = self.apu_irq_at();
+        let sound = self.apu_at();
         if sound < self.next { self.next = sound; }
         self.set_limit();
     }

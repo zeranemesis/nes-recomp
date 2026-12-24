@@ -39,7 +39,7 @@ pub(crate) struct Chan {
     out: i32,
 }
 
-crate::state::fields!(Apu: ch namco namco_at namco_mute namco_next namco_turn namco_out namco_sum ym fm pal now seq_base seq five inhibit linear linear_set linear_reload lfsr noise_short dmc_at dmc_ctrl dmc_addr dmc_len dmc_ptr dmc_left dmc_buf dmc_bits dmc_shift dmc_quiet dmc_level dmc_out pcm5 pcm5_reads delta first acc low; );
+crate::state::fields!(Apu: ch namco namco_at namco_mute namco_next namco_turn namco_out namco_sum ym fm pal now seq_base seq five inhibit linear linear_set linear_reload lfsr noise_short dmc_at dmc_ctrl dmc_addr dmc_len dmc_ptr dmc_left dmc_buf dmc_bits dmc_shift dmc_quiet dmc_level dmc_out pcm5 pcm5_reads delta first acc low; owed);
 #[derive(Clone)]
 pub(crate) struct Apu {
     ch: [Chan; 7],
@@ -58,6 +58,8 @@ pub(crate) struct Apu {
     /// Samples written to the MMC5, and whether it takes them from the program instead.
     pcm5: u8, pcm5_reads: bool,
     delta: [i32; 1024], first: u64, acc: i32, low: i32,
+    /// Cycles taken from the processor by the samples just read; 0 outside `apu_run` and `apu_wr`.
+    owed: u64,
 }
 
 impl Apu {
@@ -68,7 +70,7 @@ impl Apu {
             linear: 0, linear_set: 0, linear_reload: false, lfsr: 1, noise_short: false,
             dmc_at: 0, dmc_ctrl: 0, dmc_addr: 0, dmc_len: 0, dmc_ptr: 0xC000, dmc_left: 0,
             dmc_buf: None, dmc_bits: 8, dmc_shift: 0, dmc_quiet: true, dmc_level: 0, dmc_out: 0, pcm5: 0, pcm5_reads: false,
-            delta: [0; 1024], first: 0, acc: 0, low: 0,
+            delta: [0; 1024], first: 0, acc: 0, low: 0, owed: 0,
         }
     }
 
@@ -324,9 +326,30 @@ impl Nes {
         let dmc = if a.dmc_ctrl & 0x80 == 0 || a.dmc_left == 0 { u64::MAX }
             else { a.dmc_at + 1 + (a.dmc_left as u64 * 8 + a.dmc_bits as u64 - 9) * DMC[a.pal & 1][(a.dmc_ctrl & 15) as usize] as u64 };
         let t = if frame < dmc { frame } else { dmc };
+        self.when(t)
+    }
+    /// Clock of the processor for a clock of the sound.
+    const fn when(&self, t: u64) -> u64 {
         if t == u64::MAX { return t; }
         let t = t + self.unheard;
         if t < self.hold.0 { t } else { t + self.hold.1 }
+    }
+    /// Clock of the next sample to read: the processor waits for it.
+    pub(crate) const fn dmc_at(&self) -> u64 {
+        let a = &self.apu;
+        if a.dmc_left == 0 { return u64::MAX; }
+        self.when(a.dmc_at + 1 + (a.dmc_bits as u64 - 1) * DMC[a.pal & 1][(a.dmc_ctrl & 15) as usize] as u64)
+    }
+    /// The first of the two.
+    pub(crate) const fn apu_at(&self) -> u64 { let (irq, read) = (self.apu_irq_at(), self.dmc_at()); if read < irq { read } else { irq } }
+    const fn pay(&mut self) {
+        let owed = self.apu.owed;
+        if owed == 0 { return; }
+        self.apu.owed = 0;
+        // What is said of the instruction that ends now stays true.
+        if self.late_at == self.cyc { self.late_at += owed; }
+        if self.sei_at == self.cyc { self.sei_at += owed; }
+        self.cyc += owed;
     }
 
     /// Samples still to be read must come from the bank in place so far.
@@ -356,14 +379,16 @@ impl Nes {
                 self.apu.clock_sequencer();
             }
         }
+        self.pay();
     }
 
-    // shortcut: DMC fetches do not steal CPU cycles, add it if a game's raster effects drift with samples.
+    // shortcut: always four cycles; the console takes two or three when it falls on some writes and copies.
     const fn dmc_fetch(&mut self) {
         if self.apu.dmc_buf.is_some() || self.apu.dmc_left == 0 { return; }
         self.apu.dmc_buf = Some(self.rd(self.apu.dmc_ptr));
         self.apu.dmc_ptr = self.apu.dmc_ptr.wrapping_add(1) | 0x8000;
         self.apu.dmc_left -= 1;
+        self.apu.owed += 4;
         if self.apu.dmc_left == 0 {
             if self.apu.dmc_ctrl & 0x40 != 0 { self.dmc_start(); }
             else if self.apu.dmc_ctrl & 0x80 != 0 { self.irq |= DMC_IRQ; }
@@ -530,6 +555,7 @@ impl Nes {
             }
             _ => {}
         }
+        self.pay();
         self.set_next();
     }
 
