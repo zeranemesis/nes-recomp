@@ -30,6 +30,7 @@ Start            Entrée              Y
 Les manettes marchent aussi.
 
 Échap            menu                F5   sauver l'état
+F11              plein écran ou fenêtre (le choix est retenu)
 Tab              avance rapide       F6   changer d'emplacement
 Retour arrière   revenir en arrière  F7   charger l'état
                                      F9   capture d'écran
@@ -40,7 +41,7 @@ JEUX AU PISTOLET
 Visez avec la souris, clic gauche pour tirer, clic droit pour tirer hors de
 l'écran. Les pistolets USB qui se comportent comme une souris (Sinden, AimTrak
 et semblables) devraient marcher de la même façon, sur écran plat comme
-cathodique : passez en plein écran (F11). S'il a besoin d'un cadre blanc autour
+cathodique, en plein écran. S'il a besoin d'un cadre blanc autour
 de l'image, comme le Sinden : Réglages, CADRE PISTOLET.
 Le pistolet d'origine de la NES ne se branche pas sur un PC.
 

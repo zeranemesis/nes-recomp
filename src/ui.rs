@@ -128,7 +128,7 @@ pub struct Config {
     pub favorites: Vec<String>, pub recents: Vec<String>,
 }
 impl Default for Config {
-    fn default() -> Config { Config { dir: PathBuf::new(), full: false, wide: true, filter: 1, speed: 0, textures: true, pack: "OUI", volume: 10, keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], pad: DEFAULT_PAD, palette: 0, ahead: 1, rest: true, border: false, own: None, favorites: vec![], recents: vec![] } }
+    fn default() -> Config { Config { dir: PathBuf::new(), full: true, wide: true, filter: 1, speed: 0, textures: true, pack: "OUI", volume: 10, keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], pad: DEFAULT_PAD, palette: 0, ahead: 1, rest: true, border: false, own: None, favorites: vec![], recents: vec![] } }
 }
 impl Config {
     pub fn read(t: &str) -> Config { let mut c = Config::default(); c.apply(t); c }
@@ -981,13 +981,13 @@ mod tests {
         let mut p = Pause::new(false, 0);
         let mut press = |f: fn(&mut Input)| { let mut i = Input::default(); f(&mut i); p.update(&i, &mut c) };
         press(|i| i.up = true); press(|i| i.up = true); press(|i| i.ok = true); // settings
-        press(|i| i.ok = true); // full screen
+        press(|i| i.ok = true); // out of the full screen
         press(|i| i.down = true); press(|i| i.left = true); // volume
         for _ in 0..5 { press(|i| i.up = true); } press(|i| i.ok = true); // keys of the first player
         press(|i| i.ok = true); press(|i| i.key = Some(0x51)); // A = Q
         press(|i| i.back = true); press(|i| i.back = true);
         assert_eq!(press(|i| i.back = true), Choice::Resume);
-        assert!(c.full && c.volume == 9 && c.keys[0][0] == 0x51 && c.keys[0][1..] == DEFAULT_KEYS[1..] && c.keys[1] == DEFAULT_KEYS_2);
+        assert!(!c.full && c.volume == 9 && c.keys[0][0] == 0x51 && c.keys[0][1..] == DEFAULT_KEYS[1..] && c.keys[1] == DEFAULT_KEYS_2);
         c.keys[1][0] = 0x52;
         // Another button for B on an Xbox pad: that of the other pads stays.
         let mut s = Settings { page: Page::Pad, at: 1, waiting: true };
