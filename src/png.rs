@@ -136,7 +136,10 @@ fn inflate(d: &[u8], most: usize) -> Option<Vec<u8>> {
 }
 
 /// Check sum of PNG.
-fn crc(d: &[u8]) -> u32 { !d.iter().fold(!0u32, |c, &b| (0..8).fold(c ^ b as u32, |c, _| c >> 1 ^ if c & 1 != 0 { 0xEDB8_8320 } else { 0 })) }
+pub(crate) fn crc(d: &[u8]) -> u32 {
+    const TABLE: [u32; 256] = { let mut t = [0; 256]; let mut i = 0; while i < 256 { let (mut v, mut k) = (i as u32, 0); while k < 8 { v = v >> 1 ^ if v & 1 != 0 { 0xEDB8_8320 } else { 0 }; k += 1; } t[i] = v; i += 1; } t };
+    !d.iter().fold(!0, |c, &b| c >> 8 ^ TABLE[(c as u8 ^ b) as usize])
+}
 
 /// A picture without compression.
 pub(crate) fn plain(w: usize, dots: &[u32]) -> Vec<u8> {

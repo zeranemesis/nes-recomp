@@ -4,7 +4,7 @@ use std::path::PathBuf;
 fn open(p: &str) -> Box<nes_recomp::Nes> {
     let root = PathBuf::from(std::env::var("NES_TEST_ROMS").expect("NES_TEST_ROMS"));
     let rom = std::fs::read(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
-    nes_recomp::load(rom.leak(), &[]).unwrap_or_else(|e| panic!("{p}: {e}")).0
+    nes_recomp::load(rom.leak()).unwrap_or_else(|e| panic!("{p}: {e}"))
 }
 
 /// Every register and the cycle count, before each of the ~9000 instructions of the reference log.
@@ -14,6 +14,7 @@ fn nestest_matches_the_reference_log() {
     let log = std::fs::read_to_string(PathBuf::from(std::env::var("NES_TEST_ROMS").unwrap()).join("other/nestest.log")).unwrap();
     let mut n = open("other/nestest.nes");
     n.pc = 0xC000;
+    let mut table = nes_recomp::Table::default();
     let mut count = 0;
     for (i, l) in log.lines().enumerate() {
         let hex = |k: &str| { let p = l.find(k).unwrap() + k.len(); u8::from_str_radix(&l[p..p + 2], 16).unwrap() };
@@ -25,7 +26,7 @@ fn nestest_matches_the_reference_log() {
             if l.contains("PPU:") { assert_eq!(n.cyc, c, "ligne {}: {l}", i + 1); }
             else { assert_eq!((n.cyc - 7) * 3 % 341, c, "ligne {}: {l}", i + 1); }
         }
-        n.step();
+        table.alone(&mut n);
         count += 1;
     }
     assert!(count > 8000, "journal incomplet: {count} lignes");
@@ -34,10 +35,9 @@ fn nestest_matches_the_reference_log() {
 /// Runs a ROM reporting through $6000 and returns its verdict.
 fn verdict(p: &str) -> Result<(), String> {
     let mut n = open(p);
-    let table = nes_recomp::Table::new(0x80000, &[]);
-    let mut miss = table.misses();
+    let mut table = nes_recomp::Table::default();
     for _ in 0..3600 {
-        n.run_frame(&table, &mut miss);
+        n.run_frame(&mut table);
         if n.wram[1..4] == [0xDE, 0xB0, 0x61] && n.wram[0] < 0x80 {
             let text: String = n.wram[4..].iter().take_while(|b| **b != 0).map(|&b| b as char).collect();
             return if n.wram[0] == 0 { Ok(()) } else { Err(format!("code {}: {}", n.wram[0], text.trim().replace('\n', " | "))) };

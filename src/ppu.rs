@@ -22,7 +22,8 @@ const fn put(row: &mut Row, i: usize, v: u64) {
 }
 
 /// Dot of each PPU event: 240 visible lines, vblank, flag clear, pre-render line.
-// shortcut: whole lines are drawn at dot 257, so register writes in mid-line apply to the whole line.
+/// Lines are drawn at dot 257, in one piece unless the game changed something on the way: see `cut`.
+// shortcut: pattern banks switched in mid-line, and the emphasis of colours, still apply to the whole line.
 const NOTHING: u16 = u16::MAX;
 /// Set in cells the console still holds.
 const LIVE: u16 = 0x1000;
@@ -46,7 +47,7 @@ impl Nes {
     pub(crate) const fn sync(&mut self) {
         while self.cyc >= self.next {
             // Not compared to `cyc`, which depends on how far the current block ran.
-            if self.apu_irq_at() <= self.next { self.apu_run(); }
+            if self.apu_at() <= self.next { self.apu_run(); }
             if self.timer_at <= self.next {
                 if !matches!(self.mapper, 64 | 158) || self.irq_en { self.irq |= 8; }
                 self.timer_at = if self.timer_every > 0 { self.timer_at + self.timer_every } else { u64::MAX };
@@ -66,6 +67,7 @@ impl Nes {
                         self.uneven = [0; 2];
                     }
                     self.frame += 1;
+                    self.halt[0] = true;
                     self.status |= 0x80;
                     if self.ctrl & 0x80 != 0 {
                         self.nmi = true;
@@ -76,7 +78,8 @@ impl Nes {
                 241 => { self.status = 0; self.m5_status = 0; if on { self.mapper_start(); } }
                 242 => if on { self.va = self.ta; self.line_fx = self.fx; self.mapper_line(); },
                 y => {
-                    self.line(y as usize);
+                    self.draw(y as usize);
+                    (self.kept_to, self.turn) = (0, 0);
                     if self.hit_x != NO_HIT { self.status |= 0x40; }
                     if on { self.next_line(); self.mapper_line(); self.mmc5_line(y as u8); }
                 }
@@ -141,12 +144,48 @@ impl Nes {
         Some(b)
     }
 
+    /// The game is about to change what the rest of the line looks like: keeps what the beam has already drawn.
+    /// `delay`: dots before the change shows. `fetch`: it only shows with the next tile; `moved`: and that one is where the game says.
+    #[inline(never)]
+    const fn cut(&mut self, delay: u64, fetch: bool, moved: bool) {
+        let line = self.frame_start + self.ev as u64 * 341;
+        if self.ev >= 240 || self.dot() <= line { return; }
+        let dot = self.dot() - line;
+        // Two tiles are always read ahead.
+        let column = (dot + 2).div_ceil(8) + 2;
+        let x = if fetch { column * 8 - self.line_fx as u64 } else { dot + delay };
+        // Meant for the whole line, a little late.
+        if x <= 8 { return; }
+        self.draw(self.ev as usize);
+        self.kept.copy_from_slice(self.fb.split_at(self.ev as usize * W).1.split_at(W).0);
+        self.kept_hit = if self.hit_x < x { self.hit_x } else { NO_HIT };
+        self.kept_to = if x >= 256 { W } else { M + x as usize };
+        if moved { self.turn = column as i32 * 8; }
+    }
+
+    /// A line, the part already kept included.
+    const fn draw(&mut self, y: usize) {
+        if self.kept_to == 0 { self.line(y); return; }
+        if self.kept_to < W {
+            // A texture pack is told of one state for each line: that of the larger part.
+            let (lines, uneven) = (self.lines, self.uneven);
+            if self.turn > 0 || self.kept_to > W / 2 { self.lines = std::ptr::null_mut(); }
+            self.line(y);
+            (self.lines, self.uneven) = (lines, uneven);
+        }
+        let row = self.fb.split_at_mut(y * W).1.split_at_mut(W).0;
+        let mut i = 0;
+        while i < W { if i < self.kept_to || self.turn > 0 && i >= M + 256 { row[i] = self.kept[i]; } i += 1; }
+        if self.kept_to == W || self.kept_hit < self.hit_x { self.hit_x = self.kept_hit; }
+        else if self.hit_x != NO_HIT && self.hit_x < (self.kept_to - M) as u64 { self.hit_x = NO_HIT; }
+    }
+
     /// Sets the sprite-0 flag at its exact dot while a game polls it.
     const fn poll_hit(&mut self) {
         let line = self.frame_start + self.ev as u64 * 341;
         let r = self.ev as i32 - 1 - self.oam[0] as i32;
         if self.ev < 240 && self.status & 0x40 == 0 && self.mask & 0x18 == 0x18 && r >= 0 && r < 16 && self.dot() >= line {
-            self.line(self.ev as usize);
+            self.draw(self.ev as usize);
             if self.dot() >= line + self.hit_x + 2 { self.status |= 0x40; }
         }
     }
@@ -190,7 +229,11 @@ impl Nes {
             let (cam, left) = self.rows[(a >> 5 & 31) as usize];
             let rel = ((a >> 5 & 32 | a & 31) as i32 - cam) & 63;
             self.tags[i] = (cam + if left && rel > 32 { rel - 64 } else { rel }) as i16;
-        } else { self.pal[Self::pal_index(a)] = v & 0x3F; }
+        } else {
+            let i = Self::pal_index(a);
+            if self.pal[i] != v & 0x3F && (i == 0 || self.mask & 0x18 != 0) { self.cut(0, false, false); }
+            self.pal[i] = v & 0x3F;
+        }
     }
 
     const fn bump(&mut self) { self.va = self.va.wrapping_add(if self.ctrl & 4 != 0 { 32 } else { 1 }) & 0x7FFF; self.mapper_a12(); }
@@ -256,10 +299,15 @@ impl Nes {
                 let over = self.ev == 241 && self.dot() + 1 >= self.frame_start + self.ev_dot(241);
                 if v & !self.ctrl & self.status & 0x80 != 0 && !over { self.nmi = true; self.late_at = self.cyc; }
                 if v & 0x80 == 0 && self.since_vblank() < 3 { self.nmi = false; }
+                if (v ^ self.ctrl) & 0x30 != 0 && self.mask & 0x18 != 0 { self.cut(0, true, false); }
                 self.ctrl = v;
                 self.ta = self.ta & !0xC00 | (w & 3) << 10;
             }
-            1 => self.mask = v,
+            1 => {
+                let starts = self.mask & 0x18 == 0 && v & 0x18 != 0;
+                if (v ^ self.mask) & 0x1F != 0 { self.cut(2, starts, starts); }
+                self.mask = v;
+            }
             3 => self.oam_addr = v,
             4 => { self.oam_new = true; self.oam[self.oam_addr as usize] = v; self.oam_addr = self.oam_addr.wrapping_add(1); }
             5 => {
@@ -268,7 +316,7 @@ impl Nes {
                 self.latch = !self.latch;
             }
             6 => {
-                if self.latch { self.ta = self.ta & 0xFF00 | w; self.va = self.ta; self.line_fx = self.fx; self.mapper_a12(); }
+                if self.latch { if self.mask & 0x18 != 0 { self.cut(0, true, true); } self.ta = self.ta & 0xFF00 | w; self.va = self.ta; self.line_fx = self.fx; self.mapper_a12(); }
                 else { self.ta = self.ta & 0xFF | (w & 0x3F) << 8; }
                 self.latch = !self.latch;
             }
@@ -324,9 +372,9 @@ impl Nes {
         if y == 32 && self.cur_n == 0 && self.old_n > 0 { self.old_n = 0; self.new_scene(); }
         if self.mask & 0x18 != 0 {
             let mut opaque = [0u8; W + 2 * PAD];
-            let sx = ((self.va >> 5 & 32 | self.va & 31) << 3) as i32 + self.line_fx as i32;
+            let sx = ((self.va >> 5 & 32 | self.va & 31) << 3) as i32 + self.line_fx as i32 - self.turn & 511;
             let sy = ((self.va >> 11 & 1) * 240 + (self.va >> 5 & 31) * 8 + (self.va >> 12 & 7)) as i32;
-            let band = self.band(y as i32, sx, (sy + 480 - y as i32) % 480);
+            let band = if self.turn > 0 { None } else { self.band(y as i32, sx, (sy + 480 - y as i32) % 480) };
             // A band that never scrolled (status bar, menu) keeps plain margins.
             let wide = matches!(band, Some(Band { scrolled: true, .. }));
             if self.mask & 8 != 0 {

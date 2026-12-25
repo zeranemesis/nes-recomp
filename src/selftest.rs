@@ -52,21 +52,21 @@ const _: () = {
     assert!(n.cyc == at); // but not past an interrupt that waits
 };
 
-// A recompiled instruction and the interpreter leave the same state.
+// An instruction read from memory and the same given leave the same state.
 const _: () = {
     static P: [u8; 0x4000] = rom(&[0xA9, 0x81, 0x4A, 0x6A, 0x8D, 0x34, 0x02]);
     let (mut a, mut b) = (Nes::new(&P, &[], 0, 1), Nes::new(&P, &[], 0, 1));
     run(&mut a, 4);
-    b.x::<0xA9>(0x8002, 0x81);
-    b.x::<0x4A>(0x8003, 0);
-    b.x::<0x6A>(0x8004, 0);
-    b.x::<0x8D>(0x8007, 0x234);
+    b.exec(0xA9, 0x8002, 0x81);
+    b.exec(0x4A, 0x8003, 0);
+    b.exec(0x6A, 0x8004, 0);
+    b.exec(0x8D, 0x8007, 0x234);
     assert!(a.a == 0xA0 && a.a == b.a && a.cyc == b.cyc);
     assert!(a.flags() == b.flags() && b.ram[0x234] == 0xA0);
     // Overflow with a carry into bit 7 only.
-    b.x::<0xA9>(0, 0x7F);
-    b.x::<0x18>(0, 0);
-    b.x::<0x69>(0, 1);
+    b.exec(0xA9, 0, 0x7F);
+    b.exec(0x18, 0, 0);
+    b.exec(0x69, 0, 1);
     assert!(b.a == 0x80 && b.flags() & 0xC1 == 0xC0);
 };
 

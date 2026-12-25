@@ -1,6 +1,6 @@
 //! Texture packs in the format of Mesen: `hires.txt` tells which picture replaces which tile.
-//! shortcut: neither music nor sound effects, nor patched ROMs; add them if packs that need them are wanted.
-use crate::{png, Nes, H, M, W};
+//! Its music is in `tunes.rs`.
+use crate::{png, tunes::{sha1, List}, Nes, H, M, W};
 use std::collections::HashMap;
 
 /// A sprite on a line: place of its tile in the pattern memory, row of that tile, position and attributes.
@@ -48,6 +48,7 @@ pub struct Pack {
     rules: HashMap<(Tile, u32), Vec<Rule>>, any: HashMap<Tile, Vec<Rule>>,
     sceneries: Vec<Scenery>,
     only: bool,
+    pub sounds: List,
     pub lines: Box<[Line; H]>,
     out: Vec<u32>,
     /// What `out` was made from: lines, their emphasis, conditions, tiles made by the game.
@@ -74,7 +75,7 @@ impl Pack {
         let text = file("hires.txt").ok_or("hires.txt absent")?;
         let text = String::from_utf8_lossy(&text);
         let mut p = Pack { scale: 1, images: vec![], tests: vec![Test::MirrorH, Test::MirrorV, Test::Behind], rules: HashMap::new(), any: HashMap::new(),
-            sceneries: vec![], only: false, lines: Line::none(), out: vec![], last: Line::none(), tint: [0; H], known: vec![], chr: vec![] };
+            sceneries: vec![], only: false, sounds: List::default(), lines: Line::none(), out: vec![], last: Line::none(), tint: [0; H], known: vec![], chr: vec![] };
         let mut names: Vec<String> = ["hmirror", "vmirror", "bgpriority"].map(String::from).to_vec();
         let mut version = 100;
         for (k, l) in text.trim_start_matches('\u{FEFF}').lines().enumerate() {
@@ -84,7 +85,7 @@ impl Pack {
             let f: Vec<&str> = rest.split(',').map(str::trim).collect();
             p.tag(tag, &f, when, &mut names, &mut version, &file).ok_or_else(|| format!("hires.txt, ligne {} : {l}", k + 1))?;
         }
-        if p.images.is_empty() && p.sceneries.is_empty() { return Err("hires.txt : aucune image".into()); }
+        if p.images.is_empty() && p.sceneries.is_empty() && p.sounds.music.is_empty() && p.sounds.effects.is_empty() { return Err("hires.txt : aucune image".into()); }
         Ok(p)
     }
 
@@ -134,10 +135,27 @@ impl Pack {
                 names.push(f[0].into());
                 self.tests.push(test);
             }
-            // Sound, patches, borders: the picture does without.
+            "bgm" | "sfx" => {
+                let place = (number(f[0], false)? as u16) << 8 | number(f.get(1)?, false)? as u16 & 255;
+                let name = f.get(2)?.replace('\\', "/");
+                if tag == "sfx" { self.sounds.effects.insert(place, name); } else { self.sounds.music.insert(place, (name, f.get(3).and_then(|n| n.parse().ok()).unwrap_or(0))); }
+            }
+            // Patches are for `changes`; borders: the picture does without.
             _ => {}
         }
         Some(())
+    }
+
+    /// The game as the pack wants it: music needs a patched one. None if nothing is for this game.
+    /// `apply` makes it from a patch.
+    pub fn changes(rom: &[u8], file: impl Fn(&str) -> Option<Vec<u8>>, apply: impl Fn(&[u8], Vec<u8>) -> Result<Vec<u8>, String>) -> Option<Vec<u8>> {
+        let text = file("hires.txt")?;
+        let text = String::from_utf8_lossy(&text);
+        let list: Vec<(&str, &str)> = text.lines().filter_map(|l| l.trim().strip_prefix("<patch>")?.split_once(',')).map(|(f, h)| (f.trim(), h.trim())).collect();
+        if list.is_empty() { return None; }
+        let own = [sha1(rom), sha1(rom.get(16..)?)];
+        let (name, _) = list.into_iter().find(|p| own.iter().any(|o| o.eq_ignore_ascii_case(p.1)))?;
+        apply(rom, file(name)?).ok()
     }
 
     /// Is this tile at this place of the screen?
@@ -149,6 +167,8 @@ impl Pack {
     }
 
     /// Everything is drawn again.
+    /// Its scale, and the picture last drawn.
+    pub(crate) fn picture(&self) -> (usize, &[u32]) { (self.scale, &self.out) }
     pub(crate) fn renew(&mut self) { self.out.clear(); }
     /// The whole picture, `scale` times larger, and the lines that changed.
     pub fn draw(&mut self, n: &Nes, colors: &[[u32; 64]; 8]) -> (usize, usize, &[u32], [bool; H]) {
@@ -310,7 +330,7 @@ fn a_pack_replaces_tiles() {
     unsafe { n.note_lines(Some(&mut lines)); }
     for y in 0..H { n.va = ((y & 7) << 12 | (y >> 3) << 5) as u16; n.line(y); }
     // Every tile with its colours, twice as large, one below the other; the transparent dots of the scenery too.
-    let f = crate::filter::Filter::default();
+    let colors = crate::filter::shades(&crate::COLORS);
     let (mut text, mut seen, mut dots) = ("<ver>103\n<scale>2\n<img>a.png\n".to_string(), HashMap::new(), vec![]);
     for l in lines.iter() {
         let all = l.tiles.iter().filter(|&&t| t != u32::MAX).map(|&t| (t & !15, false, t as usize & 3)).chain(l.sprites[..l.n].iter().map(|s| (s.tile, true, s.at as usize & 3)));
@@ -328,18 +348,18 @@ fn a_pack_replaces_tiles() {
     let read = |text: &str| { let mut p = Pack::read(|f| Some(if f == "a.png" { png.clone() } else { text.as_bytes().to_vec() })).expect("pack"); p.lines = lines.clone(); p };
     let same = |out: &[u32]| (0..W * H * 4).all(|i| out[i] == crate::COLORS[n.fb[i / (W * 2) / 2 * W + i % (W * 2) / 2] as usize]);
     let mut p = read(&text);
-    assert!(p.rules.len() > 500 && same(p.draw(&n, f.colors()).2));
+    assert!(p.rules.len() > 500 && same(p.draw(&n, &colors).2));
     // Conditions: never, then always.
     for (c, kept) in [("frameRange,8,8", true), ("memoryCheckConstant,10,==,0", false)] {
         let red = text.replacen("<scale>", &format!("<condition>c,{c}\n<scale>"), 1).replace("<tile>", "[!hmirror&c]<tile>").replace(",1,N", ",0,N");
-        assert_eq!(same(read(&red).draw(&n, f.colors()).2), kept);
+        assert_eq!(same(read(&red).draw(&n, &colors).2), kept);
     }
     // Picture off: the colour behind may still change.
     for c in [0x21, 0x0F] {
         (n.mask, n.pal[0]) = (0, c);
         for y in 0..H { n.line(y); }
         p.lines = lines.clone();
-        assert_eq!(p.draw(&n, f.colors()).2[5], crate::COLORS[c as usize]);
+        assert_eq!(p.draw(&n, &colors).2[5], crate::COLORS[c as usize]);
     }
     assert!(Pack::read(|_| Some(b"<tile>4,zz".to_vec())).is_err() && png::read(&png[..png.len() / 2]).is_none());
 }

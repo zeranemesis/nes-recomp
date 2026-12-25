@@ -11,7 +11,7 @@ COMMENCER
    Ne lancez pas le programme depuis l'intérieur du fichier zip.
 2. Ouvrez nes-recomp.exe. Sur un Windows 32 bits, prenez nes-recomp-32bits.exe.
 3. Au premier démarrage, allez jusqu'au dossier de vos jeux avec les flèches et
-   Entrée, puis validez CHOISIR CE DOSSIER. Pour en changer : Tab deux fois.
+   Entrée, puis validez CHOISIR CE DOSSIER.
 4. Choisissez un jeu, puis Entrée.
 
 Le programme n'est pas signé : Windows ou votre antivirus peut vous avertir.
@@ -29,11 +29,40 @@ Start            Entrée              Y
 
 Les manettes marchent aussi.
 
-Échap            menu                F5   sauver l'état
+F1               ouvrir et fermer le menu du jeu (Échap l'ouvre aussi ; à la
+                 manette, Select et Start ensemble)
+                                     F5   sauver l'état
 F11              plein écran ou fenêtre (le choix est retenu)
 Tab              avance rapide       F6   changer d'emplacement
 Retour arrière   revenir en arrière  F7   charger l'état
+F8               ralenti             F4   image par image (F8 pour repartir)
                                      F9   capture d'écran
+
+Dans les menus, la souris marche aussi : clic gauche pour choisir, clic droit
+pour revenir, molette pour défiler. Dans la page IMAGE, le jeu reste visible à
+droite et montre chaque réglage tout de suite.
+
+F1 reste à la touche du jeu quand un jeu s'en sert (Family BASIC, par exemple) :
+le menu s'ouvre alors avec Échap.
+
+Un jeu quitté en cours de route propose REPRENDRE LA PARTIE la fois suivante.
+
+
+IMAGE ET SON
+------------
+Tout se coupe dans les réglages, pour retrouver l'image et le son d'origine.
+- FILTRE : pixels nets, lissage xBR (force au choix), télé cathodique avec halo
+  et masque, la même avec un écran bombé, écran LCD. La carte graphique fait le
+  travail ; sans elle, le processeur s'en charge, avec une télé plus simple.
+- PIXELS TOUS IDENTIQUES : chaque pixel du jeu a exactement la même taille.
+  L'image peut être plus petite que l'écran.
+- MOUVEMENT NET (120 HZ ET +) : imite le balayage d'une télé, les mouvements
+  sont moins flous et l'image plus sombre. Il faut une carte graphique et un
+  écran réglé sur 120, 180 ou 240 Hz. L'effet est plus beau sur un OLED.
+- 16:9 : les côtés montrent le vrai décor, que le programme va chercher en
+  avance. Certains jeux n'ont pas de décor à montrer.
+- STÉRÉO LÉGÈRE, et volume de chaque voix de la console : page SON.
+- SON SANS RETARD : à couper si le son craque.
 
 
 JEUX AU PISTOLET
@@ -46,20 +75,28 @@ de l'image, comme le Sinden : Réglages, CADRE PISTOLET.
 Le pistolet d'origine de la NES ne se branche pas sur un PC.
 
 
-RECOMPILER UN JEU (facultatif)
-------------------------------
-Tous les jeux se jouent tout de suite. Les recompiler en vrais programmes
-Windows les rend plus rapides et plus légers pour le processeur. Il faut
-pour cela installer Rust, gratuit : https://rustup.rs
-Son installateur propose aussi les outils de Microsoft nécessaires.
-Ensuite, dans le menu d'un jeu : RECOMPILER.
-Un jeu recompilé contient le jeu lui-même : ne le distribuez pas.
+CODE NATIF
+----------
+Chaque jeu est traduit en code pour votre processeur, en mémoire, au moment où
+il s'ouvre. Il n'y a rien à installer ni à préparer, et rien du jeu n'est
+écrit sur le disque.
+
+
+SUCCÈS, JAQUETTES ET CODES
+--------------------------
+- RetroAchievements : Réglages, RETROACHIEVEMENTS, puis votre compte. Votre mot
+  de passe sert une fois et n'est pas gardé. Les succès se gagnent en mode
+  normal (softcore).
+- Jaquettes : cherchées sur Internet d'après le nom du fichier. Le réglage
+  JAQUETTES (INTERNET) les coupe.
+- Codes de triche : menu du jeu, CODES DE TRICHE. Codes Game Genie (6 ou 8
+  lettres) ou adresse:valeur, comme 0075:09.
 
 
 JOUER À DEUX EN RÉSEAU
 ----------------------
 Les deux joueurs ont la même version du programme et le même jeu, puis
-choisissent JOUER A DEUX EN RESEAU dans le menu du jeu.
+choisissent JOUER À DEUX EN RÉSEAU dans le menu du jeu.
 - Même réseau : les deux PC se trouvent seuls.
 - Par Internet : chacun donne son code à l'autre. Ce code contient votre
   adresse Internet : ne le donnez qu'à quelqu'un de confiance. Le trouver
@@ -69,19 +106,24 @@ Certaines connexions, surtout mobiles, ne permettent pas cette liaison.
 La partie en réseau n'est pas sauvegardée par la pile du jeu.
 
 
-MODS (TEXTURES HD)
-------------------
-TEXTURES DE GAMEBANANA, dans le menu d'un jeu, montre les mods de ce jeu avec
+MODS ET TEXTURES HD
+-------------------
+MODS ET TEXTURES HD, dans le menu d'un jeu, montre les mods de GameBanana avec
 leurs images, leur description, leur taille et la place libre. Entrée installe.
-Seuls les packs de textures HD (format Mesen) sont pris en charge.
-MODS INSTALLES ET DISQUE montre la place prise par chacun et permet de les
-enlever, pour de bon.
+Patchs acceptés : IPS, BPS, UPS, xdelta, seuls ou dans un zip, 7z ou rar.
+Textures : packs HD au format Mesen, avec leurs musiques et leurs bruitages.
+Certains de ces packs changent aussi le jeu : le programme le fait en mémoire
+si votre fichier est celui que le pack attend. RetroAchievements ne reconnaît
+alors plus le jeu. Le fichier d'origine n'est jamais modifié.
+La même page montre la place prise par chacun et permet de les enlever.
 
 
 VOS FICHIERS
 ------------
 Sauvegardes, réglages et textures : %APPDATA%\nes-recomp
 Captures d'écran : Images\nes-recomp
+Si le programme s'arrête tout seul : %APPDATA%\nes-recomp\plantage.txt dit où.
+Il n'est envoyé à personne.
 Pour tout enlever, supprimez ces dossiers et celui du programme.
 
 

@@ -20,6 +20,8 @@ const SEQ: [[u64; 5]; 2] = [[7457, 14913, 22371, 29829, 37281], [8313, 16627, 24
 const DUTY: [u8; 4] = [0x40, 0x60, 0x78, 0x9F];
 /// Four channels of the console, then up to three more from the cartridge.
 const GAIN: [i32; 7] = [195, 195, 221, 128, 195, 195, 0];
+/// Place of the cartridge among the voices of `Stage`.
+const CARTRIDGE: usize = 5;
 const DMC_GAIN: i32 = 87;
 const VRC6_GAIN: i32 = 248;
 const SUNSOFT_GAIN: i32 = 50;
@@ -39,7 +41,7 @@ pub(crate) struct Chan {
     out: i32,
 }
 
-crate::state::fields!(Apu: ch namco namco_at namco_mute namco_next namco_turn namco_out namco_sum ym fm pal now seq_base seq five inhibit linear linear_set linear_reload lfsr noise_short dmc_at dmc_ctrl dmc_addr dmc_len dmc_ptr dmc_left dmc_buf dmc_bits dmc_shift dmc_quiet dmc_level dmc_out pcm5 pcm5_reads delta first acc low; );
+crate::state::fields!(Apu: ch namco namco_at namco_mute namco_next namco_turn namco_out namco_sum ym fm pal now seq_base seq five inhibit linear linear_set linear_reload lfsr noise_short dmc_at dmc_ctrl dmc_addr dmc_len dmc_ptr dmc_left dmc_buf dmc_bits dmc_shift dmc_quiet dmc_level dmc_out pcm5 pcm5_reads delta first acc low; owed stage);
 #[derive(Clone)]
 pub(crate) struct Apu {
     ch: [Chan; 7],
@@ -58,6 +60,41 @@ pub(crate) struct Apu {
     /// Samples written to the MMC5, and whether it takes them from the program instead.
     pcm5: u8, pcm5_reads: bool,
     delta: [i32; 1024], first: u64, acc: i32, low: i32,
+    /// Cycles taken from the processor by the samples just read; 0 outside `apu_run` and `apu_wr`.
+    owed: u64,
+    pub(crate) stage: Stage,
+}
+
+/// The sound as the player wants it: each voice at its own strength on each side. Never part of a state, and nothing hears it but the player.
+#[derive(Clone)]
+pub(crate) struct Stage {
+    pub(crate) on: bool,
+    /// Left and right of each voice, out of 256: both pulses, triangle, noise, samples, cartridge.
+    pub(crate) gains: [[i32; 2]; 6],
+    delta: [[i32; 2]; 1024], acc: [i32; 2], low: [i32; 2], pub(crate) pcm: [[i16; 2]; 1024],
+}
+impl Stage {
+    const NEW: Stage = Stage { on: false, gains: [[256; 2]; 6], delta: [[0; 2]; 1024], acc: [0; 2], low: [0; 2], pcm: [[0; 2]; 1024] };
+    /// As `Apu::mix`, for the two sides.
+    const fn mix(&mut self, n: usize) {
+        let mut k = 0;
+        while k < 2 {
+            let mut i = 0;
+            while i < n {
+                self.acc[k] += self.delta[i][k];
+                self.delta[i][k] = 0;
+                let v = self.acc[k] - self.low[k];
+                self.low[k] += v >> 8;
+                let s = v >> 8;
+                self.pcm[i][k] = if s > 32767 { 32767 } else if s < -32768 { -32768 } else { s as i16 };
+                i += 1;
+            }
+            self.delta[0][k] = self.delta[n][k];
+            self.delta[1][k] = self.delta[n + 1][k];
+            if n > 1 { self.delta[n][k] = 0; self.delta[n + 1][k] = 0; }
+            k += 1;
+        }
+    }
 }
 
 impl Apu {
@@ -68,7 +105,7 @@ impl Apu {
             linear: 0, linear_set: 0, linear_reload: false, lfsr: 1, noise_short: false,
             dmc_at: 0, dmc_ctrl: 0, dmc_addr: 0, dmc_len: 0, dmc_ptr: 0xC000, dmc_left: 0,
             dmc_buf: None, dmc_bits: 8, dmc_shift: 0, dmc_quiet: true, dmc_level: 0, dmc_out: 0, pcm5: 0, pcm5_reads: false,
-            delta: [0; 1024], first: 0, acc: 0, low: 0,
+            delta: [0; 1024], first: 0, acc: 0, low: 0, owed: 0, stage: Stage::NEW,
         }
     }
 
@@ -79,13 +116,22 @@ impl Apu {
 
     /// Adds an output change at clock `t`, spread over two samples.
     #[inline(always)]
-    const fn emit(&mut self, gain: i32, change: i32, t: u64) {
+    const fn emit(&mut self, voice: usize, gain: i32, change: i32, t: u64) {
         let p = t * STEP[self.pal];
         let i = ((p >> 24) - self.first) as usize;
         if change != 0 && i < 1023 {
             let f = (p >> 16 & 255) as i32;
             self.delta[i] += change * gain * (256 - f);
             self.delta[i + 1] += change * gain * f;
+            if self.stage.on {
+                let mut k = 0;
+                while k < 2 {
+                    let v = change * (gain * self.stage.gains[voice][k] >> 8);
+                    self.stage.delta[i][k] += v * (256 - f);
+                    self.stage.delta[i + 1][k] += v * f;
+                    k += 1;
+                }
+            }
         }
     }
     #[inline(always)]
@@ -93,7 +139,7 @@ impl Apu {
     #[inline(always)]
     const fn level_gain(&mut self, c: usize, v: i32, t: u64, gain: i32) {
         let old = self.ch[c].out;
-        if v != old { self.ch[c].out = v; self.emit(gain, v - old, t); }
+        if v != old { self.ch[c].out = v; self.emit(if c < 4 { c } else { CARTRIDGE }, gain, v - old, t); }
     }
 
     const fn volume(&self, c: usize) -> i32 {
@@ -232,7 +278,7 @@ impl Apu {
                 sum /= extra + 1;
                 let old = self.namco_sum;
                 self.namco_sum = sum;
-                self.emit(NAMCO_GAIN, sum - old, self.namco_next);
+                self.emit(CARTRIDGE, NAMCO_GAIN, sum - old, self.namco_next);
             }
             self.namco_turn = if c as i32 <= 7 - extra { 7 } else { c as u8 - 1 };
             self.namco_next += 15;
@@ -243,7 +289,7 @@ impl Apu {
         while self.fm.next < end {
             let (old, v) = (self.fm.sum, self.fm.sample(ym));
             self.fm.sum = v;
-            self.emit(FM_GAIN, v - old, self.fm.next);
+            self.emit(CARTRIDGE, FM_GAIN, v - old, self.fm.next);
             self.fm.next += FM_STEP;
         }
     }
@@ -291,6 +337,7 @@ impl Apu {
     const fn mix(&mut self, pcm: &mut [i16; 1024]) -> usize {
         let total = (self.now * STEP[self.pal] >> 24) - self.first;
         let n = if total > 1022 { 1022 } else { total as usize };
+        if self.stage.on { self.stage.mix(n); }
         let mut i = 0;
         while i < n {
             self.acc += self.delta[i];
@@ -324,9 +371,30 @@ impl Nes {
         let dmc = if a.dmc_ctrl & 0x80 == 0 || a.dmc_left == 0 { u64::MAX }
             else { a.dmc_at + 1 + (a.dmc_left as u64 * 8 + a.dmc_bits as u64 - 9) * DMC[a.pal & 1][(a.dmc_ctrl & 15) as usize] as u64 };
         let t = if frame < dmc { frame } else { dmc };
+        self.when(t)
+    }
+    /// Clock of the processor for a clock of the sound.
+    const fn when(&self, t: u64) -> u64 {
         if t == u64::MAX { return t; }
         let t = t + self.unheard;
         if t < self.hold.0 { t } else { t + self.hold.1 }
+    }
+    /// Clock of the next sample to read: the processor waits for it.
+    pub(crate) const fn dmc_at(&self) -> u64 {
+        let a = &self.apu;
+        if a.dmc_left == 0 { return u64::MAX; }
+        self.when(a.dmc_at + 1 + (a.dmc_bits as u64 - 1) * DMC[a.pal & 1][(a.dmc_ctrl & 15) as usize] as u64)
+    }
+    /// The first of the two.
+    pub(crate) const fn apu_at(&self) -> u64 { let (irq, read) = (self.apu_irq_at(), self.dmc_at()); if read < irq { read } else { irq } }
+    const fn pay(&mut self) {
+        let owed = self.apu.owed;
+        if owed == 0 { return; }
+        self.apu.owed = 0;
+        // What is said of the instruction that ends now stays true.
+        if self.late_at == self.cyc { self.late_at += owed; }
+        if self.sei_at == self.cyc { self.sei_at += owed; }
+        self.cyc += owed;
     }
 
     /// Samples still to be read must come from the bank in place so far.
@@ -356,14 +424,16 @@ impl Nes {
                 self.apu.clock_sequencer();
             }
         }
+        self.pay();
     }
 
-    // shortcut: DMC fetches do not steal CPU cycles, add it if a game's raster effects drift with samples.
+    // shortcut: always four cycles; the console takes two or three when it falls on some writes and copies.
     const fn dmc_fetch(&mut self) {
         if self.apu.dmc_buf.is_some() || self.apu.dmc_left == 0 { return; }
         self.apu.dmc_buf = Some(self.rd(self.apu.dmc_ptr));
         self.apu.dmc_ptr = self.apu.dmc_ptr.wrapping_add(1) | 0x8000;
         self.apu.dmc_left -= 1;
+        self.apu.owed += 4;
         if self.apu.dmc_left == 0 {
             if self.apu.dmc_ctrl & 0x40 != 0 { self.dmc_start(); }
             else if self.apu.dmc_ctrl & 0x80 != 0 { self.irq |= DMC_IRQ; }
@@ -377,7 +447,7 @@ impl Nes {
         self.apu.dmc_level = v;
         let old = self.apu.dmc_out;
         self.apu.dmc_out = v as i32;
-        self.apu.emit(DMC_GAIN, v as i32 - old, t);
+        self.apu.emit(4, DMC_GAIN, v as i32 - old, t);
     }
     const fn dmc(&mut self, end: u64) {
         let rate = DMC[self.apu.pal & 1][(self.apu.dmc_ctrl & 15) as usize] as u64;
@@ -450,7 +520,7 @@ impl Nes {
         if a == 0x5010 { self.apu.pcm5_reads = v & 1 != 0; }
         // 0 is no sample.
         if a == 0x5011 && v != 0 && !self.apu.pcm5_reads {
-            self.apu.emit(DMC_GAIN, v as i32 - self.apu.pcm5 as i32, self.heard());
+            self.apu.emit(CARTRIDGE, DMC_GAIN, v as i32 - self.apu.pcm5 as i32, self.heard());
             self.apu.pcm5 = v;
         }
         if a < 0x5008 && a & 3 != 1 { self.pulse_wr(4 + (a >> 2 & 1) as usize, a & 3, v); }
@@ -530,6 +600,7 @@ impl Nes {
             }
             _ => {}
         }
+        self.pay();
         self.set_next();
     }
 
