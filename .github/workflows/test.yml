@@ -35,6 +35,7 @@ jobs:
       - name: Fenetre
         run: |
           for e in nes-recomp nes-recomp-32bits; do dist/nes-recomp/$e.exe --window ../homebrew/nova.nes 600 | tee shots/$e.txt; grep -q ^image= shots/$e.txt; done
+          for f in '0 sync' '0 sync tot'; do echo "== touches $f"; dist/nes-recomp/nes-recomp.exe --window ../homebrew/nova.nes 600 $f; done
           for f in '1 sync card' '2 sync card' '4 sync card beam'; do echo "== filtre $f"; dist/nes-recomp/nes-recomp.exe --window ../homebrew/nova.nes 120 $f | tee shots/f.txt; grep -q filtre_carte=true shots/f.txt; done
       - name: Lanceur
         if: always()

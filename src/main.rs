@@ -31,7 +31,7 @@ fn launch() { nes_recomp::watch(); nes_recomp::launcher(None) }
 fn measure(rom: &str, rest: &[&str]) {
     nes_recomp::watch();
     let number = |k: usize| rest.get(k).and_then(|n| n.parse::<u32>().ok());
-    nes_recomp::measure(Path::new(rom), number(0).unwrap_or(600), number(1).map(|f| f as u8), rest.contains(&"sync"), rest.contains(&"card"), rest.contains(&"beam"))
+    nes_recomp::measure(Path::new(rom), number(0).unwrap_or(600), number(1).map(|f| f as u8), rest.contains(&"sync"), rest.contains(&"card"), rest.contains(&"beam"), rest.contains(&"tot"))
 }
 #[cfg(not(windows))]
 fn play(_: &Path) { launch() }
