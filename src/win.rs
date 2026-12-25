@@ -1,6 +1,6 @@
 //! Minimal Win32 front end: no dependency, and nothing written to the disk but settings, saved games and states.
 use crate::lang::{tr, trf};
-use crate::{art::Art, audio::Short, cheats, console::Console, crash, devices, filter::{self, Filter, Source}, mods, net::{Link, Lobby, Peer, Turn}, pack::Pack, png, screen, state::Rewind, tunes::Tunes,
+use crate::{art::Art, audio::Short, cheats, console::Console, crash, devices, filter::{self, Filter, Source}, late::Late, mods, net::{Link, Lobby, Peer, Turn}, pack::Pack, png, screen, state::Rewind, tunes::Tunes,
     ui::{self, Choice, Config, From, Game, Hd, Input, Launcher, Order, Pause, Screen, DEFAULT_KEYS}, web::{self, Ra}, zip::{Entry, Library, Place}, H, SAMPLE_RATE, W};
 use std::{ffi::c_void, io::Write as _, mem::size_of, path::{Path, PathBuf}, ptr::null, sync::{atomic::{AtomicUsize, Ordering::Relaxed}, mpsc::{channel, Receiver}}, time::{Duration, Instant}};
 
@@ -401,7 +401,7 @@ struct Window { hwnd: Ptr, dib: Dib,
     /// Without Direct3D, none: the old way of Windows. When to try again after the graphics card went away.
     screen: Option<screen::Screen>, again: Option<Instant>,
     /// Time between two pictures; how many times the screen shows each, 0 when a timer decides; and until when it must.
-    period: Duration, every: u32, pace: screen::Pace, free: Option<Instant>, sync: bool,
+    period: Duration, every: u32, pace: screen::Pace, free: Option<Instant>, sync: bool, /** When the buttons are read. */ late: Late,
     filter: Filter, kind: u8, sound: Sound, mixer: Mixer, /** Small sounds of the program, over the game. */ voice: Vec<[i16; 2]>,
     pad: Pad, due: Instant, full: bool, place: [i32; 4], /** Pictures shown, and those a second of the screen. */ beat: u32, rate: u32, input: Input, held: u8, raw: u32, repeat: u32,
     /// Message shown over the picture, and for how many more.
@@ -445,7 +445,7 @@ impl Window {
         let place = if full { fill(hwnd) } else { [0; 4] };
         ShowWindow(hwnd, 5);
         let (screen, pace) = (screen::Screen::open(hwnd), screen::Pace::new(TICK.as_secs_f64()));
-        Window { hwnd, dib, screen, again: None, period: TICK, every: 0, pace, free: None, sync: true, filter: Filter::default(), kind: 0, sound: Sound { quick: true, short: None, wave: None, again: 0 }, mixer: Mixer::new(), voice: vec![], pad: Pad::open(), due: Instant::now(), full, place, beat: 0, rate: 0, input: Input::default(), held: 0, raw: 0, repeat: 0, note: (String::new(), 0), effect: None, ra: Ra::start(), art: Art::start(config_path().with_file_name("images")), border: false, png: None, whole: false, beam: false, back: vec![], bent: false, mouse_at: 0, test: None, fake: false, forced: false }
+        Window { hwnd, dib, screen, again: None, period: TICK, every: 0, pace, free: None, sync: true, late: Late::new(), filter: Filter::default(), kind: 0, sound: Sound { quick: true, short: None, wave: None, again: 0 }, mixer: Mixer::new(), voice: vec![], pad: Pad::open(), due: Instant::now(), full, place, beat: 0, rate: 0, input: Input::default(), held: 0, raw: 0, repeat: 0, note: (String::new(), 0), effect: None, ra: Ra::start(), art: Art::start(config_path().with_file_name("images")), border: false, png: None, whole: false, beam: false, back: vec![], bent: false, mouse_at: 0, test: None, fake: false, forced: false }
     }
 
     /// Reads messages into `input`; false once the window is closed.
@@ -620,6 +620,7 @@ impl Window {
             }
             ReleaseDC(self.hwnd, dc);
         }
+        self.late.made(Instant::now());
         if over { self.filter.again(); }
         self.back = back;
     }
@@ -644,7 +645,9 @@ impl Window {
     fn wait(&mut self, period: Duration) {
         if self.every > 0 {
             if let Some(s) = &self.screen { unsafe { s.wait(); } }
-            self.due = Instant::now();
+            let now = Instant::now();
+            self.late.came((now - self.due).as_secs_f64() / self.period.as_secs_f64(), self.every);
+            self.due = now;
             // Not held back: a timer for a while.
             if !self.pace.beat(self.period.as_secs_f64()) { (self.free, self.pace) = (Some(self.due + Duration::from_secs(2)), screen::Pace::new(TICK.as_secs_f64())); }
             return;
@@ -654,6 +657,18 @@ impl Window {
             Some(d) => std::thread::sleep(d),
             None => self.due = Instant::now(),
         }
+    }
+    /// The buttons can be read later than now: see `Late`.
+    fn held(&self) -> bool { self.every > 0 && self.free.is_none() && self.screen.as_ref().is_some_and(|s| s.tells()) }
+    /// Until the last moment to read them; `spend` may use the time before the moment it is given.
+    fn linger(&mut self, spend: impl FnOnce(Instant)) {
+        let held = self.held();
+        if held {
+            let end = self.due + self.late.rest(self.period.as_secs_f64());
+            spend(end - Duration::from_millis(2));
+            std::thread::sleep(end.saturating_duration_since(Instant::now()));
+        }
+        self.late.reads(held);
     }
 }
 
@@ -926,12 +941,14 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
         if ahead > 0 { c.foresee(ahead); }
         w.show(&c.source(), v);
         // Only with the time left before the next picture, and some to spare: a slow PC keeps emptier sides.
-        if cfg.wide && !fast && !back {
+        if cfg.wide && !fast && !back && !w.held() {
             let end = w.due + w.period - Duration::from_millis(5);
             c.explore(|| Instant::now() < end);
         }
         // The sound card has its own clock: follow it, so that its queue never runs dry nor overflows.
         w.wait(if fast { w.period } else { w.period.mul_f64(1.0 + 0.005 * w.sound.ahead().clamp(-1.0, 1.0)) });
+        // That time comes here when the buttons wait for the screen.
+        if !fast { w.linger(|end| if cfg.wide && !back { c.explore(|| Instant::now() < end); }); }
     };
     crash::playing(None);
     cursor(ARROW);
@@ -997,7 +1014,7 @@ pub fn measure(path: &Path, n: u32, filter: Option<u8>, fake: bool, forced: bool
         let all: Vec<f64> = w.test.take().map_or(vec![], |t| t.1).windows(2).skip(60).map(|t| (t[1] - t[0]).as_secs_f64() * 1000.0).collect();
         let (own, mean) = (c.period().as_secs_f64() * 1000.0, all.iter().sum::<f64>() / all.len().max(1) as f64);
         let off = |by: f64| all.iter().filter(|t| (*t - mean).abs() > by).count();
-        println!("image={} ecran={} par_image={} jeu={own:.2} moyenne={mean:.2} pire={:.2} ecarts_1ms={} ecarts_5ms={} sur={} filtre_carte={} son={} avance_son={:.1}", match &w.screen { Some(s) if s.graphics => "direct3d", Some(_) => "direct3d_processeur", None => "gdi" }, w.rate, w.every, all.iter().fold(0.0, |a, &b| b.max(a)), off(1.0), off(5.0), all.len(), w.card(), match (&w.sound.short, &w.sound.wave) { (Some(_), _) => "court", (_, Some(_)) => "ancien", _ => "aucun" }, w.sound.ahead());
+        println!("image={} ecran={} par_image={} jeu={own:.2} moyenne={mean:.2} pire={:.2} ecarts_1ms={} ecarts_5ms={} sur={} filtre_carte={} son={} avance_son={:.1} touches_ecran={:.1}", match &w.screen { Some(s) if s.graphics => "direct3d", Some(_) => "direct3d_processeur", None => "gdi" }, w.rate, w.every, all.iter().fold(0.0, |a, &b| b.max(a)), off(1.0), off(5.0), all.len(), w.card(), match (&w.sound.short, &w.sound.wave) { (Some(_), _) => "court", (_, Some(_)) => "ancien", _ => "aucun" }, w.sound.ahead(), w.late.sum.0 * 1000.0 / w.late.sum.1.max(1) as f64);
         DestroyWindow(w.hwnd);
     }
 }

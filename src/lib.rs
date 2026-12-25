@@ -42,6 +42,8 @@ mod crash;
 mod audio;
 #[cfg(windows)]
 mod image;
+#[cfg(any(windows, test))]
+mod late;
 #[cfg(windows)]
 mod mods;
 #[cfg(any(windows, test))]
