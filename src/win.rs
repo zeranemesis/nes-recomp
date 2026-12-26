@@ -1,7 +1,7 @@
 //! Minimal Win32 front end: no dependency, and nothing written to the disk but settings, saved games and states.
 use crate::lang::{tr, trf};
 use crate::{art::Art, audio::Short, cheats, console::Console, crash, devices, filter::{self, Filter, Source}, mods, net::{Link, Lobby, Peer, Turn}, pack::Pack, png, screen, state::Rewind, tunes::Tunes,
-    ui::{self, Choice, Config, From, Game, Hd, Input, Launcher, Order, Pause, Screen, DEFAULT_KEYS}, web::{self, Ra}, zip::{Entry, Library, Place}, H, SAMPLE_RATE, W};
+    menu::Clock, pause::{Choice, Pause}, ui::{self, Config, From, Game, Hd, Input, Launcher, Order, Screen, DEFAULT_KEYS}, web::{self, Ra}, zip::{Entry, Library, Place}, H, SAMPLE_RATE, W};
 use std::{ffi::c_void, io::Write as _, mem::size_of, path::{Path, PathBuf}, ptr::null, sync::{atomic::{AtomicUsize, Ordering::Relaxed}, mpsc::{channel, Receiver}}, time::{Duration, Instant}};
 
 /// Most samples in a picture.
@@ -623,11 +623,14 @@ impl Window {
         if over { self.filter.again(); }
         self.back = back;
     }
-    /// Menus stay sharp, whatever the filter of the games.
-    unsafe fn menus(&mut self, s: &Screen) {
+    /// The size at which the menu is drawn: that of its place in the window, or 1080 lines, stretched on larger ones.
+    unsafe fn room(&self) -> (usize, usize) { let (_, (_, _, w, h)) = self.view(Shape::Menus); if h > 1080 { (1920, 1080) } else { (w.max(1) as usize, h.max(1) as usize) } }
+    /// Menus stay sharp, whatever the filter of the games: a picture `wide` dots wide.
+    unsafe fn menus(&mut self, dots: &[u32], wide: usize) {
         let (border, whole, beam) = (std::mem::take(&mut self.border), std::mem::take(&mut self.whole), std::mem::take(&mut self.beam));
         (self.kind, self.period) = (0, TICK);
-        self.show(&Source { dots: s, stride: ui::PW, sub: 0, left: 0, w: ui::PW, h: ui::PH, scale: &[(1, 1); ui::PH] }, self.view(Shape::Menus));
+        let h = dots.len() / wide;
+        self.show(&Source { dots, stride: wide, sub: 0, left: 0, w: wide, h, scale: &vec![(1, 1); h] }, self.view(Shape::Menus));
         (self.border, self.whole, self.beam) = (border, whole, beam);
     }
 
@@ -661,7 +664,7 @@ impl Window {
 const TICK: Duration = Duration::from_nanos(16_639_267);
 
 /// Plays until the user leaves; false if the window was closed.
-unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, from_launcher: bool, from: From, peer: Option<Peer>) -> bool {
+unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, from: From, peer: Option<Peer>) -> bool {
     let id = &e.id();
     let title = e.mod_name().unwrap_or(e.name.clone());
     w.effect = None;
@@ -744,8 +747,8 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
     // The state playing on in its card.
     let mut demo = None;
     // The game behind the menu, and the settings that made it.
-    let mut behind = (None, (vec![], 0));
-    let mut screen: Box<Screen> = vec![0; ui::PW * ui::PH].into_boxed_slice().try_into().unwrap();
+    let mut behind = (None, vec![]);
+    let (mut screen, mut clock) = (vec![], Clock::default());
     let (mut tick, mut combo, mut was_front) = (0u32, false, false);
     // Buttons still down since a menu: not for the game until they are released.
     let mut stale = 0xFF;
@@ -763,13 +766,13 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
         if let Some(t) = w.ra.poll(cfg, Some(e)) { w.say(&t); }
         // Pictures of the achievements just won, or being read.
         let mut wanted: Vec<String> = w.ra.toasts.iter().map(|t| t.badge.clone()).collect();
-        if let Some(p) = &pause { wanted.extend(p.wanted(&w.ra.book)); }
+        if let Some(p) = &pause { wanted.extend(p.wanted(cfg, &w.ra.book)); }
         w.art.poll(wanted);
         if let Some(p) = &mut pause {
             if let Some(l) = &mut link { l.idle(); }
             stale = 0xFF;
             w.pad_input(&cfg.pad);
-            let choice = p.update(&w.input, cfg, &w.ra.book);
+            let choice = p.update(&w.input, cfg, (&w.ra.book, &w.art.map), &clock);
             if p.cheats != codes {
                 if online { p.cheats = codes.clone(); w.say(tr("PAS À DEUX EN RÉSEAU", "NOT WHILE PLAYING ONLINE")); } else {
                     codes = p.cheats.clone();
@@ -787,17 +790,23 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
             if chosen != demo { demo = chosen; c.rest(); if let Some(shot) = chosen.and_then(|k| c.demo(Some(std::fs::read(state_path(id, k)).ok()?))) { p.alive(shot); } }
             else if chosen.is_some() { if let Some(shot) = c.demo(None) { p.alive(shot); } }
             // Made again when a setting changes how the game looks.
-            let look = Some((cfg.filter, cfg.force, cfg.palette, cfg.wide, cfg.textures, cfg.exact));
-            let back = framed(ui::PW as i32, ui::PH as i32, shape(cfg), 0, cfg.exact);
-            let (x, y, wide, high) = back.1;
-            if behind.0 != look {
+            let (wide, high) = w.room();
+            let look = Some((cfg.filter, cfg.force, cfg.palette, cfg.wide, cfg.textures, cfg.exact, (wide, high)));
+            let new = behind.0 != look;
+            if new {
                 w.dress(cfg);
+                let back = framed(wide as i32, high as i32, shape(cfg), 0, cfg.exact);
+                let (x, y, bw, bh) = back.1;
                 c.wide = back.0 as usize;
-                behind = (look, w.shot(&c.source(), back));
+                let shot = w.shot(&c.source(), back);
+                behind = (look, vec![0; wide * high]);
+                ui::behind(&mut behind.1, wide, [x, y, bw, bh], &shot);
             }
-            ui::behind(&mut screen, [x, y, wide, high], &behind.1);
-            p.draw(&mut screen, cfg, &title, (4, 3), (&w.ra.book, &w.art.map), tick);
-            w.menus(&screen);
+            if new || p.moves() {
+                screen.clone_from(&behind.1);
+                p.draw(&mut screen, wide, cfg, (&w.ra.book, &w.art.map), &clock);
+            }
+            w.menus(&screen, wide);
             w.hush(cfg.volume);
             w.wait(TICK);
             w.dress(cfg);
@@ -862,7 +871,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
         let both = front && w.pad.now.iter().any(|p| p.buttons(&cfg.pad) & (SELECT | START) == SELECT | START);
         stop |= w.input.back || both && !combo;
         combo = both;
-        if stop { w.held = w.pad.now.iter().fold(0, |s, p| s | p.buttons(&cfg.pad)); w.effect = None; cursor(ARROW); (behind.0, w.note.1) = (None, 0); pause = Some(Pause::new(from_launcher, if cfg.covers { format!("0/{}", e.name) } else { String::new() }, slots(c, id), slot, codes.clone())); }
+        if stop { w.held = w.pad.now.iter().fold(0, |s, p| s | p.buttons(&cfg.pad)); w.effect = None; cursor(ARROW); (behind.0, w.note.1) = (None, 0); clock.rest(); pause = Some(Pause::new(title.clone(), if cfg.covers { format!("0/{}", e.name) } else { String::new() }, slots(c, id), slot, codes.clone(), cfg, both)); }
         w.period = c.period();
         if w.fake && w.rate > 0 { w.period = Duration::from_secs_f64(1.0 / w.rate as f64); }
         let own = w.period.as_secs_f64();
@@ -880,6 +889,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
                 }
             }
             w.show(&c.source(), v);
+            clock.beat();
             w.wait(w.period);
             continue;
         }
@@ -925,6 +935,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
         // What these buttons will show in a moment is shown now; the game itself goes on at its own pace.
         if ahead > 0 { c.foresee(ahead); }
         w.show(&c.source(), v);
+        clock.beat();
         // Only with the time left before the next picture, and some to spare: a slow PC keeps emptier sides.
         if cfg.wide && !fast && !back {
             let end = w.due + w.period - Duration::from_millis(5);
@@ -975,7 +986,7 @@ fn start(path: &Path) -> Result<(), String> {
         cfg.full = true;
         let left = cfg.resume && left_path(&e.id()).is_file();
         if left { w.say(tr("REPRISE DE LA PARTIE. POUR RECOMMENCER: F1", "GAME CONTINUED. TO START AGAIN: F1")); }
-        play(&mut w, &mut cfg, &mut c, &e, false, if left { From::Left } else { From::Start }, None);
+        play(&mut w, &mut cfg, &mut c, &e, if left { From::Left } else { From::Start }, None);
         DestroyWindow(w.hwnd);
     }
     Ok(())
@@ -992,7 +1003,7 @@ pub fn measure(path: &Path, n: u32, filter: Option<u8>, fake: bool, forced: bool
         (w.test, w.fake, w.forced) = (Some((n, vec![])), fake, forced);
         if let Some(f) = filter { cfg.filter = f.min(filter::names().len() as u8 - 1); }
         cfg.beam |= beam;
-        play(&mut w, &mut cfg, &mut c, &e, false, From::Start, None);
+        play(&mut w, &mut cfg, &mut c, &e, From::Start, None);
         // The first second starts everything.
         let all: Vec<f64> = w.test.take().map_or(vec![], |t| t.1).windows(2).skip(60).map(|t| (t[1] - t[0]).as_secs_f64() * 1000.0).collect();
         let (own, mean) = (c.period().as_secs_f64() * 1000.0, all.iter().sum::<f64>() / all.len().max(1) as f64);
@@ -1022,9 +1033,11 @@ pub fn launcher(dir: Option<&Path>) {
         let mut screen: Box<Screen> = vec![0; ui::PW * ui::PH].into_boxed_slice().try_into().unwrap();
         let mut preview: Option<(Entry, Result<Console, String>)> = None;
         let mut resumed = false;
+        // The settings are drawn on the launcher as it was when they opened, at the size of the window.
+        let (mut under, mut over): ((Option<(usize, usize)>, Vec<u32>), Vec<u32>) = ((None, vec![]), vec![]);
         while w.poll(&mut l.cfg) {
             w.pad_input(&l.cfg.pad);
-            if w.ra.poll(&mut l.cfg, None).is_some() || l.cfg.said == tr("CONNECTÉ", "CONNECTED") { l.cfg.said = tr("CONNEXION RÉUSSIE", "CONNECTED TO THE ACCOUNT").into(); write_config(&l.cfg); }
+            if w.ra.poll(&mut l.cfg, None).is_some() || l.cfg.said == tr("Connecté", "Connected") { l.cfg.said = tr("Connexion réussie", "Connected to the account").into(); write_config(&l.cfg); }
             let input = std::mem::take(&mut w.input);
             let mut order = l.update(&input);
             if let Some((e, b)) = &mut lobby {
@@ -1059,7 +1072,7 @@ pub fn launcher(dir: Option<&Path>) {
                     preview = None;
                     write_config(&l.cfg);
                     match e.open() {
-                        Ok(mut c) => { l.status.clear(); l.cfg.full = true; if !play(&mut w, &mut l.cfg, &mut c, &e, true, from, with) { break; } }
+                        Ok(mut c) => { l.status.clear(); l.cfg.full = true; if !play(&mut w, &mut l.cfg, &mut c, &e, from, with) { break; } }
                         Err(why) => l.status = why.replace('\n', ": "),
                     }
                     w.due = Instant::now();
@@ -1084,8 +1097,15 @@ pub fn launcher(dir: Option<&Path>) {
                 None => Err("..."),
             };
             w.art.poll(l.wanted());
-            l.draw(&mut screen, shown.as_ref().map_err(|e| *e), &w.art.map);
-            w.menus(&screen);
+            // The settings come over the launcher as it was.
+            let size = w.room();
+            if l.board().is_none() || under.0 != Some(size) { l.draw(&mut screen, shown.as_ref().map_err(|e| *e), &w.art.map); }
+            if let Some(b) = l.board() {
+                let new = under.0 != Some(size);
+                if new { under = (Some(size), vec![0; size.0 * size.1]); ui::behind(&mut under.1, size.0, [0, 0, size.0 as i32, size.1 as i32], &(screen.to_vec(), ui::PW)); }
+                if new || b.moves() { over.clone_from(&under.1); b.draw(&mut over, size.0, &l.cfg); }
+                w.menus(&over, size.0);
+            } else { under.0 = None; w.menus(&screen[..], ui::PW); }
             w.wait(TICK);
         }
         write_config(&l.cfg);

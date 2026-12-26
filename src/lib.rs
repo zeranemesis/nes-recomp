@@ -41,9 +41,15 @@ mod crash;
 #[cfg(windows)]
 mod audio;
 #[cfg(windows)]
+mod font;
+#[cfg(windows)]
 mod image;
 #[cfg(windows)]
+mod menu;
+#[cfg(windows)]
 mod mods;
+#[cfg(windows)]
+mod pause;
 #[cfg(any(windows, test))]
 mod ra;
 #[cfg(windows)]

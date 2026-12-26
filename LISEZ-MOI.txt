@@ -39,8 +39,9 @@ F8               ralenti             F4   image par image (F8 pour repartir)
                                      F9   capture d'écran
 
 Dans les menus, la souris marche aussi : clic gauche pour choisir, clic droit
-pour revenir, molette pour défiler. Dans la page IMAGE, le jeu reste visible à
-droite et montre chaque réglage tout de suite.
+pour revenir, molette pour défiler. Le menu est le même dans tous les lanceurs :
+Sauvegardes, Affichage, Fluidité, Son, Commandes, Codes, Succès. Dans la page
+Affichage, le jeu reste visible à droite et montre chaque réglage tout de suite.
 
 F1 reste à la touche du jeu quand un jeu s'en sert (Family BASIC, par exemple) :
 le menu s'ouvre alors avec Échap.
@@ -51,18 +52,18 @@ Un jeu quitté en cours de route propose REPRENDRE LA PARTIE la fois suivante.
 IMAGE ET SON
 ------------
 Tout se coupe dans les réglages, pour retrouver l'image et le son d'origine.
-- FILTRE : pixels nets, lissage xBR (force au choix), télé cathodique avec halo
+- Filtre : pixels nets, lissage xBR (force au choix), télé cathodique avec halo
   et masque, la même avec un écran bombé, écran LCD. La carte graphique fait le
   travail ; sans elle, le processeur s'en charge, avec une télé plus simple.
-- PIXELS TOUS IDENTIQUES : chaque pixel du jeu a exactement la même taille.
+- Pixels tous identiques : chaque pixel du jeu a exactement la même taille.
   L'image peut être plus petite que l'écran.
-- MOUVEMENT NET (120 HZ ET +) : imite le balayage d'une télé, les mouvements
+- Mouvement net (120 Hz et +) : imite le balayage d'une télé, les mouvements
   sont moins flous et l'image plus sombre. Il faut une carte graphique et un
   écran réglé sur 120, 180 ou 240 Hz. L'effet est plus beau sur un OLED.
 - 16:9 : les côtés montrent le vrai décor, que le programme va chercher en
   avance. Certains jeux n'ont pas de décor à montrer.
-- STÉRÉO LÉGÈRE, et volume de chaque voix de la console : page SON.
-- SON SANS RETARD : à couper si le son craque.
+- Stéréo légère, et volume de chaque voix de la console : page Son.
+- Son sans retard : à couper si le son craque.
 
 
 JEUX AU PISTOLET
@@ -71,7 +72,7 @@ Visez avec la souris, clic gauche pour tirer, clic droit pour tirer hors de
 l'écran. Les pistolets USB qui se comportent comme une souris (Sinden, AimTrak
 et semblables) devraient marcher de la même façon, sur écran plat comme
 cathodique, en plein écran. S'il a besoin d'un cadre blanc autour
-de l'image, comme le Sinden : Réglages, CADRE PISTOLET.
+de l'image, comme le Sinden : page Affichage, Cadre pistolet.
 Le pistolet d'origine de la NES ne se branche pas sur un PC.
 
 
@@ -84,12 +85,12 @@ il s'ouvre. Il n'y a rien à installer ni à préparer, et rien du jeu n'est
 
 SUCCÈS, JAQUETTES ET CODES
 --------------------------
-- RetroAchievements : Réglages, RETROACHIEVEMENTS, puis votre compte. Votre mot
+- RetroAchievements : page Succès du menu, puis votre compte. Votre mot
   de passe sert une fois et n'est pas gardé. Les succès se gagnent en mode
   normal (softcore).
 - Jaquettes : cherchées sur Internet d'après le nom du fichier. Le réglage
-  JAQUETTES (INTERNET) les coupe.
-- Codes de triche : menu du jeu, CODES DE TRICHE. Codes Game Genie (6 ou 8
+  Jaquettes, page Général du lanceur, les coupe.
+- Codes de triche : page Codes du menu. Codes Game Genie (6 ou 8
   lettres) ou adresse:valeur, comme 0075:09.
 
 
