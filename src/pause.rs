@@ -19,11 +19,13 @@ impl Set {
         }
     }
     /// What it does.
-    fn about(self) -> &'static str {
+    fn about(self, c: &Config) -> &'static str {
         match self {
             Set::Full => tr("Un jeu s'ouvre toujours en plein écran. F11 change aussi.", "A game always opens in full screen. F11 changes it too."),
             Set::Volume => tr("Son du jeu et des menus.", "Sound of the game and of the menus."),
             Set::Wide => tr("Remplit l'écran avec le vrai décor du jeu, quand il en a sur les côtés.", "Fills the screen with the real scenery of the game, when it has some on its sides."),
+            // The menu is mixed by the processor, which has only the flat television.
+            Set::Filter if c.filter == crate::filter::CURVED => tr("L'aspect de l'image. L'arrondi et le halo se voient en revenant au jeu.", "How the picture looks. The curve and the glow show once back in the game."),
             Set::Filter => tr("L'aspect de l'image. Le jeu à droite montre le résultat.", "How the picture looks. The game on the right shows the result."),
             Set::Force => tr("Ne sert qu'avec le filtre lissé. Moins fort, les petites lettres restent plus lisibles.", "Only for the smooth filter. When lighter, small letters stay easier to read."),
             Set::Exact => tr("Chaque pixel du jeu a la même taille. L'image peut être plus petite.", "Every pixel of the game has the same size. The picture may be smaller."),
@@ -107,14 +109,14 @@ impl Board {
 
     /// The lines of the page.
     fn lines(&self, c: &Config, l: &[Cheat]) -> Vec<(Line, Row)> {
-        let set = |s: Set| (Line::Set(s), Row::new(s.name(), s.is(c), s.about()));
+        let set = |s: Set| (Line::Set(s), Row::new(s.name(), s.is(c), s.about(c)));
         let title = |t: &str| (Line::Words, Row::new(t, Is::Title, ""));
         let texts = |l: &[&str]| l.iter().map(|w| w.to_string()).collect::<Vec<_>>();
         use Set::*;
         match self.menu.page() {
             Page::Picture => {
                 let cards = [[tr("Pixels nets", "Sharp pixels"), tr("Comme les données", "As the data"), tr("du jeu", "of the game")], [tr("Lissé", "Smooth"), tr("Contours arrondis", "Rounded edges"), "xBR"], [tr("Télé", "Television"), tr("Lignes et halo", "Lines and glow"), tr("d'un tube", "of a tube")]];
-                let mut l = vec![(Line::Looks, Row::new("", Is::Cards(cards.map(|c| c.map(String::from)), LOOKS.iter().position(|&f| f == c.filter)), Filter.about()))];
+                let mut l = vec![(Line::Looks, Row::new("", Is::Cards(cards.map(|c| c.map(String::from)), LOOKS.iter().position(|&f| f == c.filter)), Filter.about(c)))];
                 l.extend([Filter, Force, Wide, Full, Exact, Palette, Textures, Beam, Border].map(set));
                 if c.own.is_some() { l.extend([Own, Reset, Language].map(set)); }
                 l

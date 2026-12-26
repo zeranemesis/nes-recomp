@@ -714,7 +714,10 @@ impl Launcher {
     fn cover(&self, g: &Game) -> String { format!("0/{}", g.entry.name) }
 
     pub fn update(&mut self, i: &Input) -> Order {
+        let keys = i.ok;
         let i = &mut i.aimed();
+        // Under the settings, the covers are still drawn but no longer listen.
+        if let View::Settings(_) = self.view { i.ok = keys; }
         self.tick = self.tick.wrapping_add(1);
         self.still = self.still.saturating_add(1);
         self.open = self.open.saturating_add(1);
