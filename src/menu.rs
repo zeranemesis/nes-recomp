@@ -84,7 +84,8 @@ pub enum Act {
     Cell(usize, usize),
     /// Letters for a field, after the last one goes if it is to be erased.
     Type(usize, String, bool),
-    Delete(usize),
+    /// The line and column to clear.
+    Delete(usize, usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -257,7 +258,7 @@ impl Menu {
         if i.up { self.row = ways(false, 1); if self.row == k { self.row = count - 1; } return Act::Stay; }
         if i.page_down || i.page_up { self.row = ways(i.page_down, 6); return Act::Stay; }
         let Some(r) = rows.get(k) else { return Act::Stay };
-        if i.delete || i.erase { return Act::Delete(k); }
+        if i.delete || i.erase { return Act::Delete(k, self.cell); }
         if !(ok || left || right) { return Act::Stay; }
         match &r.is {
             Is::Switch(_) | Is::Choice(..) => Act::Change(k, left),
@@ -504,7 +505,7 @@ impl Menu {
                     for (j, v) in l.iter().enumerate() {
                         let x = px + first + j as f32 * w;
                         // The last column is the pad: what the player holds is brighter.
-                        let mine = l.len() < 2 || (j + 1 == l.len()) == self.pad;
+                        let mine = l.len() < 2 || l.len() == 2 && !still || (j + 1 == l.len()) == self.pad;
                         if head { c.fitted(Bold, 14.0, x, y + 2.0, if mine { tint } else { MUTED }, v, w - 10.0); continue; }
                         let lit = on && !still && j == self.cell;
                         if lit { c.rect([x - 8.0, y + 2.0, w - 2.0, tall - 4.0], 7.0, SILVER, 1.0); }
@@ -871,7 +872,7 @@ mod tests {
         assert_eq!(p.m.row, 8);
         p.act(|i| i.back = true);
         p.to(Page::Codes);
-        assert_eq!(p.act(|i| i.delete = true), Act::Delete(0));
+        assert_eq!(p.act(|i| i.delete = true), Act::Delete(0, 0));
         p.act(|i| i.down = true);
         assert_eq!(p.act(|i| i.text = "A".into()), Act::Type(2, "A".into(), false));
         assert_eq!(p.act(|i| i.erase = true), Act::Type(2, String::new(), true));

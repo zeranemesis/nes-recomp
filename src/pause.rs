@@ -205,7 +205,7 @@ impl Board {
                 let room = most - field.chars().count().min(most);
                 field.extend(text.chars().filter(|c| most != 400 || !c.is_whitespace()).take(room));
             }
-            Act::Delete(k) => if let Line::Cheat(k) = line(k) { l.remove(k); },
+            Act::Delete(k, _) => if let Line::Cheat(k) = line(k) { l.remove(k); },
             _ => {}
         }
         false
