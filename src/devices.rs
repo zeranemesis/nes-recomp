@@ -1,5 +1,5 @@
 //! What players hold: pads for four, light guns, mats, paddles, keyboards. The NES 2.0 header names the one a game expects.
-use crate::{Nes, M};
+use crate::Nes;
 
 pub const PADS: u8 = 1;
 const FOUR_NES: u8 = 2;
@@ -125,7 +125,7 @@ impl Nes {
     }
     pub const fn device_is_gun(&self) -> bool { matches!(self.device, 8..=GUN_BANDAI) }
     /// Place of the mouse across the original picture, 0 to 255.
-    const fn across(&self) -> u32 { let x = self.aim.0 - M as i32; if x < 0 { 0 } else if x > 255 { 255 } else { x as u32 } }
+    const fn across(&self) -> u32 { let x = self.aim.0; if x < 0 { 0 } else if x > 255 { 255 } else { x as u32 } }
 
     pub(crate) const fn pads_wr(&mut self, v: u8) {
         let (second, before) = (v >> 1 & 1, self.device_half);

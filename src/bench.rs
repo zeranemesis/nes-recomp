@@ -37,7 +37,7 @@ pub fn run(rom: &str, frames: u32, image: Option<&str>) {
     // The heaviest picture: every line smoothed again, then stretched to the screen.
     let (mut f, t) = (Filter::default(), Instant::now());
     let shades = [0, 1].map(|t| { let c = crate::filter::shades(&COLORS)[t]; n.fb.map(|b| c[b as usize & 63]) });
-    for k in 0..60 { std::hint::black_box(f.apply(1, &Source { dots: &shades[k & 1], stride: W, sub: W, left: 1, w: 426, h: H, scale: &[(1, 1); H] }, (1920, 1080)).2); }
+    for k in 0..60 { std::hint::black_box(f.apply(1, &Source { dots: &shades[k & 1], stride: W, sub: W, w: W, h: H, scale: &[(1, 1); H] }, (1920, 1080)).2); }
     println!("lissee en 1080p: {:.2} ms/image", t.elapsed().as_secs_f64() * 1000.0 / 60.0);
     // One picture ahead: the console copied, then played.
     let (mut a, t) = (n.clone(), Instant::now());

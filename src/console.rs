@@ -1,5 +1,5 @@
 //! A game being played: the console, its native code, the cheat codes, and the picture as the filters want it.
-use crate::{cheats::Poke, filter::{shades, Source}, lang::tr, net::Link, pack::Pack, parse, repair, scout::Scout, tunes::Tunes, Nes, Table, H, W};
+use crate::{cheats::Poke, filter::{shades, Source}, lang::tr, net::Link, pack::Pack, parse, repair, tunes::Tunes, Nes, Table, H, W};
 use std::time::Duration;
 
 pub struct Console {
@@ -8,8 +8,8 @@ pub struct Console {
     start: Box<Nes>,
     /// The whole file, then the program changed by the codes: given back at the end.
     rom: &'static [u8], cheated: Option<&'static [u8]>, pokes: Vec<Poke>,
-    /// The same console a few pictures later, or somewhere else.
-    ahead: Option<Box<Nes>>, scout: Scout,
+    /// The same console a few pictures later.
+    ahead: Option<Box<Nes>>,
     /// A saved state playing on in the menu: how it began, and for how long.
     demo: Option<(Vec<u8>, Box<Nes>, u32)>,
     /// Texture pack, and whether it is wanted.
@@ -17,8 +17,6 @@ pub struct Console {
     /// Its music, and whether it is wanted.
     pub tunes: Option<Tunes>, pub sings: bool,
     colors: [[u32; 64]; 8], dots: Vec<u32>, scale: [(u8, u8); H],
-    /// Columns to show.
-    pub wide: usize,
 }
 
 fn heard(n: &Nes) -> Vec<[i16; 2]> { if n.apu.stage.on { n.apu.stage.pcm[..n.pcm_len].to_vec() } else { n.pcm[..n.pcm_len].iter().map(|&s| [s; 2]).collect() } }
@@ -38,8 +36,8 @@ impl Console {
         parse(&rom).map_err(say)?;
         let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
         let n = crate::load(rom)?;
-        Ok(Console { start: n.clone(), n, table: Table::default(), rom, cheated: None, pokes: vec![], ahead: None, scout: Scout::default(), demo: None,
-            pack: None, textures: true, tunes: None, sings: true, colors: shades(&crate::COLORS), dots: vec![0; W * H], scale: [(1, 1); H], wide: 256 })
+        Ok(Console { start: n.clone(), n, table: Table::default(), rom, cheated: None, pokes: vec![], ahead: None, demo: None,
+            pack: None, textures: true, tunes: None, sings: true, colors: shades(&crate::COLORS), dots: vec![0; W * H], scale: [(1, 1); H] })
     }
     pub fn paint(&mut self, base: &[u32; 64]) {
         self.colors = shades(base);
@@ -84,7 +82,7 @@ impl Console {
         if prg == self.n.prg { return; }
         let new: Option<&'static [u8]> = (prg != own).then(|| &*Box::leak(prg.into_boxed_slice()));
         let now = new.unwrap_or(own);
-        (self.n.prg, self.start.prg, self.ahead, self.demo, self.scout) = (now, now, None, None, Scout::default());
+        (self.n.prg, self.start.prg, self.ahead, self.demo) = (now, now, None, None);
         self.table = Table::default();
         give_back(std::mem::replace(&mut self.cheated, new));
     }
@@ -138,25 +136,21 @@ impl Console {
     }
     /// The picture last drawn.
     pub fn source(&mut self) -> Source<'_> {
-        let (w, left) = (self.wide, (W - self.wide) / 2);
         let (k, dots) = match &self.pack { Some(p) if self.textures && p.picture().1.len() > W => p.picture(), _ => (1, &self.dots[..]) };
         self.scale = [(k as u8, k as u8); H];
-        Source { dots, stride: W * k * k, sub: W * k, left, w, h: H, scale: &self.scale }
+        Source { dots, stride: W * k * k, sub: W * k, w: W, h: H, scale: &self.scale }
     }
-    /// The middle of the picture of a console, and its width.
+    /// The picture of a console, and its width.
     fn small(&self, n: &Nes) -> (Vec<u32>, usize) {
-        (n.fb.chunks_exact(W).zip(&n.tint).flat_map(|(l, &t)| l[crate::M..crate::M + 256].iter().map(move |&c| self.colors[t as usize & 7][c as usize & 63])).collect(), 256)
+        (n.fb.chunks_exact(W).zip(&n.tint).flat_map(|(l, &t)| l.iter().map(move |&c| self.colors[t as usize & 7][c as usize & 63])).collect(), W)
     }
 
-    /// Looks for the scenery of the sides, while `spare` allows it.
-    pub fn explore(&mut self, spare: impl Fn() -> bool) { let pokes = &self.pokes; self.scout.step(&mut self.n, &mut self.table, |n| hold(pokes, n), spare); }
     /// What the battery keeps survives the reset button.
     pub fn reset(&mut self) {
         let kept = self.n.wram;
         self.n.as_mut().clone_from(&self.start);
         self.n.wram = kept;
         if let Some(t) = &mut self.tunes { t.stop(); }
-        self.scout = Scout::default();
     }
     /// The codes in use leave no trace there.
     pub fn save(&mut self) -> Vec<u8> {
@@ -179,7 +173,6 @@ impl Console {
         let done = self.back(&mut n, state);
         self.n = n;
         done?;
-        self.scout = Scout::default();
         self.foresee(1);
         Ok(())
     }
@@ -212,7 +205,6 @@ fn give_back(p: Option<&'static [u8]>) { if let Some(p) = p { unsafe { drop(Box:
 impl Drop for Console {
     fn drop(&mut self) {
         for n in [Some(&mut self.n), Some(&mut self.start), self.ahead.as_mut(), self.demo.as_mut().map(|d| &mut d.1)].into_iter().flatten() { (n.prg, n.chr) = (&[], &[]); }
-        self.scout = Scout::default();
         give_back(self.cheated.take());
         give_back(Some(self.rom));
     }
@@ -271,9 +263,8 @@ pub(crate) mod tests {
         assert!(Console::new(vec![0; 100]).is_err_and(|e| e.starts_with("JEU NON GÉRÉ\n")));
         let mut c = Console::new(rom()).unwrap();
         for _ in 0..3 { c.play(false); }
-        c.wide = 320;
-        let (s, at) = (c.source(), 54);
-        assert!((s.w, s.h, s.left) == (320, 240, at) && s.small(0, 0, 10, 10) == crate::COLORS[c.n.fb[0] as usize]);
+        let s = c.source();
+        assert!((s.w, s.h) == (256, 240) && s.small(0, 0, 10, 10) == crate::COLORS[c.n.fb[0] as usize]);
         c.battery()[5] = 9;
         let s = c.save();
         c.reset();

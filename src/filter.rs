@@ -52,9 +52,9 @@ pub const CURVED: u8 = 4;
 
 /// A picture whose lines may hold more dots than their width: line `y` starts at `y * stride`, `scale` gives its dots
 /// for each column and its rows, `sub` apart.
-pub struct Source<'a> { pub dots: &'a [u32], pub stride: usize, pub sub: usize, pub left: usize, pub w: usize, pub h: usize, pub scale: &'a [(u8, u8)] }
+pub struct Source<'a> { pub dots: &'a [u32], pub stride: usize, pub sub: usize, pub w: usize, pub h: usize, pub scale: &'a [(u8, u8)] }
 impl Source<'_> {
-    fn row(&self, y: usize, sub: usize) -> &[u32] { let a = self.scale[y].0 as usize; &self.dots[y * self.stride + sub * self.sub + self.left * a..][..self.w * a] }
+    fn row(&self, y: usize, sub: usize) -> &[u32] { let a = self.scale[y].0 as usize; &self.dots[y * self.stride + sub * self.sub..][..self.w * a] }
     /// The dot at a place counted in 256ths.
     fn at(&self, x: usize, y: usize) -> u32 { let y = (y >> 8).min(self.h - 1); let a = self.scale[y].0 as usize; self.row(y, 0)[(x * a >> 8).min(self.w * a - 1)] }
     /// The same picture much smaller, or at most as large: the mean of four dots for each.
@@ -303,7 +303,7 @@ fn filters_keep_the_picture() {
     for round in 0..2 {
         for (kind, high) in [(0, 720), (SMOOTH, 720), (SMOOTH, 1080), (TUBE, 1080), (TUBE, 300), (GRID, 1080), (0, 1600)] {
             let mut f = Filter::default();
-            let s = Source { dots: &dots, stride: w * 16, sub: w * 4, left: 0, w, h, scale: &scale };
+            let s = Source { dots: &dots, stride: w * 16, sub: w * 4, w, h, scale: &scale };
             let (tw, th, out) = f.apply(kind, &s, (high * 4 / 3, high));
             assert!(out.len() == tw * th && th == high.min(1440));
             assert_eq!(out[tw - 1], 0);
@@ -311,7 +311,7 @@ fn filters_keep_the_picture() {
             if kind == SMOOTH { assert!(out.iter().filter(|&&c| c != 0 && c != 0xF8F8F8).count() > h); }
             // Only what changed is drawn again, with the same result.
             dots[100 * w * 16 + 200] ^= 0x4080C0;
-            let s = Source { dots: &dots, stride: w * 16, sub: w * 4, left: 0, w, h, scale: &scale };
+            let s = Source { dots: &dots, stride: w * 16, sub: w * 4, w, h, scale: &scale };
             let partial = f.apply(kind, &s, (high * 4 / 3, high)).2.to_vec();
             assert!(partial == Filter::default().apply(kind, &s, (high * 4 / 3, high)).2, "{round} {kind}");
         }
@@ -321,7 +321,7 @@ fn filters_keep_the_picture() {
     for a in 1..=10usize {
         let (w, h) = (16, 12);
         let dots: Vec<u32> = (0..w * a * h * a).map(|k| if k % (w * a) / a % 2 == 0 { 0xFFFFFF } else { 0 }).collect();
-        let s = Source { dots: &dots, stride: w * a * a, sub: w * a, left: 0, w, h, scale: &vec![(a as u8, a as u8); h] };
+        let s = Source { dots: &dots, stride: w * a * a, sub: w * a, w, h, scale: &vec![(a as u8, a as u8); h] };
         for kind in [0, SMOOTH, TUBE, GRID, CURVED] {
             let mut f = Filter::default();
             let (tw, th, out) = f.apply(kind, &s, (320, 240));
@@ -329,6 +329,6 @@ fn filters_keep_the_picture() {
             if matches!(kind, 0 | SMOOTH) && a != 1 { for y in 0..th { for x in 0..w { assert_eq!(out[y * tw + x * 20 + 10], if x % 2 == 0 { 0xFFFFFF } else { 0 }, "{a} {kind} {x} {y}"); } } }
         }
     }
-    let s = Source { dots: &dots, stride: w * 16, sub: w * 4, left: 0, w, h, scale: &scale };
+    let s = Source { dots: &dots, stride: w * 16, sub: w * 4, w, h, scale: &scale };
     assert_eq!((s.small(0, 99, 100, 100), s.small(99, 0, 100, 100)), (0xF8F8F8, 0));
 }

@@ -1,6 +1,6 @@
 //! The console put into bytes and back: saved states, and going back in time.
 //! Written field by field, so that a state does not depend on the compiler or on the PC.
-use crate::{apu::{Apu, Chan}, boards::Eeprom, lang::tr, fm::{Fm, Slot}, Band, Nes};
+use crate::{apu::{Apu, Chan}, boards::Eeprom, lang::tr, fm::{Fm, Slot}, Nes, TILES};
 use std::collections::VecDeque;
 
 pub(crate) trait Field: Sized {
@@ -56,10 +56,29 @@ pub(crate) use fields;
 
 fn sum(parts: &[&[u8]]) -> u32 { parts.iter().flat_map(|p| p.iter()).fold(0x811C_9DC5, |h, &b| (h ^ b as u32).wrapping_mul(0x0100_0193)) }
 
+/// Format of the states saved by the versions that could draw more than the console does. They are still read.
+const OLDER: u32 = 0x02B2_3782;
+/// Lengths at the end of those: in turns, what is gone and what is kept; last, the row of tiles being drawn.
+const OLDER_END: [usize; 5] = [17268, 390, 196618, 1922, 349];
+
+/// An older state as written today: the row of tiles, left empty, is to be fetched again.
+fn from_older(body: &[u8]) -> Option<Vec<u8>> {
+    let mut at = body.len().checked_sub(OLDER_END.iter().sum())?;
+    let mut new = body[..at].to_vec();
+    for (k, &n) in OLDER_END[..4].iter().enumerate() {
+        if k % 2 == 1 { new.extend_from_slice(&body[at..at + n]); }
+        at += n;
+    }
+    // Its tiles, cells and what they were fetched for, then `cells_stale`.
+    new.resize(new.len() + TILES * 6 + 8, 0);
+    new.push(1);
+    Some(new)
+}
+
 impl Nes {
     /// Format of the states, game, and contents: a state is refused unless all three agree.
     fn seal(&self, body: &[u8]) -> [u32; 3] {
-        let names = [Nes::FIELDS, Band::FIELDS, Apu::FIELDS, Chan::FIELDS, Fm::FIELDS, Slot::FIELDS, Eeprom::FIELDS];
+        let names = [Nes::FIELDS, Apu::FIELDS, Chan::FIELDS, Fm::FIELDS, Slot::FIELDS, Eeprom::FIELDS];
         [sum(&names.map(str::as_bytes)), sum(&[self.prg, self.chr]), sum(&[body])]
     }
     /// Two PCs may play together if they agree on this.
@@ -77,9 +96,11 @@ impl Nes {
         let (mut seal, mut body, mut now) = ([0u32; 3], state, vec![]);
         seal.take(&mut body).ok_or(tr("ÉTAT ILLISIBLE", "STATE CANNOT BE READ"))?;
         let own = self.seal(body);
-        if seal[0] != own[0] { return Err(tr("ÉTAT D'UNE AUTRE VERSION", "STATE OF ANOTHER VERSION")); }
+        if seal[0] != own[0] && seal[0] != OLDER { return Err(tr("ÉTAT D'UNE AUTRE VERSION", "STATE OF ANOTHER VERSION")); }
         if seal[1] != own[1] { return Err(tr("ÉTAT D'UN AUTRE JEU", "STATE OF ANOTHER GAME")); }
         self.put(&mut now);
+        let older = if seal[0] == OLDER { from_older(body) } else { None };
+        let mut body = older.as_deref().unwrap_or(body);
         if seal[2] != own[2] || now.len() != body.len() { return Err(tr("ÉTAT ILLISIBLE", "STATE CANNOT BE READ")); }
         self.take(&mut body).ok_or(tr("ÉTAT ILLISIBLE", "STATE CANNOT BE READ"))
     }
@@ -138,4 +159,16 @@ fn states_come_back() {
     assert!(n.restore(&kept[..40]).is_err() && n.restore(&[]).is_err() && n.ram[7] == 9);
     kept[4] ^= 1;
     assert_eq!(n.restore(&kept), Err(tr("ÉTAT D'UN AUTRE JEU", "STATE OF ANOTHER GAME")));
+    // A state of an older format: parts that are gone lie among the last ones.
+    (n.ram[7], n.boost, n.tall) = (3, 8, true);
+    let now = n.state();
+    let row = TILES * 6 + 9;
+    let [gone, kept, more, last, end] = OLDER_END;
+    let at = now.len() - row - last - kept;
+    let body = [&now[12..at], &vec![1; gone], &now[at..at + kept], &vec![2; more], &now[at + kept..now.len() - row], &vec![3; end]].concat();
+    let mut older = vec![];
+    [OLDER, n.seal(&body)[1], sum(&[&body])].put(&mut older);
+    older.extend(body);
+    (n.ram[7], n.boost, n.tall) = (0, 0, false);
+    assert!(n.restore(&older).is_ok() && n.ram[7] == 3 && n.boost == 8 && n.tall && n.cells_stale);
 }

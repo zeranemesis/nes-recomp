@@ -4,11 +4,11 @@ use crate::{cheats::{self, Cheat}, filter::{forces, names, palettes}, lang::{sel
 
 /// A setting.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Set { Full, Volume, Wide, Filter, Force, Exact, Beam, Stereo, Tunes, Quick, Loud(usize), Dead, Resume, Palette, Textures, Sync, Border, Speed, Ahead, Fast, Rest, Covers, Language, Reset, Own }
+enum Set { Full, Volume, Filter, Force, Exact, Beam, Stereo, Tunes, Quick, Loud(usize), Dead, Resume, Palette, Textures, Sync, Border, Speed, Ahead, Fast, Rest, Covers, Language, Reset, Own }
 impl Set {
     fn name(self) -> &'static str {
         match self {
-            Set::Full => tr("Plein écran", "Full screen"), Set::Volume => "Volume", Set::Wide => tr("16:9 adaptatif", "Adaptive 16:9"), Set::Filter => tr("Filtre", "Filter"), Set::Palette => tr("Couleurs", "Colors"),
+            Set::Full => tr("Plein écran", "Full screen"), Set::Volume => "Volume", Set::Filter => tr("Filtre", "Filter"), Set::Palette => tr("Couleurs", "Colors"),
             Set::Textures => tr("Textures HD", "HD textures"), Set::Sync => tr("Image calée sur l'écran", "Sync to the screen"), Set::Border => tr("Cadre pistolet", "Light gun border"), Set::Speed => tr("Ralentissements", "Slowdowns"),
             Set::Force => tr("Force du lissage", "Smoothing strength"), Set::Exact => tr("Pixels tous identiques", "Equal pixels"), Set::Beam => tr("Mouvement net (120 Hz et +)", "Clear motion (120 Hz+)"),
             Set::Tunes => tr("Musique des packs HD", "Music of HD packs"),
@@ -23,7 +23,6 @@ impl Set {
         match self {
             Set::Full => tr("Un jeu s'ouvre toujours en plein écran. F11 change aussi.", "A game always opens in full screen. F11 changes it too."),
             Set::Volume => tr("Son du jeu et des menus.", "Sound of the game and of the menus."),
-            Set::Wide => tr("Remplit l'écran avec le vrai décor du jeu, quand il en a sur les côtés.", "Fills the screen with the real scenery of the game, when it has some on its sides."),
             // The menu is mixed by the processor, which has only the flat television.
             Set::Filter if c.filter == crate::filter::CURVED => tr("L'aspect de l'image. L'arrondi et le halo se voient en revenant au jeu.", "How the picture looks. The curve and the glow show once back in the game."),
             Set::Filter => tr("L'aspect de l'image. Le jeu à droite montre le résultat.", "How the picture looks. The game on the right shows the result."),
@@ -52,7 +51,7 @@ impl Set {
         }
     }
     fn switch(self, c: &mut Config) -> Option<&mut bool> {
-        Some(match self { Set::Full => &mut c.full, Set::Wide => &mut c.wide, Set::Textures => &mut c.textures, Set::Exact => &mut c.exact, Set::Beam => &mut c.beam, Set::Stereo => &mut c.stereo, Set::Tunes => &mut c.tunes, Set::Quick => &mut c.quick, Set::Resume => &mut c.resume, Set::Sync => &mut c.sync, Set::Border => &mut c.border, Set::Rest => &mut c.rest, Set::Covers => &mut c.covers, Set::Own => c.own.as_mut()?, _ => return None })
+        Some(match self { Set::Full => &mut c.full, Set::Textures => &mut c.textures, Set::Exact => &mut c.exact, Set::Beam => &mut c.beam, Set::Stereo => &mut c.stereo, Set::Tunes => &mut c.tunes, Set::Quick => &mut c.quick, Set::Resume => &mut c.resume, Set::Sync => &mut c.sync, Set::Border => &mut c.border, Set::Rest => &mut c.rest, Set::Covers => &mut c.covers, Set::Own => c.own.as_mut()?, _ => return None })
     }
     /// Where a choice is kept, and what it can be.
     fn choice(self, c: &mut Config) -> Option<(&mut u8, Vec<String>)> {
@@ -81,20 +80,20 @@ impl Set {
 
 /// What a line of the menu does.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Line { Words, Set(Set), Looks, Button(usize), Keys, Folder, Cheat(usize), Code, Name, Add, User, Pass, Connect, Leave }
+enum Line { Words, Set(Set), Looks, Button(usize), /** The button that fires again and again for A, or B. */ Auto(usize), Keys, Folder, Cheat(usize), Code, Name, Add, User, Pass, Connect, Leave }
 /// Filters of the three pictures.
 const LOOKS: [u8; 3] = [0, 1, 2];
 /// The other keys, on the keyboard and on the pad.
 fn help() -> [[&'static str; 3]; 12] {
-    [[tr("Menu", "Menu"), tr("F1 ou Échap", "F1 or Esc"), "Select + Start"], [tr("Plein écran", "Full screen"), "F11", ""], [tr("Sauver l'état", "Save state"), "F5", ""], [tr("Charger l'état", "Load state"), "F7", ""], [tr("Changer de place", "Next slot"), "F6", ""], [tr("Capture d'écran", "Screenshot"), "F9", ""],
+    [[tr("Menu", "Menu"), tr("F1 ou Échap", "F1 or Esc"), "Select + Start"], [tr("Plein écran", "Full screen"), "F11", ""], [tr("Sauver l'état", "Save state"), "F5", ""], [tr("Charger l'état", "Load state"), "F7", ""], [tr("Changer de place", "Next slot"), "F6", ""], [tr("Photo de l'écran", "Screenshot"), "F12", ""],
     [tr("Avance rapide", "Fast forward"), tr("Tenir Tab", "Hold Tab"), tr("Gâchette droite", "Right trigger")], [tr("Revenir en arrière", "Rewind"), tr("Tenir Retour", "Hold Backspace"), tr("Gâchette gauche", "Left trigger")],
-    [tr("Ralenti", "Slow motion"), "F8", ""], [tr("Image par image", "Frame by frame"), "F4", ""], [tr("Pistolet, tirer", "Gun, shoot"), tr("Clic gauche", "Left click"), ""], [tr("Pistolet hors écran", "Gun off screen"), tr("Clic droit", "Right click"), ""]]
+    [tr("Ralenti", "Slow motion"), "F8", ""], [tr("Image par image", "Frame by frame"), "F9", ""], [tr("Pistolet, tirer", "Gun, shoot"), tr("Clic gauche", "Left click"), ""], [tr("Pistolet hors écran", "Gun off screen"), tr("Clic droit", "Right click"), ""]]
 }
 
 /// The menu and what is being typed in it.
 pub struct Board {
     menu: Menu,
-    /// The key of this button, for a player or for the pads, is about to be pressed.
+    /// The key of this button, for a player or for the pads, is about to be pressed: from 8, those that repeat.
     waiting: Option<(usize, usize)>,
     /// Name and password of the account; a code and its name.
     user: String, pass: String, code: String, name: String, wrong: bool,
@@ -117,7 +116,7 @@ impl Board {
             Page::Picture => {
                 let cards = [[tr("Pixels nets", "Sharp pixels"), tr("Comme les données", "As the data"), tr("du jeu", "of the game")], [tr("Lissé", "Smooth"), tr("Contours arrondis", "Rounded edges"), "xBR"], [tr("Télé", "Television"), tr("Lignes et halo", "Lines and glow"), tr("d'un tube", "of a tube")]];
                 let mut l = vec![(Line::Looks, Row::new("", Is::Cards(cards.map(|c| c.map(String::from)), LOOKS.iter().position(|&f| f == c.filter)), Filter.about(c)))];
-                l.extend([Filter, Force, Wide, Full, Exact, Palette, Textures, Beam, Border].map(set));
+                l.extend([Filter, Force, Full, Exact, Palette, Textures, Beam, Border].map(set));
                 if c.own.is_some() { l.extend([Own, Reset, Language].map(set)); }
                 l
             }
@@ -129,6 +128,11 @@ impl Board {
                 l.extend((0..8).map(|b| {
                     let pad = if b < 4 { press(b, 2, pad_name(c.pad[b])) } else { tr("Croix, stick", "Pad, stick").into() };
                     (Line::Button(b), Row::new(buttons()[b], Is::Cells(vec![press(b, 0, key_name(c.keys[0][b])), press(b, 1, key_name(c.keys[1][b])), pad]), tr("Entrée, puis la touche ou le bouton voulu. Échap annule. Pour les manettes : Xbox, puis les autres (N2 : bouton numéro 2).", "Enter, then the key or the button you want. Esc cancels. For pads: Xbox, then the others (N2: button number 2).")))
+                }));
+                l.extend([tr("A répété", "A auto"), tr("B répété", "B auto")].into_iter().enumerate().map(|(k, name)| {
+                    let key = |who: usize| match c.turbo_keys[who][k] { 0 => "—".into(), key => key_name(key) };
+                    let pad = match c.turbo_pad[k] { 0 => "—".into(), pad => pad_name(pad) };
+                    (Line::Auto(k), Row::new(name, Is::Cells(vec![press(8 + k, 0, key(0)), press(8 + k, 1, key(1)), press(8 + k, 2, pad)]), tr("Tir automatique tant qu'on le tient. Entrée, puis la touche ou le bouton voulu. Échap annule, Retour arrière l'enlève.", "Fires again and again while held. Enter, then the key or the button you want. Esc cancels, Backspace removes it.")))
                 }));
                 l.push(set(Dead));
                 l.push((Line::Keys, Row::new(tr("Remettre les touches d'origine", "Default keys"), Is::Button(String::new()), tr("Celles des deux joueurs et des manettes.", "Those of both players and of the pads."))));
@@ -170,11 +174,12 @@ impl Board {
         match i.key {
             Some(0x1B) => self.waiting = None,
             // F1 stays the key of the menu.
-            Some(k) if who < 2 && k != 0x70 => { c.keys[who][b] = k; self.waiting = None; }
+            Some(k) if who < 2 && k != 0x70 => { *(if b < 8 { &mut c.keys[who][b] } else { &mut c.turbo_keys[who][b - 8] }) = k; self.waiting = None; }
             _ if who == 2 && i.pad != 0 => {
                 // The other kind of pad keeps its own button.
                 let (new, half) = (1 << i.pad.trailing_zeros(), if i.pad & 0xFFFF != 0 { 0xFFFF } else { 0xFFFF_0000 });
-                c.pad[b] = c.pad[b] & !half | new;
+                let to = if b < 8 { &mut c.pad[b] } else { &mut c.turbo_pad[b - 8] };
+                *to = *to & !half | new;
                 self.waiting = None;
             }
             _ => {}
@@ -187,7 +192,7 @@ impl Board {
         match act {
             Act::Change(k, back) => match line(k) {
                 Line::Set(s) => s.change(c, back),
-                Line::Keys => (c.keys, c.pad) = ([DEFAULT_KEYS, DEFAULT_KEYS_2], DEFAULT_PAD),
+                Line::Keys => (c.keys, c.pad, c.turbo_keys, c.turbo_pad) = ([DEFAULT_KEYS, DEFAULT_KEYS_2], DEFAULT_PAD, [[0; 2]; 2], [0; 2]),
                 Line::Cheat(k) => l[k].on ^= true,
                 Line::Add => {
                     self.wrong = cheats::decode(&self.code).is_none();
@@ -200,14 +205,14 @@ impl Board {
             },
             Act::Pick(_, k) => c.filter = LOOKS[k],
             Act::Level(k, v) => match line(k) { Line::Set(Set::Volume) => c.volume = v, Line::Set(Set::Loud(k)) => c.loud[k] = v, _ => {} },
-            Act::Cell(k, who) => if let Line::Button(b) = line(k) { if who < 2 || b < 4 { self.waiting = Some((b, who)); } },
+            Act::Cell(k, who) => match line(k) { Line::Button(b) if who < 2 || b < 4 => self.waiting = Some((b, who)), Line::Auto(a) => self.waiting = Some((8 + a, who)), _ => {} },
             Act::Type(k, text, erase) => {
                 let (field, most) = match line(k) { Line::Code => (&mut self.code, 400), Line::Name => (&mut self.name, 40), Line::User => (&mut self.user, 64), Line::Pass => (&mut self.pass, 64), _ => return false };
                 if erase { field.pop(); }
                 let room = most - field.chars().count().min(most);
                 field.extend(text.chars().filter(|c| most != 400 || !c.is_whitespace()).take(room));
             }
-            Act::Delete(k, _) => if let Line::Cheat(k) = line(k) { l.remove(k); },
+            Act::Delete(k, who) => match line(k) { Line::Cheat(k) => { l.remove(k); } Line::Auto(a) => if who < 2 { c.turbo_keys[who][a] = 0 } else { c.turbo_pad[a] = 0 }, _ => {} },
             _ => {}
         }
         false
@@ -333,17 +338,37 @@ mod tests {
         let mut c = p.c;
         (c.ask, c.said) = (None, String::new());
         (c.user, c.token) = ("Moi".into(), "abc".into());
-        (c.palette, c.ahead, c.rest, c.border, c.wide, c.fast, c.english) = (2, 2, false, true, false, 2, true);
+        (c.palette, c.ahead, c.rest, c.border, c.fast, c.english) = (2, 2, false, true, 2, true);
         (c.force, c.exact, c.beam, c.stereo, c.loud, c.quick, c.dead, c.resume, c.tunes) = (0, true, true, true, [10, 9, 0, 3, 10, 5], false, 4, false, false);
         c.waiting.push(Waiting { user: "Moi".into(), id: 5, hash: "ff".into(), when: 9 });
         assert_eq!(Config::read(&c.write()), c);
+        // Files written when there were more settings still load.
+        assert_eq!(Config::read(&format!("large=1\n{}", c.write())), c);
         // The settings of a game replace its own share only.
         let mut game = Config { volume: 3, ..Config::default() };
         game.apply(&c.look());
-        assert!(game.palette == 2 && game.ahead == 2 && !game.wide && game.volume == 3 && game.rest && game.loud == c.loud && game.quick);
+        assert!(game.palette == 2 && game.ahead == 2 && game.volume == 3 && game.rest && game.loud == c.loud && game.quick);
         // Everything but the keys and the account goes back as it was.
         Set::Reset.change(&mut c, false);
         assert!(c.look() == Config::default().look() && c.quick && c.resume && c.token == "abc" && c.keys[0][0] == 0x51);
+    }
+
+    #[test]
+    fn buttons_that_repeat_are_chosen_and_removed() {
+        let mut p = Player::new(Default::default(), "");
+        p.open(Page::Controls);
+        assert!(p.c.turbo_keys == [[0; 2]; 2] && p.c.turbo_pad == [0; 2]);
+        // B for the first player on Q, then the X of an Xbox pad and the third button of another.
+        p.to(Line::Auto(1)); p.act(|i| i.ok = true); p.act(|i| i.key = Some(0x51));
+        p.act(|i| i.right = true); p.act(|i| i.right = true);
+        p.act(|i| i.ok = true); p.act(|i| i.pad = 0x4000); p.act(|i| i.ok = true); p.act(|i| i.pad = 1 << 18);
+        assert!(p.c.turbo_keys == [[0, 0x51], [0, 0]] && p.c.turbo_pad == [0, 0x4000 | 1 << 18] && p.c.keys == [DEFAULT_KEYS, DEFAULT_KEYS_2] && p.c.pad == DEFAULT_PAD);
+        assert_eq!(Config::read(&p.c.write()), p.c);
+        // Backspace removes; the line for the usual keys removes them all.
+        p.act(|i| i.erase = true);
+        assert!(p.c.turbo_pad == [0; 2] && p.c.turbo_keys[0][1] == 0x51);
+        p.to(Line::Keys); p.act(|i| i.ok = true);
+        assert!(p.c.turbo_keys == [[0; 2]; 2]);
     }
 
     #[test]

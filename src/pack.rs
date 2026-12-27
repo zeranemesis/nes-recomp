@@ -1,6 +1,6 @@
 //! Texture packs in the format of Mesen: `hires.txt` tells which picture replaces which tile.
 //! Its music is in `tunes.rs`.
-use crate::{png, tunes::{sha1, List}, Nes, H, M, W};
+use crate::{png, tunes::{sha1, List}, Nes, H, TILES, W};
 use std::collections::HashMap;
 
 /// A sprite on a line: place of its tile in the pattern memory, row of that tile, position and attributes.
@@ -12,15 +12,15 @@ pub struct Line {
     /// Colours without the sprites, and where the scenery is not transparent.
     pub(crate) back: [u8; W], pub(crate) solid: [u8; W],
     /// Place of each tile and its palette (`u32::MAX`: none), where the first starts, the row of the tiles that shows.
-    pub(crate) tiles: [u32; 56], pub(crate) start: i32, pub(crate) row: usize,
-    /// Tiles show from here to there; so do sprites.
-    pub(crate) edges: (usize, usize), pub(crate) sprite_edges: (usize, usize),
+    pub(crate) tiles: [u32; TILES], pub(crate) start: i32, pub(crate) row: usize,
+    /// First column where tiles show; so for sprites.
+    pub(crate) edge: usize, pub(crate) sprite_edge: usize,
     pub(crate) pal: [u8; 32], pub(crate) scroll: (i32, i32),
     pub(crate) sprites: [Sprite; 64], pub(crate) n: usize,
 }
 impl Line {
     pub(crate) const EMPTY: Line = Line {
-        back: [0x0F; W], solid: [0; W], tiles: [u32::MAX; 56], start: 0, row: 0, edges: (0, W), sprite_edges: (0, W),
+        back: [0x0F; W], solid: [0; W], tiles: [u32::MAX; TILES], start: 0, row: 0, edge: 0, sprite_edge: 0,
         pal: [0; 32], scroll: (0, 0), sprites: [Sprite { tile: 0, row: 0, x: 0, at: 0 }; 64], n: 0,
     };
 }
@@ -162,7 +162,7 @@ impl Pack {
     fn shown(&self, n: &Nes, sprite: bool, x: i32, y: i32, tile: Tile, colors: u32) -> bool {
         let Some(l) = usize::try_from(y).ok().and_then(|y| self.lines.get(y)) else { return false };
         if sprite { return l.sprites[..l.n].iter().any(|s| (0..8).contains(&(x - s.x as i32)) && l.colors(true, s.at as usize & 3) == colors && n.tile(s.tile) == tile); }
-        let t = usize::try_from((x + M as i32 - l.start).div_euclid(8)).ok().and_then(|i| l.tiles.get(i)).copied().unwrap_or(u32::MAX);
+        let t = usize::try_from((x - l.start).div_euclid(8)).ok().and_then(|i| l.tiles.get(i)).copied().unwrap_or(u32::MAX);
         t != u32::MAX && l.colors(false, t as usize & 3) == colors && n.tile(t & !15) == tile
     }
 
@@ -211,7 +211,7 @@ impl Pack {
             let (l, ink) = (&self.lines[y], &colors[n.tint[y] as usize & 7]);
             let cells: Vec<(i32, &Rule)> = l.tiles.iter().enumerate().filter(|t| *t.1 != u32::MAX).filter_map(|(i, &t)| {
                 let x = l.start + i as i32 * 8;
-                Some((x, find(n.tile(t & !15), l.colors(false, t as usize & 3), None, x - M as i32, y as i32)?))
+                Some((x, find(n.tile(t & !15), l.colors(false, t as usize & 3), None, x, y as i32)?))
             }).collect();
             let sprites = &l.sprites[..l.n];
             let redrawn: Vec<Option<&Rule>> = sprites.iter().map(|p| find(n.tile(p.tile), l.colors(true, p.at as usize & 3), Some(p), p.x as i32, y as i32)).collect();
@@ -221,7 +221,7 @@ impl Pack {
             let mut under = [false; W];
             if !plain {
                 for x in 0..W { if l.solid[x] == 0 { under[x] = true; } else if self.only { base[x] = l.pal[0]; under[x] = true; } }
-                for &(x, _) in &cells { for x in x.max(l.edges.0 as i32)..(x + 8).min(l.edges.1 as i32) { base[x as usize] = l.pal[0]; under[x as usize] = true; } }
+                for &(x, _) in &cells { for x in x.max(l.edge as i32)..(x + 8).min(W as i32) { base[x as usize] = l.pal[0]; under[x as usize] = true; } }
             }
             for (o, &c) in one.chunks_exact_mut(s).zip(&base) { o.fill(ink[c as usize & 63]); }
             for r in rows.chunks_exact_mut(wide) { r.copy_from_slice(&one); }
@@ -237,11 +237,11 @@ impl Pack {
             let k = s as i32;
             if let Some(b) = scenery {
                 let (left, top) = ((l.scroll.0 as f32 * b.scroll.0) as i32, (l.scroll.1 as f32 * b.scroll.1) as i32);
-                for x in (M..M + 256).filter(|&x| under[x]) { dot(rows, x, &b.image, ((x - M) as i32 + left) * k + b.left, (y as i32 + top) * k + b.top, b.light, straight); }
+                for x in (0..W).filter(|&x| under[x]) { dot(rows, x, &b.image, (x as i32 + left) * k + b.left, (y as i32 + top) * k + b.top, b.light, straight); }
             }
             for (x, r) in cells {
                 // Whole rows at once: most of the picture goes through here.
-                let (from, to) = (x.max(l.edges.0 as i32), (x + 8).min(l.edges.1 as i32));
+                let (from, to) = (x.max(l.edge as i32), (x + 8).min(W as i32));
                 let i = &self.images[r.image];
                 let u = r.x + (from - x) as usize * s;
                 if from >= to || u >= i.w { continue; }
@@ -260,12 +260,12 @@ impl Pack {
                 (n.chr_at(p.tile as usize + p.row as usize) >> b & 1 | (n.chr_at(p.tile as usize + p.row as usize + 8) >> b & 1) << 1) as usize
             };
             let mut first = [usize::MAX; W];
-            for (k, p) in sprites.iter().enumerate() { for i in 0..8 { let o = &mut first[(p.x as usize + M + i).min(W - 1)]; if *o == usize::MAX && color(p, i) != 0 { *o = k; } } }
+            for (k, p) in sprites.iter().enumerate() { for i in 0..(W - p.x as usize).min(8) { let o = &mut first[p.x as usize + i]; if *o == usize::MAX && color(p, i) != 0 { *o = k; } } }
             let hidden = |p: &Sprite, x: usize| p.at & 0x20 != 0 && (l.solid[x] != 0 || scenery.is_some_and(|b| !b.over));
             for (j, p) in sprites.iter().enumerate().rev() {
                 for i in 0..8 {
-                    let x = p.x as usize + M + i;
-                    if x < l.sprite_edges.0 || x >= l.sprite_edges.1 || hidden(p, x) || first[x] < j && hidden(&sprites[first[x]], x) { continue; }
+                    let x = p.x as usize + i;
+                    if x < l.sprite_edge || x >= W || hidden(p, x) || first[x] < j && hidden(&sprites[first[x]], x) { continue; }
                     match redrawn[j] {
                         Some(r) => {
                             let (h, v) = (p.at & 0x40 != 0, p.at & 0x80 != 0);

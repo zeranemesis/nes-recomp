@@ -35,8 +35,11 @@ F1               ouvrir et fermer le menu du jeu (Échap l'ouvre aussi ; à la
 F11              plein écran ou fenêtre (le choix est retenu)
 Tab              avance rapide       F6   changer d'emplacement
 Retour arrière   revenir en arrière  F7   charger l'état
-F8               ralenti             F4   image par image (F8 pour repartir)
-                                     F9   capture d'écran
+F8               ralenti             F9   image par image (F8 pour repartir)
+                                     F12  photo de l'écran
+
+A répété et B répété (page Commandes, aucune touche au départ) : une touche ou
+un bouton de plus qui tire sans arrêt tant qu'on le tient.
 
 Dans les menus, la souris marche aussi : clic gauche pour choisir, clic droit
 pour revenir, molette pour défiler. Le menu est le même dans tous les lanceurs :
@@ -60,8 +63,6 @@ Tout se coupe dans les réglages, pour retrouver l'image et le son d'origine.
 - Mouvement net (120 Hz et +) : imite le balayage d'une télé, les mouvements
   sont moins flous et l'image plus sombre. Il faut une carte graphique et un
   écran réglé sur 120, 180 ou 240 Hz. L'effet est plus beau sur un OLED.
-- 16:9 : les côtés montrent le vrai décor, que le programme va chercher en
-  avance. Certains jeux n'ont pas de décor à montrer.
 - Stéréo légère, et volume de chaque voix de la console : page Son.
 - Son sans retard : à couper si le son craque.
 

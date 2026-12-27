@@ -222,8 +222,6 @@ pub enum Hd { Unknown, None, Bad, Ready }
 #[derive(Clone, PartialEq, Debug)]
 pub struct Config {
     pub dir: PathBuf, pub full: bool,
-    /// 16:9, or the original 4:3.
-    pub wide: bool,
     /// Numbers in `filter::names`, `filter::palettes`, `speeds`, `FAST`.
     pub filter: u8, pub palette: u8, pub speed: u8, pub fast: u8,
     /// Pictures computed ahead, to answer the buttons sooner: 0 to 2. Nine games in ten take one picture or more to react.
@@ -254,6 +252,8 @@ pub struct Config {
     pub keys: [[u16; 8]; 2],
     /// Buttons that stand for A, B, Select and Start: see `DEFAULT_PAD`.
     pub pad: [u32; 4],
+    /// A and B that fire again and again while held: keys of both players, then buttons of the pads as in `pad`; 0 for none.
+    pub turbo_keys: [[u16; 2]; 2], pub turbo_pad: [u32; 2],
     /// In a game: whether it has settings of its own. Never written.
     pub own: Option<bool>,
     pub favorites: Vec<String>, pub recents: Vec<String>,
@@ -264,15 +264,15 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Config {
-        Config { dir: PathBuf::new(), full: true, wide: true, filter: 1, palette: 0, speed: 0, fast: 1, ahead: 1, textures: true, pack: Hd::Unknown, force: 2, exact: false, beam: false, stereo: false, loud: [10; 6], quick: true, dead: 2, resume: true, tunes: true, sync: true, rest: true, border: false, english: lang::usual(), covers: true, volume: 10,
-            keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], pad: DEFAULT_PAD, own: None, favorites: vec![], recents: vec![], user: String::new(), token: String::new(), waiting: vec![], ask: None, said: String::new() }
+        Config { dir: PathBuf::new(), full: true, filter: 1, palette: 0, speed: 0, fast: 1, ahead: 1, textures: true, pack: Hd::Unknown, force: 2, exact: false, beam: false, stereo: false, loud: [10; 6], quick: true, dead: 2, resume: true, tunes: true, sync: true, rest: true, border: false, english: lang::usual(), covers: true, volume: 10,
+            keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], pad: DEFAULT_PAD, turbo_keys: [[0; 2]; 2], turbo_pad: [0; 2], own: None, favorites: vec![], recents: vec![], user: String::new(), token: String::new(), waiting: vec![], ask: None, said: String::new() }
     }
 }
 impl Config {
     pub fn read(t: &str) -> Config { let mut c = Config::default(); c.apply(t); c }
     /// What a game may keep for itself.
     pub fn look(&self) -> String {
-        format!("large={}\nfiltre={}\nvitesse={}\ntextures={}\npalette={}\navance={}\nlissage={}\nentiers={}\nfaisceau={}\nstereo={}\nvoix={}\nmusique_hd={}\n", self.wide as u8, self.filter, self.speed, self.textures as u8, self.palette, self.ahead,
+        format!("filtre={}\nvitesse={}\ntextures={}\npalette={}\navance={}\nlissage={}\nentiers={}\nfaisceau={}\nstereo={}\nvoix={}\nmusique_hd={}\n", self.filter, self.speed, self.textures as u8, self.palette, self.ahead,
             self.force, self.exact as u8, self.beam as u8, self.stereo as u8, self.loud.map(|v| v.to_string()).join(" "), self.tunes as u8)
     }
     pub fn apply(&mut self, t: &str) {
@@ -282,7 +282,6 @@ impl Config {
             match k {
                 "dossier" => c.dir = v.into(),
                 "plein_ecran" => c.full = v == "1",
-                "large" => c.wide = v == "1",
                 "filtre" => c.filter = below(names().len(), 1),
                 "palette" => c.palette = below(palettes().len(), 0),
                 "vitesse" => c.speed = below(speeds().len(), 0),
@@ -306,6 +305,8 @@ impl Config {
                 "volume" => c.volume = below(11, 10),
                 "touches" | "touches2" => if let Ok(l) = <[u16; 8]>::try_from(v.split(' ').filter_map(|k| k.parse().ok()).collect::<Vec<_>>()) { c.keys[(k == "touches2") as usize] = l; },
                 "manette" => if let Ok(l) = v.split(' ').filter_map(|k| k.parse().ok()).collect::<Vec<u32>>().try_into() { c.pad = l; },
+                "repetes" | "repetes2" => if let Ok(l) = <[u16; 2]>::try_from(v.split(' ').filter_map(|k| k.parse().ok()).collect::<Vec<_>>()) { c.turbo_keys[(k == "repetes2") as usize] = l; },
+                "repetes_manette" => if let Ok(l) = v.split(' ').filter_map(|k| k.parse().ok()).collect::<Vec<u32>>().try_into() { c.turbo_pad = l; },
                 "favori" => c.favorites.push(v.into()),
                 "recent" => c.recents.push(v.into()),
                 "compte" => c.user = v.into(),
@@ -321,6 +322,8 @@ impl Config {
         let keys = self.keys.map(|k| k.map(|k| k.to_string()).join(" "));
         let mut t = format!("dossier={}\nplein_ecran={}\n{}rapide={}\nsynchro={}\npause={}\ncadre={}\nlangue={}\njaquettes={}\nvolume={}\nson_court={}\nstick={}\nreprise={}\ntouches={}\ntouches2={}\nmanette={}\ncompte={}\njeton={}\n", self.dir.display(), self.full as u8, self.look(), self.fast, self.sync as u8, self.rest as u8, self.border as u8,
             if self.english { "en" } else { "fr" }, self.covers as u8, self.volume, self.quick as u8, self.dead, self.resume as u8, keys[0], keys[1], self.pad.map(|k| k.to_string()).join(" "), self.user, self.token);
+        let turbo = self.turbo_keys.map(|k| k.map(|k| k.to_string()).join(" "));
+        t += &format!("repetes={}\nrepetes2={}\nrepetes_manette={}\n", turbo[0], turbo[1], self.turbo_pad.map(|k| k.to_string()).join(" "));
         for f in &self.favorites { t += &format!("favori={f}\n"); }
         for r in &self.recents { t += &format!("recent={r}\n"); }
         for w in &self.waiting { t += &format!("attente={} {} {} {}\n", w.user, w.id, w.hash, w.when); }
@@ -391,13 +394,13 @@ impl Toast {
 pub struct Slot { pub shot: Vec<u32>, pub wide: usize, /** Seconds since then. */ pub age: u64 }
 pub type Slots = [Option<Slot>; SLOTS];
 
-/// Two notes go up when a state is saved, down when it comes back, for `n` samples of `rate` a second.
-pub fn chime(up: bool, rate: u32) -> Vec<[i16; 2]> {
+/// Two notes going up, for an achievement, `rate` samples a second.
+pub fn chime(rate: u32) -> Vec<[i16; 2]> {
     let n = rate / 5;
     (0..n).map(|k| {
         let first = k < n / 3;
         let t = (if first { k } else { k - n / 3 }) as f32 / rate as f32;
-        let v = (t * if first == up { 784.0 } else { 1175.0 } * std::f32::consts::TAU).sin() * (-t * 22.0).exp() * 5000.0;
+        let v = (t * if first { 784.0 } else { 1175.0 } * std::f32::consts::TAU).sin() * (-t * 22.0).exp() * 5000.0;
         [v as i16; 2]
     }).collect()
 }
@@ -1146,7 +1149,7 @@ mod tests {
             let mut n = 0;
             while t.draw(&mut old.clone(), w, &Pictures::new()) { n += 1; assert!(n < 400); }
         }
-        let c = chime(true, 48000);
+        let c = chime(48000);
         assert!(c.len() == 9600 && c.iter().any(|s| s[0] > 2000) && c[9599][0].abs() < 700);
     }
 

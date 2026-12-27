@@ -1,6 +1,6 @@
 //! Compile-time tests: `cargo check` fails if one of them does, and no program has to run.
 #![allow(long_running_const_eval)]
-use crate::{Nes, M, W};
+use crate::{Nes, W};
 
 const fn rom(code: &[u8]) -> [u8; 0x4000] {
     let mut p = [0u8; 0x4000];
@@ -85,7 +85,7 @@ const fn frame(n: &mut Nes) {
     while n.frame == f { n.cyc = n.next; n.sync(); }
 }
 
-/// Fills columns 33 and 60 (right margin, stale area) of an otherwise empty two-screen map.
+/// A tile at columns 1 and 28 of the second screen of an otherwise empty two-screen map.
 const fn scene(flags: u16) -> Nes {
     static P: [u8; 0x4000] = rom(&[]);
     let mut n = Nes::new(&P, &[], 0, flags);
@@ -98,62 +98,6 @@ const fn scene(flags: u16) -> Nes {
     n
 }
 
-// 16:9: preloaded scenery shows on the right, stale tiles never show on the left.
-const _: () = {
-    let mut n = scene(1);
-    n.ppu_wr(1, 0x0A);
-    scroll(&mut n, 0);
-    frame(&mut n);
-    frame(&mut n);
-    let col33 = M + 33 * 8;
-    assert!(n.fb[col33] == 0x21); // nothing before the game has scrolled
-    scroll(&mut n, 1);
-    frame(&mut n);
-    scroll(&mut n, 2);
-    frame(&mut n);
-    assert!(n.fb[col33 - 2] == 0x16 && n.fb[col33 - 3] == 0x21 && n.fb[col33 + 6] == 0x21);
-    let col60 = M - 4 * 8 - 2; // column 60 wraps to -4 on the left
-    assert!(n.fb[col60] == 0x21 && n.fb[W - 1] == 0x21);
-    // Scene cut: margins go back to plain.
-    scroll(&mut n, 200);
-    frame(&mut n);
-    frame(&mut n);
-    assert!(!n.old[0].scrolled);
-};
-
-// Fixed screen: a side that repeats goes on into the margin, the other one stays plain.
-const _: () = {
-    let mut n = scene(1);
-    let mut i = 1;
-    while i < 5 { ppu(&mut n, 0x2400 + i, 1); i += 1; }
-    n.ppu_wr(1, 0x08);
-    scroll(&mut n, 0);
-    n.ppu_wr(0, 1);
-    frame(&mut n);
-    frame(&mut n);
-    assert!(n.fb[0] == 0x16 && n.fb[M] == 0x16 && n.fb[M + 39] == 0x16 && n.fb[M + 40] == 0x21);
-    assert!(n.fb[M + 28 * 8] == 0x16 && n.fb[M + 256] == 0x21 && n.fb[W - 1] == 0x21);
-};
-
-// A level loaded with the picture off has its right margin ready as soon as it scrolls.
-const _: () = {
-    let mut n = scene(1);
-    n.ppu_wr(1, 0x0A);
-    scroll(&mut n, 100);
-    frame(&mut n);
-    frame(&mut n);
-    n.ppu_wr(1, 0);
-    frame(&mut n);
-    ppu(&mut n, 0x2402, 1);
-    scroll(&mut n, 0);
-    n.ppu_wr(1, 0x0A);
-    frame(&mut n);
-    scroll(&mut n, 1);
-    frame(&mut n);
-    assert!(n.fb[M + 34 * 8 - 1] == 0x16);  // new tile
-    assert!(n.fb[M + 33 * 8 - 1] == 0x21);  // tile left over from the previous scene
-};
-
 // Ten sprites on a line are all drawn; eight stacked ones still mask the ninth.
 const _: () = {
     let mut n = scene(1);
@@ -163,52 +107,24 @@ const _: () = {
     while i < 10 { n.oam[i * 4] = 19; n.oam[i * 4 + 1] = 1; n.oam[i * 4 + 2] = 0; n.oam[i * 4 + 3] = 16 * i as u8; i += 1; }
     n.ppu_wr(1, 0x1E);
     frame(&mut n);
-    assert!(n.fb[20 * W + M + 144] == 0x2A);
+    assert!(n.fb[20 * W + 144] == 0x2A);
     i = 0;
     while i < 8 { n.oam[i * 4 + 3] = 0; i += 1; }
     frame(&mut n);
-    assert!(n.fb[20 * W + M] == 0x2A && n.fb[20 * W + M + 144] == 0x21);
+    assert!(n.fb[20 * W] == 0x2A && n.fb[20 * W + 144] == 0x21);
 };
 
-// A fixed status bar and two layers at different speeds each keep their own margins.
+// The left column that a game hides shows the colour behind, scrolling or not.
 const _: () = {
     let mut n = scene(1);
-    // Tile column 33 on every layer: row 0 (status), row 10 (far), row 20 (near).
-    ppu(&mut n, 0x2541, 1);
-    ppu(&mut n, 0x2681, 1);
-    n.ppu_wr(6, 0x20);
-    n.ppu_wr(6, 0);
+    ppu(&mut n, 0x2001, 1);
+    n.ppu_wr(1, 0x08);
+    let mut x = 1;
+    while x <= 3 { scroll(&mut n, x); frame(&mut n); x += 1; }
+    assert!(n.fb[7] == 0x21 && n.fb[8] == 0x16);
     n.ppu_wr(1, 0x0A);
-    let mut f = 0;
-    while f < 12 {
-        scroll(&mut n, 0);
-        let seen = n.frame;
-        while n.frame == seen {
-            if n.ev == 40 { scroll(&mut n, 500 + f); }
-            if n.ev == 120 { scroll(&mut n, (500 + 4 * f) & 511); }
-            n.cyc = n.next;
-            n.sync();
-        }
-        f += 1;
-    }
-    // Last frame: far layer at 511, near layer wrapped to 32 while the status bar stayed at 0.
-    assert!(n.old_n == 3 && !n.old[0].scrolled && n.old[1].scrolled && n.old[2].scrolled);
-    assert!(n.old[2].sx == 32 && n.old[1].sx == 511);
-    // Cameras kept counting past the wrap instead of jumping onto the status bar's.
-    assert!(n.old[1].world == 511 && n.old[2].world == 544);
-    assert!(n.fb[M + 33 * 8] == 0x21);                     // status bar: plain margin
-    assert!(n.fb[165 * W + M + 33 * 8 - 32] == 0x16);      // near layer: tile now on screen
-};
-
-// Single-width maps must not repeat the picture in the margins.
-const _: () = {
-    let mut n = scene(0);
-    n.ppu_wr(1, 0x0A);
-    scroll(&mut n, 1);
     frame(&mut n);
-    scroll(&mut n, 2);
-    frame(&mut n);
-    assert!(n.old[0].scrolled && n.fb[M + 8 - 2] == 0x16 && n.fb[M + 33 * 8 - 2] == 0x21);
+    assert!(n.fb[7] == 0x16);
 };
 
 // NMI delivery, sprite-0 hit and bank switching.
@@ -287,20 +203,6 @@ const _: () = {
     assert!(turns > 70 && turns < 76);      // 5 frames of 880 half periods per second
     n.wr(0x4015, 0);
     assert!(n.apu_status() & 1 == 0);
-};
-
-// Scenery already shown stays in the margin after a single-width map has been redrawn for what comes next.
-const _: () = {
-    let mut n = scene(0);
-    n.ppu_wr(1, 0x0A);
-    let mut x = 0;
-    while x <= 40 { scroll(&mut n, x); frame(&mut n); x += 8; }
-    ppu(&mut n, 0x2001, 0);
-    scroll(&mut n, 40);
-    n.ppu_wr(1, 0x0A);
-    frame(&mut n);
-    assert!(n.fb[M + 8 - 40] == 0x16);        // tile 1, remembered on the left
-    assert!(n.fb[M + 33 * 8 - 40] == 0x21);   // same cell of the map, now showing tile 33
 };
 
 // European timing: 312 lines at 3.2 dots per cycle.

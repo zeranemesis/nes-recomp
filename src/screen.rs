@@ -336,7 +336,7 @@ fn a_card_makes_the_same_picture() {
         let (w, h) = (64usize, 48usize);
         let mut seed = 7u32;
         let dots: Vec<u32> = (0..w * h).map(|k| { let (x, y) = (k % w, k / w); seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345); if x < 20 { if x + y > 30 { 0x00AA00 } else { 0x55AAFF } } else if x < 40 { if x.abs_diff(30).pow(2) + y.abs_diff(20).pow(2) < 60 { 0xFFAA00 } else { 0x000055 } } else { [0, 0xFFFFFF, 0xAA0000, 0x5555AA][seed as usize >> 16 & 3] } }).collect();
-        let source = Source { dots: &dots, stride: w, sub: w, left: 0, w, h, scale: &[(1, 1); 48] };
+        let source = Source { dots: &dots, stride: w, sub: w, w, h, scale: &[(1, 1); 48] };
         for to in [(512, 384), (555, 401)] {
             for kind in [0, SMOOTH, GRID, TUBE, CURVED] {
                 let mut card = vec![];

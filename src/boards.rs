@@ -497,7 +497,6 @@ impl Nes {
         while i < 0x400 {
             let o = 0x1000 + slot * 0x400 + i;
             self.vram[o] = self.chr[(bank * 0x400 + i) % self.chr.len()];
-            self.tags[o] = i16::MIN;
             i += 1;
         }
     }
