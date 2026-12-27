@@ -871,7 +871,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
         let both = front && w.pad.now.iter().any(|p| p.buttons(&cfg.pad) & (SELECT | START) == SELECT | START);
         stop |= w.input.back || both && !combo;
         combo = both;
-        if stop { w.held = w.pad.now.iter().fold(0, |s, p| s | p.buttons(&cfg.pad)); w.effect = None; cursor(ARROW); (behind.0, w.note.1) = (None, 0); clock.rest(); pause = Some(Pause::new(title.clone(), if cfg.covers { format!("0/{}", e.name) } else { String::new() }, slots(c, id), slot, codes.clone(), cfg, both)); }
+        if stop { w.held = w.pad.now.iter().fold(0, |s, p| s | p.buttons(&cfg.pad)); w.effect = None; cursor(ARROW); (behind.0, w.note.1) = (None, 0); clock.rest(); w.voice = crate::menu::opening(SAMPLE_RATE as u32); pause = Some(Pause::new(title.clone(), if cfg.covers { format!("0/{}", e.name) } else { String::new() }, slots(c, id), slot, codes.clone(), cfg, both)); }
         w.period = c.period();
         if w.fake && w.rate > 0 { w.period = Duration::from_secs_f64(1.0 / w.rate as f64); }
         let own = w.period.as_secs_f64();
