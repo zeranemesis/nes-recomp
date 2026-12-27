@@ -19,7 +19,7 @@ struct Msg { hwnd: Ptr, msg: u32, w: usize, l: isize, time: u32, x: i32, y: i32 
 #[repr(C)]
 struct Dib { size: u32, w: i32, h: i32, planes: u16, bits: u16, comp: u32, image: u32, xp: i32, yp: i32, used: u32, important: u32 }
 
-#[link(name = "user32")]
+#[cfg_attr(windows, link(name = "user32"))]
 extern "system" {
     fn RegisterClassW(c: *const WndClass) -> u16;
     fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: Ptr, menu: Ptr, inst: Ptr, p: Ptr) -> Ptr;
@@ -50,14 +50,14 @@ extern "system" {
     fn GetRawInputDeviceList(l: *mut Raw, n: *mut u32, size: u32) -> u32;
     fn GetRawInputDeviceInfoW(d: Ptr, what: u32, to: *mut u16, n: *mut u32) -> u32;
 }
-#[link(name = "gdi32")]
+#[cfg_attr(windows, link(name = "gdi32"))]
 extern "system" {
     fn GetStockObject(which: i32) -> Ptr;
     fn StretchDIBits(dc: Ptr, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32, bits: Ptr, info: *const Dib, usage: u32, rop: u32) -> i32;
     fn SetStretchBltMode(dc: Ptr, m: i32) -> i32;
     fn PatBlt(dc: Ptr, x: i32, y: i32, w: i32, h: i32, rop: u32) -> i32;
 }
-#[link(name = "winmm")]
+#[cfg_attr(windows, link(name = "winmm"))]
 extern "system" {
     fn timeBeginPeriod(ms: u32) -> u32;
     fn joyGetPosEx(id: u32, s: *mut Stick) -> u32;
@@ -68,7 +68,7 @@ extern "system" {
     fn waveOutClose(h: Ptr) -> u32;
     fn waveOutWrite(h: Ptr, b: *mut WaveHdr, size: u32) -> u32;
 }
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn LoadLibraryA(name: *const u8) -> Ptr;
     fn GetProcAddress(m: Ptr, name: *const u8) -> Ptr;
@@ -330,11 +330,16 @@ impl Battery {
 }
 
 fn beside(folder: &str, name: String) -> PathBuf { config_path().with_file_name(folder).join(name) }
+/// A file of a pack, whose names were written on Windows.
+#[cfg(windows)]
+fn named(dir: &Path, name: &str) -> PathBuf { dir.join(name) }
+#[cfg(not(windows))]
+use crate::linux::find as named;
 /// Reads the texture pack of a game, beside the settings: textures\\<name of the game>\\hires.txt.
 /// Names come from the pack: none may lead out of its folder.
 pub(crate) fn texture(game: &str) -> impl Fn(&str) -> Option<Vec<u8>> + 'static {
     let dir = beside("textures", game.into());
-    move |name| if name.contains("..") || Path::new(name).has_root() || name.contains(':') { None } else { std::fs::read(dir.join(name)).ok() }
+    move |name| if name.contains("..") || Path::new(name).has_root() || name.contains(':') { None } else { std::fs::read(named(&dir, name)).ok() }
 }
 fn save_path(id: &str, kind: &str) -> PathBuf { beside("sauvegardes", format!("{id}.{kind}")) }
 fn state_path(id: &str, slot: usize) -> PathBuf { save_path(id, &if slot == 0 { "etat".into() } else { format!("etat{}", slot + 1) }) }

@@ -7,7 +7,7 @@ type Ptr = *const c_void;
 struct Record { code: u32, flags: u32, next: Ptr, at: usize, count: u32, more: [usize; 15] }
 #[repr(C)]
 struct Both { record: *const Record, context: *const u8 }
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn AddVectoredExceptionHandler(first: u32, f: extern "system" fn(*const Both) -> i32) -> Ptr;
     fn SetUnhandledExceptionFilter(f: extern "system" fn(*const Both) -> i32) -> Ptr;
