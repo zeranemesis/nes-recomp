@@ -80,20 +80,20 @@ impl Set {
 
 /// What a line of the menu does.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Line { Words, Set(Set), Looks, Button(usize), Keys, Folder, Cheat(usize), Code, Name, Add, User, Pass, Connect, Leave }
+enum Line { Words, Set(Set), Looks, Button(usize), /** The button that fires again and again for A, or B. */ Auto(usize), Keys, Folder, Cheat(usize), Code, Name, Add, User, Pass, Connect, Leave }
 /// Filters of the three pictures.
 const LOOKS: [u8; 3] = [0, 1, 2];
 /// The other keys, on the keyboard and on the pad.
 fn help() -> [[&'static str; 3]; 12] {
-    [[tr("Menu", "Menu"), tr("F1 ou Échap", "F1 or Esc"), "Select + Start"], [tr("Plein écran", "Full screen"), "F11", ""], [tr("Sauver l'état", "Save state"), "F5", ""], [tr("Charger l'état", "Load state"), "F7", ""], [tr("Changer de place", "Next slot"), "F6", ""], [tr("Capture d'écran", "Screenshot"), "F9", ""],
+    [[tr("Menu", "Menu"), tr("F1 ou Échap", "F1 or Esc"), "Select + Start"], [tr("Plein écran", "Full screen"), "F11", ""], [tr("Sauver l'état", "Save state"), "F5", ""], [tr("Charger l'état", "Load state"), "F7", ""], [tr("Changer de place", "Next slot"), "F6", ""], [tr("Photo de l'écran", "Screenshot"), "F12", ""],
     [tr("Avance rapide", "Fast forward"), tr("Tenir Tab", "Hold Tab"), tr("Gâchette droite", "Right trigger")], [tr("Revenir en arrière", "Rewind"), tr("Tenir Retour", "Hold Backspace"), tr("Gâchette gauche", "Left trigger")],
-    [tr("Ralenti", "Slow motion"), "F8", ""], [tr("Image par image", "Frame by frame"), "F4", ""], [tr("Pistolet, tirer", "Gun, shoot"), tr("Clic gauche", "Left click"), ""], [tr("Pistolet hors écran", "Gun off screen"), tr("Clic droit", "Right click"), ""]]
+    [tr("Ralenti", "Slow motion"), "F8", ""], [tr("Image par image", "Frame by frame"), "F9", ""], [tr("Pistolet, tirer", "Gun, shoot"), tr("Clic gauche", "Left click"), ""], [tr("Pistolet hors écran", "Gun off screen"), tr("Clic droit", "Right click"), ""]]
 }
 
 /// The menu and what is being typed in it.
 pub struct Board {
     menu: Menu,
-    /// The key of this button, for a player or for the pads, is about to be pressed.
+    /// The key of this button, for a player or for the pads, is about to be pressed: from 8, those that repeat.
     waiting: Option<(usize, usize)>,
     /// Name and password of the account; a code and its name.
     user: String, pass: String, code: String, name: String, wrong: bool,
@@ -128,6 +128,11 @@ impl Board {
                 l.extend((0..8).map(|b| {
                     let pad = if b < 4 { press(b, 2, pad_name(c.pad[b])) } else { tr("Croix, stick", "Pad, stick").into() };
                     (Line::Button(b), Row::new(buttons()[b], Is::Cells(vec![press(b, 0, key_name(c.keys[0][b])), press(b, 1, key_name(c.keys[1][b])), pad]), tr("Entrée, puis la touche ou le bouton voulu. Échap annule. Pour les manettes : Xbox, puis les autres (N2 : bouton numéro 2).", "Enter, then the key or the button you want. Esc cancels. For pads: Xbox, then the others (N2: button number 2).")))
+                }));
+                l.extend([tr("A répété", "A auto"), tr("B répété", "B auto")].into_iter().enumerate().map(|(k, name)| {
+                    let key = |who: usize| match c.turbo_keys[who][k] { 0 => "—".into(), key => key_name(key) };
+                    let pad = match c.turbo_pad[k] { 0 => "—".into(), pad => pad_name(pad) };
+                    (Line::Auto(k), Row::new(name, Is::Cells(vec![press(8 + k, 0, key(0)), press(8 + k, 1, key(1)), press(8 + k, 2, pad)]), tr("Tir automatique tant qu'on le tient. Entrée, puis la touche ou le bouton voulu. Échap annule, Retour arrière l'enlève.", "Fires again and again while held. Enter, then the key or the button you want. Esc cancels, Backspace removes it.")))
                 }));
                 l.push(set(Dead));
                 l.push((Line::Keys, Row::new(tr("Remettre les touches d'origine", "Default keys"), Is::Button(String::new()), tr("Celles des deux joueurs et des manettes.", "Those of both players and of the pads."))));
@@ -169,11 +174,12 @@ impl Board {
         match i.key {
             Some(0x1B) => self.waiting = None,
             // F1 stays the key of the menu.
-            Some(k) if who < 2 && k != 0x70 => { c.keys[who][b] = k; self.waiting = None; }
+            Some(k) if who < 2 && k != 0x70 => { *(if b < 8 { &mut c.keys[who][b] } else { &mut c.turbo_keys[who][b - 8] }) = k; self.waiting = None; }
             _ if who == 2 && i.pad != 0 => {
                 // The other kind of pad keeps its own button.
                 let (new, half) = (1 << i.pad.trailing_zeros(), if i.pad & 0xFFFF != 0 { 0xFFFF } else { 0xFFFF_0000 });
-                c.pad[b] = c.pad[b] & !half | new;
+                let to = if b < 8 { &mut c.pad[b] } else { &mut c.turbo_pad[b - 8] };
+                *to = *to & !half | new;
                 self.waiting = None;
             }
             _ => {}
@@ -186,7 +192,7 @@ impl Board {
         match act {
             Act::Change(k, back) => match line(k) {
                 Line::Set(s) => s.change(c, back),
-                Line::Keys => (c.keys, c.pad) = ([DEFAULT_KEYS, DEFAULT_KEYS_2], DEFAULT_PAD),
+                Line::Keys => (c.keys, c.pad, c.turbo_keys, c.turbo_pad) = ([DEFAULT_KEYS, DEFAULT_KEYS_2], DEFAULT_PAD, [[0; 2]; 2], [0; 2]),
                 Line::Cheat(k) => l[k].on ^= true,
                 Line::Add => {
                     self.wrong = cheats::decode(&self.code).is_none();
@@ -199,14 +205,14 @@ impl Board {
             },
             Act::Pick(_, k) => c.filter = LOOKS[k],
             Act::Level(k, v) => match line(k) { Line::Set(Set::Volume) => c.volume = v, Line::Set(Set::Loud(k)) => c.loud[k] = v, _ => {} },
-            Act::Cell(k, who) => if let Line::Button(b) = line(k) { if who < 2 || b < 4 { self.waiting = Some((b, who)); } },
+            Act::Cell(k, who) => match line(k) { Line::Button(b) if who < 2 || b < 4 => self.waiting = Some((b, who)), Line::Auto(a) => self.waiting = Some((8 + a, who)), _ => {} },
             Act::Type(k, text, erase) => {
                 let (field, most) = match line(k) { Line::Code => (&mut self.code, 400), Line::Name => (&mut self.name, 40), Line::User => (&mut self.user, 64), Line::Pass => (&mut self.pass, 64), _ => return false };
                 if erase { field.pop(); }
                 let room = most - field.chars().count().min(most);
                 field.extend(text.chars().filter(|c| most != 400 || !c.is_whitespace()).take(room));
             }
-            Act::Delete(k, _) => if let Line::Cheat(k) = line(k) { l.remove(k); },
+            Act::Delete(k, who) => match line(k) { Line::Cheat(k) => { l.remove(k); } Line::Auto(a) => if who < 2 { c.turbo_keys[who][a] = 0 } else { c.turbo_pad[a] = 0 }, _ => {} },
             _ => {}
         }
         false
@@ -345,6 +351,24 @@ mod tests {
         // Everything but the keys and the account goes back as it was.
         Set::Reset.change(&mut c, false);
         assert!(c.look() == Config::default().look() && c.quick && c.resume && c.token == "abc" && c.keys[0][0] == 0x51);
+    }
+
+    #[test]
+    fn buttons_that_repeat_are_chosen_and_removed() {
+        let mut p = Player::new(Default::default(), "");
+        p.open(Page::Controls);
+        assert!(p.c.turbo_keys == [[0; 2]; 2] && p.c.turbo_pad == [0; 2]);
+        // B for the first player on Q, then the X of an Xbox pad and the third button of another.
+        p.to(Line::Auto(1)); p.act(|i| i.ok = true); p.act(|i| i.key = Some(0x51));
+        p.act(|i| i.right = true); p.act(|i| i.right = true);
+        p.act(|i| i.ok = true); p.act(|i| i.pad = 0x4000); p.act(|i| i.ok = true); p.act(|i| i.pad = 1 << 18);
+        assert!(p.c.turbo_keys == [[0, 0x51], [0, 0]] && p.c.turbo_pad == [0, 0x4000 | 1 << 18] && p.c.keys == [DEFAULT_KEYS, DEFAULT_KEYS_2] && p.c.pad == DEFAULT_PAD);
+        assert_eq!(Config::read(&p.c.write()), p.c);
+        // Backspace removes; the line for the usual keys removes them all.
+        p.act(|i| i.erase = true);
+        assert!(p.c.turbo_pad == [0; 2] && p.c.turbo_keys[0][1] == 0x51);
+        p.to(Line::Keys); p.act(|i| i.ok = true);
+        assert!(p.c.turbo_keys == [[0; 2]; 2]);
     }
 
     #[test]

@@ -492,14 +492,11 @@ impl Window {
 
     unsafe fn front(&self) -> bool { GetForegroundWindow() == self.hwnd }
     /// Buttons of a player: from the pads, and for the first two from the keyboard unless the game has one.
-    unsafe fn buttons(&self, cfg: &Config, player: usize, typed: bool) -> u8 {
+    /// `beat`: when those that fire by themselves are pressed.
+    unsafe fn buttons(&self, cfg: &Config, player: usize, typed: bool, beat: bool) -> u8 {
         if !self.front() { return 0; }
-        let mut b = self.pad.now[player].buttons(&cfg.pad);
-        if player == 0 || player == 1 && !typed {
-            for (i, &k) in cfg.keys[player].iter().enumerate() { if GetAsyncKeyState(k as i32) < 0 { b |= 1 << i; } }
-            // Z also stands for B: W and Z trade places between keyboards.
-            if player == 0 && cfg.keys[0] == DEFAULT_KEYS && GetAsyncKeyState(0x5A) < 0 { b |= B; }
-        }
+        let keyboard = player == 0 || player == 1 && !typed;
+        let mut b = played(cfg, player, self.pad.now[player], keyboard, beat, |k| GetAsyncKeyState(k as i32) < 0);
         // Opposite directions at once crash some games.
         for both in [UP | DOWN, LEFT | RIGHT] { if b & both == both { b &= !both; } }
         b
@@ -648,6 +645,22 @@ impl Window {
     }
 }
 
+/// What the pad of a player and, with `keyboard`, the keys of the first two hold down on the console.
+/// A key or a button chosen to repeat plays that part only, even if it also stood for something else.
+fn played(cfg: &Config, player: usize, pad: Held, keyboard: bool, beat: bool, down: impl Fn(u16) -> bool) -> u8 {
+    let mut b = pad.buttons(&cfg.pad.map(|m| m & !(cfg.turbo_pad[0] | cfg.turbo_pad[1])));
+    let mut auto = cfg.turbo_pad.iter().enumerate().fold(0, |s, (i, m)| if pad.raw & m != 0 { s | 1 << i } else { s });
+    if keyboard {
+        let (keys, turbo) = (&cfg.keys[player], &cfg.turbo_keys[player]);
+        let plain = |k: u16| !turbo.contains(&k) && down(k);
+        for (i, &k) in keys.iter().enumerate() { if plain(k) { b |= 1 << i; } }
+        // Z also stands for B: W and Z trade places between keyboards.
+        if player == 0 && *keys == DEFAULT_KEYS && plain(0x5A) { b |= B; }
+        for (i, &k) in turbo.iter().enumerate() { if k != 0 && down(k) { auto |= 1 << i; } }
+    }
+    if beat { b | auto } else { b }
+}
+
 /// Time between two pictures of the menus.
 const TICK: Duration = Duration::from_nanos(16_639_267);
 
@@ -736,6 +749,8 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
     let mut behind = (None, vec![]);
     let (mut screen, mut clock) = (vec![], Clock::default());
     let (mut tick, mut combo, mut was_front) = (0u32, false, false);
+    // Times the buttons went to the game: those that repeat are down two times in four.
+    let mut given = 0u32;
     // Buttons still down since a menu: not for the game until they are released.
     let mut stale = 0xFF;
     let (mut typed, mut still) = (String::new(), 0);
@@ -809,21 +824,21 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
         w.point(&c.n);
         // Keys the game uses are left to it, on the consoles with a keyboard first of all.
         let typed_on = devices::keys(c.n.device);
-        let free = |k: u16| !typed_on.contains(&(k as u8)) && !cfg.keys.iter().flatten().any(|&u| u == k);
+        let free = |k: u16| !typed_on.contains(&(k as u8)) && !cfg.keys.iter().flatten().chain(cfg.turbo_keys.iter().flatten()).any(|&u| u == k);
         let front = w.front();
         let mut stop = was_front && !front && cfg.rest && link.is_none();
         was_front = front;
         let mut one = false;
         match w.input.key {
-            Some(0x77 | 0x73) if link.is_some() => {}
-            // F8: slower, then as usual; F4: one picture more.
+            Some(0x77 | 0x78) if link.is_some() => {}
+            // F8: slower, then as usual; F9: one picture more.
             Some(0x77) if free(0x77) => {
                 slow = if single || slow == 8 { 1 } else { slow * 2 };
                 single = false;
                 w.say(&if slow > 1 { trf!("RALENTI X1/{slow}", "SLOW MOTION X1/{slow}") } else { tr("VITESSE NORMALE", "NORMAL SPEED").into() });
                 w.note.1 = 60;
             }
-            Some(0x73) if free(0x73) => { if !single { w.say(tr("F4: IMAGE SUIVANTE   F8: REPRENDRE", "F4: NEXT FRAME   F8: GO ON")); } (single, one) = (true, true); }
+            Some(0x78) if free(0x78) => { if !single { w.say(tr("F9: SUIVANTE  F8: REPRENDRE", "F9: NEXT  F8: RESUME")); } (single, one) = (true, true); }
             Some(0x74) if free(0x74) => save(w, c, v, slot),
             Some(0x76) if free(0x76) && link.is_some() => w.say(tr("PAS À DEUX EN RÉSEAU", "NOT WHILE PLAYING ONLINE")),
             Some(0x76) if free(0x76) => load(w, c, v, slot),
@@ -832,7 +847,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
                 w.say(&trf!("EMPLACEMENT {}: {}", "SLOT {}: {}", slot + 1, if state_path(id, slot).is_file() { tr("OCCUPÉ", "USED") } else { tr("VIDE", "EMPTY") }));
             }
             Some(0x70) if free(0x70) => stop = true,
-            Some(0x78) if free(0x78) => {
+            Some(0x7B) if free(0x7B) => {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
                 let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
                 w.png = Some(home.join("Pictures").join("nes-recomp").join(format!("{title} {now}.png")));
@@ -845,8 +860,9 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
             w.wait(TICK);
             continue;
         }
-        let b = w.buttons(cfg, 0, false);
-        stale &= b;
+        let beat = given / 2 % 2 == 0;
+        let b = w.buttons(cfg, 0, false, beat);
+        stale &= w.buttons(cfg, 0, false, true);
         let b = b & !stale;
         // Backspace or the left trigger goes back in time, Tab or the right one runs faster.
         let held = |k: u16, pull: bool| front && (pull || free(k) && GetAsyncKeyState(k as i32) < 0);
@@ -862,6 +878,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
         w.mixer.step = Mixer::paced(own, if w.every > 0 { w.pace.real } else { own }, w.sound.ahead());
         c.voices(cfg.loud, cfg.stereo);
         if let Some(l) = &mut link {
+            given = given.wrapping_add(1);
             match l.turn(b) {
                 Turn::Go => { stuck = 0; c.agree(l); let pcm = c.foreseen(); w.hear(&pcm, cfg.volume); }
                 Turn::Wait => { stuck += 1; if stuck % 60 == 30 { w.say(tr("ATTENTE DE L'AUTRE JOUEUR", "WAITING FOR THE OTHER PLAYER")); } }
@@ -884,7 +901,8 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
             continue;
         }
         let four = matches!(c.n.device, 2 | 3);
-        c.n.pad = [b, w.buttons(cfg, 1, !typed_on.is_empty()), if four { w.buttons(cfg, 2, true) } else { 0 }, if four { w.buttons(cfg, 3, true) } else { 0 }];
+        c.n.pad = [b, w.buttons(cfg, 1, !typed_on.is_empty(), beat), if four { w.buttons(cfg, 2, true, beat) } else { 0 }, if four { w.buttons(cfg, 3, true, beat) } else { 0 }];
+        given = given.wrapping_add(1);
         if c.n.device > devices::PADS {
             (c.n.aim, c.n.trigger) = w.mouse(v);
             // A shot outside the screen: guns sold for PCs send the right button for it.
@@ -1106,4 +1124,23 @@ fn sound_keeps_its_length_and_level() {
 fn xbox_pads_are_known_by_their_name() {
     assert_eq!(xbox(r"\\?\HID#VID_045E&PID_02FF&IG_00#8&35ce"), Some((0x45E, 0x2FF)));
     assert_eq!((xbox(r"\\?\HID#VID_054C&PID_0CE6&MI_03#8&35ce"), xbox("IG_"), xbox("é IG_ VID_é")), (None, None, None));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_button_that_repeats_goes_up_and_down() {
+        let mut c = Config::default();
+        let held = |c: &Config, raw: u32, key: u16, beat: bool| played(c, 0, Held { raw, ..Held::default() }, true, beat, |k| k == key);
+        // As usual while none is chosen: X of an Xbox pad is B, and Z stands for B.
+        for beat in [false, true] { assert_eq!((held(&c, 0x4000, 0, beat), held(&c, 0, 0x5A, beat), held(&c, 0, 0x58, beat)), (B, B, A)); }
+        (c.turbo_keys[0], c.turbo_pad) = ([0x51, 0x5A], [0, 0x4000]);
+        // Chosen to repeat, X and Z do nothing else; Q repeats A.
+        for (raw, key, bit) in [(0x4000, 0, B), (0, 0x5A, B), (0, 0x51, A)] { assert_eq!((held(&c, raw, key, true), held(&c, raw, key, false)), (bit, 0)); }
+        // A button held beside it stays down, and the keys of the other player are not for this one.
+        assert_eq!(held(&c, 0x4000 | 0x2000, 0, false), B);
+        assert_eq!(played(&c, 1, Held::default(), true, true, |k| k == 0x51), 0);
+    }
 }

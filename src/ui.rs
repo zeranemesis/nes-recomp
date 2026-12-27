@@ -252,6 +252,8 @@ pub struct Config {
     pub keys: [[u16; 8]; 2],
     /// Buttons that stand for A, B, Select and Start: see `DEFAULT_PAD`.
     pub pad: [u32; 4],
+    /// A and B that fire again and again while held: keys of both players, then buttons of the pads as in `pad`; 0 for none.
+    pub turbo_keys: [[u16; 2]; 2], pub turbo_pad: [u32; 2],
     /// In a game: whether it has settings of its own. Never written.
     pub own: Option<bool>,
     pub favorites: Vec<String>, pub recents: Vec<String>,
@@ -263,7 +265,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Config {
         Config { dir: PathBuf::new(), full: true, filter: 1, palette: 0, speed: 0, fast: 1, ahead: 1, textures: true, pack: Hd::Unknown, force: 2, exact: false, beam: false, stereo: false, loud: [10; 6], quick: true, dead: 2, resume: true, tunes: true, sync: true, rest: true, border: false, english: lang::usual(), covers: true, volume: 10,
-            keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], pad: DEFAULT_PAD, own: None, favorites: vec![], recents: vec![], user: String::new(), token: String::new(), waiting: vec![], ask: None, said: String::new() }
+            keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], pad: DEFAULT_PAD, turbo_keys: [[0; 2]; 2], turbo_pad: [0; 2], own: None, favorites: vec![], recents: vec![], user: String::new(), token: String::new(), waiting: vec![], ask: None, said: String::new() }
     }
 }
 impl Config {
@@ -303,6 +305,8 @@ impl Config {
                 "volume" => c.volume = below(11, 10),
                 "touches" | "touches2" => if let Ok(l) = <[u16; 8]>::try_from(v.split(' ').filter_map(|k| k.parse().ok()).collect::<Vec<_>>()) { c.keys[(k == "touches2") as usize] = l; },
                 "manette" => if let Ok(l) = v.split(' ').filter_map(|k| k.parse().ok()).collect::<Vec<u32>>().try_into() { c.pad = l; },
+                "repetes" | "repetes2" => if let Ok(l) = <[u16; 2]>::try_from(v.split(' ').filter_map(|k| k.parse().ok()).collect::<Vec<_>>()) { c.turbo_keys[(k == "repetes2") as usize] = l; },
+                "repetes_manette" => if let Ok(l) = v.split(' ').filter_map(|k| k.parse().ok()).collect::<Vec<u32>>().try_into() { c.turbo_pad = l; },
                 "favori" => c.favorites.push(v.into()),
                 "recent" => c.recents.push(v.into()),
                 "compte" => c.user = v.into(),
@@ -318,6 +322,8 @@ impl Config {
         let keys = self.keys.map(|k| k.map(|k| k.to_string()).join(" "));
         let mut t = format!("dossier={}\nplein_ecran={}\n{}rapide={}\nsynchro={}\npause={}\ncadre={}\nlangue={}\njaquettes={}\nvolume={}\nson_court={}\nstick={}\nreprise={}\ntouches={}\ntouches2={}\nmanette={}\ncompte={}\njeton={}\n", self.dir.display(), self.full as u8, self.look(), self.fast, self.sync as u8, self.rest as u8, self.border as u8,
             if self.english { "en" } else { "fr" }, self.covers as u8, self.volume, self.quick as u8, self.dead, self.resume as u8, keys[0], keys[1], self.pad.map(|k| k.to_string()).join(" "), self.user, self.token);
+        let turbo = self.turbo_keys.map(|k| k.map(|k| k.to_string()).join(" "));
+        t += &format!("repetes={}\nrepetes2={}\nrepetes_manette={}\n", turbo[0], turbo[1], self.turbo_pad.map(|k| k.to_string()).join(" "));
         for f in &self.favorites { t += &format!("favori={f}\n"); }
         for r in &self.recents { t += &format!("recent={r}\n"); }
         for w in &self.waiting { t += &format!("attente={} {} {} {}\n", w.user, w.id, w.hash, w.when); }
