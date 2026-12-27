@@ -9,19 +9,14 @@ mod fm;
 pub mod filter;
 pub mod lang;
 mod mapper;
-#[cfg_attr(not(windows), allow(dead_code))]
 pub mod net;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod ogg;
 pub mod pack;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod png;
 mod ppu;
 mod rare;
-#[cfg_attr(not(windows), allow(dead_code))]
 pub mod scout;
 pub mod state;
-#[cfg_attr(not(windows), allow(dead_code))]
 pub mod tunes;
 mod unlicensed;
 
@@ -30,39 +25,31 @@ mod blocks;
 mod jit;
 pub mod bench;
 
-#[cfg(windows)]
 mod art;
-#[cfg(any(windows, test))]
 mod cheats;
-#[cfg(any(windows, test))]
 mod console;
-#[cfg(windows)]
 mod crash;
 #[cfg(windows)]
 mod audio;
-#[cfg(windows)]
+#[cfg(not(windows))]
+use linux::short as audio;
 mod font;
 #[cfg(windows)]
 mod image;
-#[cfg(windows)]
+#[cfg(not(windows))]
+use linux::image;
+#[cfg(not(windows))]
+pub mod linux;
 mod menu;
-#[cfg(windows)]
 mod mods;
-#[cfg(windows)]
 mod pause;
-#[cfg(any(windows, test))]
 mod ra;
-#[cfg(windows)]
+#[cfg_attr(not(windows), path = "screen_linux.rs")]
 mod screen;
-#[cfg(windows)]
 mod ui;
-#[cfg(windows)]
 mod web;
-#[cfg(windows)]
 mod win;
-#[cfg(any(windows, test))]
 mod xdelta;
-#[cfg(windows)]
 mod zip;
 
 // Evaluated by `cargo check` and debug builds only: they would slow down every game build.
@@ -70,7 +57,6 @@ mod zip;
 mod selftest;
 #[cfg(test)]
 mod check;
-#[cfg(windows)]
 pub use {crash::watch, win::{direct, launcher, measure}};
 pub use jit::Table;
 

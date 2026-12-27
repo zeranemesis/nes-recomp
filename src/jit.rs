@@ -8,13 +8,13 @@ pub const CODE: usize = 16 << 20;
 
 #[cfg(windows)]
 unsafe fn executable() -> *mut u8 {
-    #[link(name = "kernel32")]
+    #[cfg_attr(windows, link(name = "kernel32"))]
     extern "system" { fn VirtualAlloc(at: usize, size: usize, kind: u32, how: u32) -> *mut u8; }
     VirtualAlloc(0, CODE, 0x3000, 0x40)
 }
 #[cfg(windows)]
 unsafe fn give_back(p: *mut u8) {
-    #[link(name = "kernel32")]
+    #[cfg_attr(windows, link(name = "kernel32"))]
     extern "system" { fn VirtualFree(at: *mut u8, size: usize, kind: u32) -> i32; }
     VirtualFree(p, 0, 0x8000);
 }
@@ -149,7 +149,7 @@ impl Table {
     }
     /// Where the native code is, once a first picture was played.
     pub fn start(&self) -> usize { self.code as usize }
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     pub(crate) fn add(&mut self, f: impl FnOnce(&mut Asm)) -> usize { self.shared(f) }
     fn shared(&mut self, f: impl FnOnce(&mut Asm)) -> usize { let mut a = Asm::new(self.here()); f(&mut a); self.write(&a.buf) }
     /// First of the entries for the code in RAM.

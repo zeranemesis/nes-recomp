@@ -3,6 +3,8 @@
 use std::path::Path;
 
 fn main() {
+    #[cfg(not(windows))]
+    nes_recomp::linux::start();
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     nes_recomp::with_room(|| match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--bench", rom, n] => nes_recomp::bench::run(rom, n.parse().unwrap_or(3600), None),
@@ -12,19 +14,10 @@ fn main() {
         [] => launch(),
     });
 }
-#[cfg(windows)]
 fn play(rom: &Path) { nes_recomp::watch(); nes_recomp::direct(rom) }
-#[cfg(windows)]
 fn launch() { nes_recomp::watch(); nes_recomp::launcher(None) }
-#[cfg(windows)]
 fn measure(rom: &str, rest: &[&str]) {
     nes_recomp::watch();
     let number = |k: usize| rest.get(k).and_then(|n| n.parse::<u32>().ok());
     nes_recomp::measure(Path::new(rom), number(0).unwrap_or(600), number(1).map(|f| f as u8), rest.contains(&"sync"), rest.contains(&"card"), rest.contains(&"beam"))
 }
-#[cfg(not(windows))]
-fn play(_: &Path) { launch() }
-#[cfg(not(windows))]
-fn measure(_: &str, _: &[&str]) { launch() }
-#[cfg(not(windows))]
-fn launch() { eprintln!("Hors de Windows : nes-recomp --bench jeu.nes images [image.bmp]"); }

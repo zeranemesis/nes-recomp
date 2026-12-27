@@ -1,7 +1,7 @@
 NES RECOMP
 ==========
 
-Joue aux jeux NES et Famicom sur Windows 10 et 11.
+Joue aux jeux NES et Famicom sur Windows 10 et 11, et sur Linux (64 bits).
 Aucun jeu n'est fourni : il vous faut vos propres fichiers .nes.
 
 
@@ -16,6 +16,16 @@ COMMENCER
 
 Le programme n'est pas signé : Windows ou votre antivirus peut vous avertir.
 Ne l'autorisez que si vous l'avez reçu de quelqu'un de confiance.
+
+
+SUR LINUX
+---------
+Décompressez nes-recomp-linux-x64.tar.gz, puis lancez ./nes-recomp.
+Il faut SDL2, présent sur presque toutes les distributions
+(Debian et Ubuntu : sudo apt install libsdl2-2.0-0).
+Selon l'usage : libcurl pour les succès, jaquettes et mods ; bsdtar pour les
+mods en 7z ou rar (libarchive-tools) ; libwebp pour certaines images.
+Vos fichiers sont dans ~/.local/share/nes-recomp au lieu de %APPDATA%.
 
 
 TOUCHES (modifiables dans les réglages)

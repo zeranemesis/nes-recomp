@@ -2,14 +2,18 @@
 //! Only the "softcore" mode is claimed: saved states and going back in time are allowed there.
 use crate::lang::{tr, trf};
 use crate::{console::Console, mods::code, ra::{md5, Book, Json}, ui::{Config, Toast, Waiting}, zip::Entry};
-use std::{collections::VecDeque, ffi::c_void, ptr::null, sync::mpsc::{channel, Receiver, Sender}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+#[cfg(windows)]
+use std::{ffi::c_void, ptr::null};
+use std::{collections::VecDeque, sync::mpsc::{channel, Receiver, Sender}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 const HOST: &str = "retroachievements.org";
 const MODS: &str = "gamebanana.com";
 /// Who asks, honestly: the server refuses or limits programs it does not know.
 const AGENT: &str = concat!("nes-recomp/", env!("CARGO_PKG_VERSION"));
 
+#[cfg(windows)]
 type Ptr = *const c_void;
+#[cfg(windows)]
 #[link(name = "winhttp")]
 extern "system" {
     fn WinHttpOpen(agent: *const u16, access: u32, proxy: Ptr, bypass: Ptr, flags: u32) -> Ptr;
@@ -21,9 +25,14 @@ extern "system" {
     fn WinHttpReadData(r: Ptr, to: *mut u8, n: u32, read: *mut u32) -> i32;
     fn WinHttpCloseHandle(h: Ptr) -> i32;
 }
+#[cfg(windows)]
 struct Handle(Ptr);
+#[cfg(windows)]
 impl Drop for Handle { fn drop(&mut self) { if !self.0.is_null() { unsafe { WinHttpCloseHandle(self.0); } } } }
+#[cfg(not(windows))]
+pub fn ask(host: &str, path: &str, body: Option<&str>) -> Option<Vec<u8>> { crate::linux::net::ask(AGENT, host, path, body, 256 << 20, &|_| {}).ok().map(|a| a.1) }
 /// What a server answers, always over TLS: posts `body`, or only reads.
+#[cfg(windows)]
 pub fn ask(host: &str, path: &str, body: Option<&str>) -> Option<Vec<u8>> {
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let some = |h: Ptr| (!h.is_null()).then_some(Handle(h));

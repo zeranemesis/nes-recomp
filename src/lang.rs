@@ -11,19 +11,18 @@ thread_local! { static MINE: std::cell::Cell<bool> = const { std::cell::Cell::ne
 #[cfg(test)]
 pub fn english() -> bool { MINE.get() }
 
-/// English, unless Windows itself speaks French.
-#[cfg(all(windows, not(test)))]
+/// English, unless the system itself speaks French.
+#[cfg(not(test))]
 pub fn usual() -> bool {
-    #[link(name = "kernel32")]
+    #[cfg_attr(windows, link(name = "kernel32"))]
     extern "system" { fn GetUserDefaultUILanguage() -> u16; }
     // The low bits are the language, the others the country.
     unsafe { GetUserDefaultUILanguage() & 0x3FF != 0x0C }
 }
-#[cfg(any(test, not(windows)))]
+#[cfg(test)]
 pub fn usual() -> bool { false }
 
 /// Of the texts of `menu`, written in five languages.
-#[cfg(windows)]
 pub fn column() -> usize { self::english() as usize }
 pub fn tr(french: &'static str, english: &'static str) -> &'static str { if self::english() { english } else { french } }
 /// `format!`, in the language of the player.

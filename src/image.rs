@@ -2,7 +2,7 @@
 use std::{ffi::c_void, ptr::null, sync::OnceLock};
 
 type Ptr = *const c_void;
-#[link(name = "gdiplus")]
+#[cfg_attr(windows, link(name = "gdiplus"))]
 extern "system" {
     fn GdiplusStartup(token: *mut usize, input: *const Startup, out: Ptr) -> i32;
     fn GdipCreateBitmapFromStream(s: Ptr, b: *mut Ptr) -> i32;
@@ -12,7 +12,7 @@ extern "system" {
     fn GdipBitmapUnlockBits(b: Ptr, d: *mut Bits) -> i32;
     fn GdipDisposeImage(b: Ptr) -> i32;
 }
-#[link(name = "shlwapi")]
+#[cfg_attr(windows, link(name = "shlwapi"))]
 extern "system" { fn SHCreateMemStream(d: *const u8, n: u32) -> Ptr; }
 #[repr(C)]
 struct Startup { version: u32, debug: Ptr, quiet: i32, codecs: i32 }
