@@ -1016,6 +1016,8 @@ pub fn measure(path: &Path, n: u32, filter: Option<u8>, fake: bool, forced: bool
         if let Some(f) = filter { cfg.filter = f.min(filter::names().len() as u8 - 1); }
         cfg.beam |= beam;
         w.late.off = early;
+        // Nothing stops the game while it is measured.
+        cfg.rest = false;
         play(&mut w, &mut cfg, &mut c, &e, From::Start, None);
         // The first second starts everything.
         let all: Vec<f64> = w.test.take().map_or(vec![], |t| t.1).windows(2).skip(60).map(|t| (t[1] - t[0]).as_secs_f64() * 1000.0).collect();
