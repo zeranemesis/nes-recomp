@@ -710,13 +710,13 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
     let save = |w: &mut Window, c: &mut Console, v: View, slot: usize| {
         if write_whole(&state_path(id, slot), &c.save()).is_err() { return w.say(tr("ÉTAT NON SAUVÉ", "STATE NOT SAVED")); }
         w.effect = Some(ui::Effect::saved(slot, w.shot(&c.source(), v)));
-        w.voice = ui::chime(true, SAMPLE_RATE as u32);
+        w.voice = crate::menu::saved(SAMPLE_RATE as u32);
     };
     let load = |w: &mut Window, c: &mut Console, v: View, slot: usize| {
         match std::fs::read(state_path(id, slot)).map(|d| { let before = w.shot(&c.source(), v); (before, c.load(&d)) }) {
             Ok((before, Ok(()))) => {
                 w.effect = Some(ui::Effect::loaded(slot, before, w.shot(&c.source(), v)));
-                w.voice = ui::chime(false, SAMPLE_RATE as u32);
+                w.voice = crate::menu::loaded(SAMPLE_RATE as u32);
                 w.ra.book.restart();
             }
             Ok((_, Err(why))) => w.say(why),
@@ -930,7 +930,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
             count += 1;
             // Going back plays again what was played: nothing to win there.
             if back { continue; }
-            if !online && w.ra.frame(c, cfg) { w.voice = ui::chime(true, SAMPLE_RATE as u32); write_won(cfg); }
+            if !online && w.ra.frame(c, cfg) { w.voice = ui::chime(SAMPLE_RATE as u32); write_won(cfg); }
             if count % Rewind::EVERY == 0 { past.push(&c.n); }
         }
         if !fast && !back && !single && slow == 1 { w.hear(&c.pcm(), cfg.volume); } else { w.sound.rest(); }
