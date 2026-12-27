@@ -128,7 +128,7 @@ impl Ra {
         let mut say = None;
         while let Ok(n) = self.from.try_recv() {
             match n {
-                News::Login(Ok((user, token))) => { (cfg.user, cfg.token, cfg.said) = (user, token, tr("CONNECTÉ", "CONNECTED").into()); if let Some(g) = game { self.open(cfg, g); } }
+                News::Login(Ok((user, token))) => { (cfg.user, cfg.token, cfg.said) = (user, token, tr("Connecté", "Connected").into()); if let Some(g) = game { self.open(cfg, g); } }
                 News::Login(Err(why)) => cfg.said = why,
                 News::Open(turn, r) if turn == self.turn => match r {
                     Ok((book, hash)) => { self.toasts.push_back(Toast::new(book.title.clone(), trf!("{} SUCCÈS SUR {}", "{} OF {} ACHIEVEMENTS", book.got(), book.list.len()), book.icon.clone())); (self.book, self.hash) = (book, hash); }
