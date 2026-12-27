@@ -18,8 +18,6 @@ pub mod pack;
 mod png;
 mod ppu;
 mod rare;
-#[cfg_attr(not(windows), allow(dead_code))]
-pub mod scout;
 pub mod state;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod tunes;
@@ -76,37 +74,23 @@ pub use jit::Table;
 
 pub use apu::SAMPLE_RATE;
 
-/// Framebuffer width: 16:9 at 240 lines is 426.7, rounded up to a 4-byte stride.
-pub const W: usize = 428;
+/// The picture of the console.
+pub const W: usize = 256;
 pub const H: usize = 240;
-/// Extra pixels on each side of the original 256.
-pub const M: usize = (W - 256) / 2;
+/// Tiles that show on a line, the one that fine scrolling adds included.
+const TILES: usize = 33;
 
 /// Game Master Kid, a cartridge copier: a number no header can give.
 pub const COPIER: u16 = 0xFFFF;
 /// Longest block, in cycles: shorter than a scanline, so that a block never runs past two events.
 pub const MAX_CYCLES: u64 = 100;
 
-crate::state::fields!(Band: start sx sy wy world scrolled left; );
-/// Consecutive lines sharing one horizontal scroll: playfield, status bar, parallax layer...
-#[derive(Clone, Copy)]
-struct Band {
-    start: i32, sx: i32,
-    /// Vertical scroll of the band brought back to line 0, and its unwrapped position.
-    sy: i32, wy: i32,
-    /// Unwrapped camera position in pixels; always equals `sx` modulo 512.
-    world: i32,
-    scrolled: bool, left: bool,
-}
-const BANDS: usize = 16;
-/// 512 columns by 64 rows of remembered tiles.
-const SEEN: usize = 512 * 64;
 /// Largest cartridge RAM.
 const WRAM: usize = 0x10000;
 /// Largest cartridge RAM for patterns.
 const CHR_RAM: usize = 0x10000;
 
-crate::state::fields!(Nes: a x y sp pc nr zr c v i d cyc next limit ev_at timer_at timer_every low sub wide_regs m5 m5_line m5_status m5_mul chr_b count count_from count_mask counting nt_from chr_off ee steps nmi irq late_at sei_at apu ram wram wmap ram_len chr_ram prg_map chr_map nt mapper four battery mr msel mshift mlast irq_latch irq_cnt irq_reload irq_en a12 vram pal oam ctrl mask status oam_addr buf bus bus_at va ta fx line_fx latch ev frame_start frame tags rows cur cur_n old old_n epoch hit_x pad shift strobe device tint aim trigger keys code serial device_row device_half device_out pal50 dendy boost extra hold unheard seen_at seen open uneven on_line oam_new tall tiles cells cells_for cells_stale; prg chr lines fb pcm pcm_len scout halt kept kept_to kept_hit turn sung orders orders_n);
+crate::state::fields!(Nes: a x y sp pc nr zr c v i d cyc next limit ev_at timer_at timer_every low sub wide_regs m5 m5_line m5_status m5_mul chr_b count count_from count_mask counting nt_from chr_off ee steps nmi irq late_at sei_at apu ram wram wmap ram_len chr_ram prg_map chr_map nt mapper four battery mr msel mshift mlast irq_latch irq_cnt irq_reload irq_en a12 vram pal oam ctrl mask status oam_addr buf bus bus_at va ta fx line_fx latch ev frame_start frame hit_x pad shift strobe device tint aim trigger keys code serial device_row device_half device_out pal50 dendy boost extra hold unheard on_line oam_new tall tiles cells cells_for cells_stale; prg chr lines fb pcm pcm_len halt kept kept_to kept_hit turn sung orders orders_n);
 /// In the order written: the native code wants the first ones close, and `nmi`, `irq` and `halt` together.
 #[repr(C)]
 #[derive(Clone)]
@@ -150,12 +134,6 @@ pub struct Nes {
     /// `line_fx` is the fine scroll in use: it follows `fx` whenever `va` reloads from `ta`.
     va: u16, ta: u16, fx: u8, line_fx: u8, latch: bool,
     ev: u16, frame_start: u64, pub frame: u64,
-    /// World column held by each nametable tile: tells real scenery from stale tiles.
-    tags: [i16; 0x2000],
-    /// Camera column and heading of the band that last showed each tile row.
-    rows: [(i32, bool); 32],
-    /// Bands of the current and previous frames.
-    cur: [Band; BANDS], cur_n: usize, old: [Band; BANDS], old_n: usize, epoch: i32,
     /// First sprite-0 collision on the line being drawn (`NO_HIT` if none).
     hit_x: u64,
     pub pad: [u8; 4], shift: [u8; 2], strobe: bool,
@@ -172,22 +150,16 @@ pub struct Nes {
     pub pal50: bool, dendy: bool,
     /// Empty lines added before each vblank, to give slow games more time: wanted, and in use in this picture.
     pub boost: u64, extra: u64,
-    /// Copy sent ahead to find scenery.
-    scout: bool,
     /// Music of a texture pack, if there is one: what the game reads of it, and what it asked for during this picture.
     pub(crate) sung: Option<u8>, pub(crate) orders: [(u8, u8); 32], pub(crate) orders_n: usize,
     /// Sound does not hear them: when they begin and how long they last, then the total of the previous ones.
     hold: (u64, u64), unheard: u64,
-    /// Scenery already shown, by world position: `seen_at` tells which place a slot holds.
-    seen_at: [u32; SEEN], seen: [u16; SEEN],
-    /// The row of tiles being drawn, what it was fetched for, and whether video memory changed since.
-    /// Sides of a fixed screen that may go on into the margins; rows of the current picture that cannot.
-    open: [bool; 2], uneven: [u32; 2],
     /// Sprites of each line, one bit each; sorted again when `oam_new` or the height changes.
     on_line: [u64; 240], oam_new: bool, tall: bool,
     /// Place in the pattern memory of each cell, and its palette.
-    tiles: [u32; 56],
-    cells: [u16; 56], cells_for: [i32; 3], cells_stale: bool,
+    tiles: [u32; TILES],
+    /// The row of tiles being drawn, what it was fetched for, and whether video memory changed since.
+    cells: [u16; TILES], cells_for: [i32; 2], cells_stale: bool,
     /// Start of the line being drawn, when something changes on the way (see `cut`): its length, 0 for none, and its first
     /// sprite-0 collision. `turn`: how far to the right the rest begins, if the game moved it. All empty between two pictures.
     kept: [u8; W], kept_to: usize, kept_hit: u64, turn: i32,
@@ -302,15 +274,12 @@ impl Nes {
             vram: [0; 0x2000], pal: [0; 32], oam: [0; 256],
             ctrl: 0, mask: 0, status: 0, oam_addr: 0, buf: 0, bus: 0, bus_at: [0; 3], va: 0, ta: 0, fx: 0, line_fx: 0, latch: false,
             ev: 0, frame_start: 0, frame: 0,
-            tags: [i16::MIN; 0x2000], rows: [(0, false); 32],
-            cur: [Band { start: 0, sx: 0, sy: 0, wy: 0, world: 0, scrolled: false, left: false }; BANDS], cur_n: 0,
-            old: [Band { start: 0, sx: 0, sy: 0, wy: 0, world: 0, scrolled: false, left: false }; BANDS], old_n: 0, epoch: 0,
             hit_x: ppu::NO_HIT,
             pad: [0; 4], shift: [0; 2], strobe: false, device: devices::PADS, tint: [0; H], lines: std::ptr::null_mut(), aim: (-99, -99), trigger: false, keys: 0,
             code: ([0; 2], 0, 1, 0), serial: [0; 2], device_row: 0, device_half: 0, device_out: 0,
-            pal50: false, dendy: false, boost: 0, extra: 0, scout: false, sung: None, orders: [(0, 0); 32], orders_n: 0, hold: (u64::MAX, 0), unheard: 0, seen_at: [u32::MAX; SEEN], seen: [0; SEEN],
-            open: [false; 2], uneven: [0; 2], on_line: [0; 240], oam_new: true, tall: false, tiles: [0; 56],
-            cells: [0; 56], cells_for: [0; 3], cells_stale: true, kept: [0; W], kept_to: 0, kept_hit: 0, turn: 0, fb: [0x0F; W * H],
+            pal50: false, dendy: false, boost: 0, extra: 0, sung: None, orders: [(0, 0); 32], orders_n: 0, hold: (u64::MAX, 0), unheard: 0,
+            on_line: [0; 240], oam_new: true, tall: false, tiles: [0; TILES],
+            cells: [0; TILES], cells_for: [0; 2], cells_stale: true, kept: [0; W], kept_to: 0, kept_hit: 0, turn: 0, fb: [0x0F; W * H],
         };
         n.set_next();
         n.mapper_reset(flags & 1 != 0);

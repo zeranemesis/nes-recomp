@@ -248,49 +248,37 @@ extern "system" fn proc(h: Ptr, m: u32, w: usize, l: isize) -> isize {
     }
 }
 
-/// How much of the picture to show: the original 4:3, or as much as the window allows; or the menus.
+/// What goes into the window: a game, in its original 4:3, or the menus, in 16:9.
 #[derive(Clone, Copy, PartialEq)]
-enum Shape { Original, Adaptive, Menus }
-/// Columns shown, and where they go in the window: x, y, width, height.
-type View = (i32, (i32, i32, i32, i32));
+enum Shape { Original, Menus }
+/// Where the picture goes in the window: x, y, width, height.
+type View = (i32, i32, i32, i32);
 
-/// As large as possible, never out of shape; the view widens with the window, from 256 up to 16:9.
+/// As large as possible, never out of shape.
 const fn fit(cw: i32, ch: i32, shape: Shape) -> View {
-    let want = 240 * cw / ch;
     // Original pixels were a little wide: 256 of them fill a 4:3 screen.
-    if !matches!(shape, Shape::Adaptive) {
-        let (sw, a, b) = if matches!(shape, Shape::Original) { (256, 4, 3) } else { (ui::PW as i32, 16, 9) };
-        let (dw, dh) = if cw * b > ch * a { (ch * a / b, ch) } else { (cw, cw * b / a) };
-        return (sw, ((cw - dw) / 2, (ch - dh) / 2, dw, dh));
-    }
-    let sw = if want < 256 { 256 } else if want > 426 { 426 } else { want & !1 };
-    let (dw, dh) = if want < 256 { (cw, cw * 240 / 256) } else if want > 427 { (ch * 16 / 9, ch) } else { (cw, ch) };
-    (sw, ((cw - dw) / 2, (ch - dh) / 2, dw, dh))
+    let (a, b) = if matches!(shape, Shape::Original) { (4, 3) } else { (16, 9) };
+    let (dw, dh) = if cw * b > ch * a { (ch * a / b, ch) } else { (cw, cw * b / a) };
+    ((cw - dw) / 2, (ch - dh) / 2, dw, dh)
 }
 /// The same with dots of a whole number of dots of the screen, square: smaller, unless it falls right.
 const fn exact(cw: i32, ch: i32, shape: Shape) -> View {
     let (a, b) = (ch / 240, cw / 256);
     let k = if a < b { a } else { b };
     if k == 0 || matches!(shape, Shape::Menus) { return fit(cw, ch, shape); }
-    let room = cw / k;
-    let sw = if !matches!(shape, Shape::Adaptive) { 256 } else if room > 426 { 426 } else { room & !1 };
-    (sw, ((cw - sw * k) / 2, (ch - 240 * k) / 2, sw * k, 240 * k))
+    ((cw - 256 * k) / 2, (ch - 240 * k) / 2, 256 * k, 240 * k)
 }
 /// The same inside a border `edge` dots wide.
 const fn framed(cw: i32, ch: i32, shape: Shape, edge: i32, whole: bool) -> View {
     let (cw, ch) = (if cw > 2 * edge { cw - 2 * edge } else { 1 }, if ch > 2 * edge { ch - 2 * edge } else { 1 });
-    let (sw, (x, y, w, h)) = if whole { exact(cw, ch, shape) } else { fit(cw, ch, shape) };
-    (sw, (x + edge, y + edge, w, h))
+    let (x, y, w, h) = if whole { exact(cw, ch, shape) } else { fit(cw, ch, shape) };
+    (x + edge, y + edge, w, h)
 }
 const _: () = {
-    assert!(matches!(framed(1920, 1080, Shape::Original, 30, false), (256, (280, 30, 1360, 1020))));
-    assert!(matches!(exact(1920, 1080, Shape::Adaptive), (426, (108, 60, 1704, 960))) && matches!(exact(1024, 768, Shape::Original), (256, (128, 24, 768, 720))) && matches!(exact(200, 768, Shape::Original), (256, (0, _, 200, _))));
-    assert!(matches!(fit(1920, 1080, Shape::Adaptive), (426, (0, 0, 1920, 1080))));
-    assert!(matches!(fit(1024, 768, Shape::Adaptive), (320, (0, 0, 1024, 768))));
-    assert!(matches!(fit(3440, 1440, Shape::Adaptive), (426, (440, 0, 2560, 1440))));
-    assert!(matches!(fit(600, 1200, Shape::Adaptive), (256, (0, 319, 600, 562))));
-    assert!(matches!(fit(1920, 1080, Shape::Original), (256, (240, 0, 1440, 1080))));
-    assert!(matches!(fit(1024, 768, Shape::Menus), (_, (0, 96, 1024, 576))));
+    assert!(matches!(framed(1920, 1080, Shape::Original, 30, false), (280, 30, 1360, 1020)));
+    assert!(matches!(exact(1024, 768, Shape::Original), (128, 24, 768, 720)) && matches!(exact(200, 768, Shape::Original), (0, _, 200, _)));
+    assert!(matches!(fit(1920, 1080, Shape::Original), (240, 0, 1440, 1080)));
+    assert!(matches!(fit(1024, 768, Shape::Menus), (0, 96, 1024, 576)));
 };
 
 /// The only folder ever written to: settings, saved games.
@@ -473,7 +461,7 @@ impl Window {
                 // The mouse over the menus: moves only when it really does.
                 0x200 | 0x201 | 0x204 => {
                     let (cw, ch) = self.size();
-                    let (_, (x, y, w, h)) = framed(cw, ch, Shape::Menus, 0, false);
+                    let (x, y, w, h) = framed(cw, ch, Shape::Menus, 0, false);
                     if (m.msg != 0x200 || self.mouse_at != m.l) && w > 0 && h > 0 {
                         self.input.mouse = Some((((m.l & 0xFFFF) as i16 as i32 - x) * ui::W as i32 / w, ((m.l >> 16 & 0xFFFF) as i16 as i32 - y) * ui::H as i32 / h));
                     }
@@ -535,7 +523,7 @@ impl Window {
     /// The mouse over the game: a cross for the gun, the arrow for what else follows it, nothing for the pads.
     unsafe fn point(&self, n: &crate::Nes) { cursor(if n.device_is_gun() { CROSS } else if n.device > devices::PADS || !self.full { ARROW } else { 0 }); }
     /// Where the mouse points in the picture, and its button: the light gun, the paddle, the pen.
-    unsafe fn mouse(&self, (sw, (x, y, w, h)): View) -> ((i32, i32), bool) {
+    unsafe fn mouse(&self, (x, y, w, h): View) -> ((i32, i32), bool) {
         let mut p = [0; 2];
         GetCursorPos(&mut p);
         ScreenToClient(self.hwnd, &mut p);
@@ -544,7 +532,7 @@ impl Window {
             let [u, v] = [(p[0] - x, w), (p[1] - y, h)].map(|(d, n)| d as f32 * 2.0 / n as f32 - 1.0);
             p = [x + ((u * (1.0 + v * v * 0.030) + 1.0) * w as f32 / 2.0) as i32, y + ((v * (1.0 + u * u * 0.042) + 1.0) * h as f32 / 2.0) as i32];
         }
-        (((W as i32 - sw) / 2 + (p[0] - x) * sw / w.max(1), (p[1] - y) * H as i32 / h.max(1)), self.front() && GetAsyncKeyState(1) < 0)
+        (((p[0] - x) * W as i32 / w.max(1), (p[1] - y) * H as i32 / h.max(1)), self.front() && GetAsyncKeyState(1) < 0)
     }
 
     unsafe fn set_full(&mut self, on: bool) {
@@ -567,13 +555,13 @@ impl Window {
     }
     /// The picture as it is shown, and its width.
     unsafe fn shot(&mut self, s: &Source, v: View) -> (Vec<u32>, usize) {
-        let to = (v.1.2.max(1) as usize, v.1.3.max(1) as usize);
+        let to = (v.2.max(1) as usize, v.3.max(1) as usize);
         let mut dots = vec![];
         if self.paint(s, to) && self.screen.as_mut().is_some_and(|s| s.read(&mut dots)) { return (dots, to.0); }
         let (w, _, dots) = self.filter.apply(self.kind, s, to);
         (dots.to_vec(), w)
     }
-    unsafe fn show(&mut self, s: &Source, (_, (mut x, mut y, mut w, mut h)): View) {
+    unsafe fn show(&mut self, s: &Source, (mut x, mut y, mut w, mut h): View) {
         let (cw, ch) = self.size();
         if w <= 0 || h <= 0 { return; }
         let to = (w as usize, h as usize);
@@ -624,13 +612,13 @@ impl Window {
         self.back = back;
     }
     /// The size at which the menu is drawn: that of its place in the window, or 1080 lines, stretched on larger ones.
-    unsafe fn room(&self) -> (usize, usize) { let (_, (_, _, w, h)) = self.view(Shape::Menus); if h > 1080 { (1920, 1080) } else { (w.max(1) as usize, h.max(1) as usize) } }
+    unsafe fn room(&self) -> (usize, usize) { let (_, _, w, h) = self.view(Shape::Menus); if h > 1080 { (1920, 1080) } else { (w.max(1) as usize, h.max(1) as usize) } }
     /// Menus stay sharp, whatever the filter of the games: a picture `wide` dots wide.
     unsafe fn menus(&mut self, dots: &[u32], wide: usize) {
         let (border, whole, beam) = (std::mem::take(&mut self.border), std::mem::take(&mut self.whole), std::mem::take(&mut self.beam));
         (self.kind, self.period) = (0, TICK);
         let h = dots.len() / wide;
-        self.show(&Source { dots, stride: wide, sub: 0, left: 0, w: wide, h, scale: &vec![(1, 1); h] }, self.view(Shape::Menus));
+        self.show(&Source { dots, stride: wide, sub: 0, w: wide, h, scale: &vec![(1, 1); h] }, self.view(Shape::Menus));
         (self.border, self.whole, self.beam) = (border, whole, beam);
     }
 
@@ -706,7 +694,6 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
     let mut colors = cfg.palette;
     paint(w, c, colors);
 
-    let shape = |cfg: &Config| if cfg.wide { Shape::Adaptive } else { Shape::Original };
     let save = |w: &mut Window, c: &mut Console, v: View, slot: usize| {
         if write_whole(&state_path(id, slot), &c.save()).is_err() { return w.say(tr("ÉTAT NON SAUVÉ", "STATE NOT SAVED")); }
         w.effect = Some(ui::Effect::saved(slot, w.shot(&c.source(), v)));
@@ -733,8 +720,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
 
     let gun = c.n.device_is_gun();
     w.border = gun && cfg.border;
-    let mut v = w.view(shape(cfg));
-    c.wide = v.0 as usize;
+    let mut v = w.view(Shape::Original);
     match from {
         From::State => load(w, c, v, slot),
         From::Left => match std::fs::read(left_path(id)).map(|d| c.load(&d)) { Ok(Ok(())) => {} Ok(Err(why)) => w.say(why), Err(_) => w.say(tr("ÉTAT ILLISIBLE", "STATE CANNOT BE READ")) },
@@ -757,8 +743,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
     let open = loop {
         if !w.poll(cfg) { break false; }
         w.border = gun && cfg.border;
-        v = w.view(shape(cfg));
-        c.wide = v.0 as usize;
+        v = w.view(Shape::Original);
         tick = tick.wrapping_add(1);
         if tick % 64 == 2 { crash::playing(Some((id, c))); }
         // Every five seconds.
@@ -791,13 +776,12 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
             else if chosen.is_some() { if let Some(shot) = c.demo(None) { p.alive(shot); } }
             // Made again when a setting changes how the game looks.
             let (wide, high) = w.room();
-            let look = Some((cfg.filter, cfg.force, cfg.palette, cfg.wide, cfg.textures, cfg.exact, (wide, high)));
+            let look = Some((cfg.filter, cfg.force, cfg.palette, cfg.textures, cfg.exact, (wide, high)));
             let new = behind.0 != look;
             if new {
                 w.dress(cfg);
-                let back = framed(wide as i32, high as i32, shape(cfg), 0, cfg.exact);
-                let (x, y, bw, bh) = back.1;
-                c.wide = back.0 as usize;
+                let back = framed(wide as i32, high as i32, Shape::Original, 0, cfg.exact);
+                let (x, y, bw, bh) = back;
                 let shot = w.shot(&c.source(), back);
                 behind = (look, vec![0; wide * high]);
                 ui::behind(&mut behind.1, wide, [x, y, bw, bh], &shot);
@@ -936,11 +920,6 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
         if ahead > 0 { c.foresee(ahead); }
         w.show(&c.source(), v);
         clock.beat();
-        // Only with the time left before the next picture, and some to spare: a slow PC keeps emptier sides.
-        if cfg.wide && !fast && !back {
-            let end = w.due + w.period - Duration::from_millis(5);
-            c.explore(|| Instant::now() < end);
-        }
         // The sound card has its own clock: follow it, so that its queue never runs dry nor overflows.
         w.wait(if fast { w.period } else { w.period.mul_f64(1.0 + 0.005 * w.sound.ahead().clamp(-1.0, 1.0)) });
     };

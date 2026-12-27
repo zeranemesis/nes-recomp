@@ -222,8 +222,6 @@ pub enum Hd { Unknown, None, Bad, Ready }
 #[derive(Clone, PartialEq, Debug)]
 pub struct Config {
     pub dir: PathBuf, pub full: bool,
-    /// 16:9, or the original 4:3.
-    pub wide: bool,
     /// Numbers in `filter::names`, `filter::palettes`, `speeds`, `FAST`.
     pub filter: u8, pub palette: u8, pub speed: u8, pub fast: u8,
     /// Pictures computed ahead, to answer the buttons sooner: 0 to 2. Nine games in ten take one picture or more to react.
@@ -264,7 +262,7 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Config {
-        Config { dir: PathBuf::new(), full: true, wide: true, filter: 1, palette: 0, speed: 0, fast: 1, ahead: 1, textures: true, pack: Hd::Unknown, force: 2, exact: false, beam: false, stereo: false, loud: [10; 6], quick: true, dead: 2, resume: true, tunes: true, sync: true, rest: true, border: false, english: lang::usual(), covers: true, volume: 10,
+        Config { dir: PathBuf::new(), full: true, filter: 1, palette: 0, speed: 0, fast: 1, ahead: 1, textures: true, pack: Hd::Unknown, force: 2, exact: false, beam: false, stereo: false, loud: [10; 6], quick: true, dead: 2, resume: true, tunes: true, sync: true, rest: true, border: false, english: lang::usual(), covers: true, volume: 10,
             keys: [DEFAULT_KEYS, DEFAULT_KEYS_2], pad: DEFAULT_PAD, own: None, favorites: vec![], recents: vec![], user: String::new(), token: String::new(), waiting: vec![], ask: None, said: String::new() }
     }
 }
@@ -272,7 +270,7 @@ impl Config {
     pub fn read(t: &str) -> Config { let mut c = Config::default(); c.apply(t); c }
     /// What a game may keep for itself.
     pub fn look(&self) -> String {
-        format!("large={}\nfiltre={}\nvitesse={}\ntextures={}\npalette={}\navance={}\nlissage={}\nentiers={}\nfaisceau={}\nstereo={}\nvoix={}\nmusique_hd={}\n", self.wide as u8, self.filter, self.speed, self.textures as u8, self.palette, self.ahead,
+        format!("filtre={}\nvitesse={}\ntextures={}\npalette={}\navance={}\nlissage={}\nentiers={}\nfaisceau={}\nstereo={}\nvoix={}\nmusique_hd={}\n", self.filter, self.speed, self.textures as u8, self.palette, self.ahead,
             self.force, self.exact as u8, self.beam as u8, self.stereo as u8, self.loud.map(|v| v.to_string()).join(" "), self.tunes as u8)
     }
     pub fn apply(&mut self, t: &str) {
@@ -282,7 +280,6 @@ impl Config {
             match k {
                 "dossier" => c.dir = v.into(),
                 "plein_ecran" => c.full = v == "1",
-                "large" => c.wide = v == "1",
                 "filtre" => c.filter = below(names().len(), 1),
                 "palette" => c.palette = below(palettes().len(), 0),
                 "vitesse" => c.speed = below(speeds().len(), 0),

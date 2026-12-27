@@ -4,11 +4,11 @@ use crate::{cheats::{self, Cheat}, filter::{forces, names, palettes}, lang::{sel
 
 /// A setting.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Set { Full, Volume, Wide, Filter, Force, Exact, Beam, Stereo, Tunes, Quick, Loud(usize), Dead, Resume, Palette, Textures, Sync, Border, Speed, Ahead, Fast, Rest, Covers, Language, Reset, Own }
+enum Set { Full, Volume, Filter, Force, Exact, Beam, Stereo, Tunes, Quick, Loud(usize), Dead, Resume, Palette, Textures, Sync, Border, Speed, Ahead, Fast, Rest, Covers, Language, Reset, Own }
 impl Set {
     fn name(self) -> &'static str {
         match self {
-            Set::Full => tr("Plein écran", "Full screen"), Set::Volume => "Volume", Set::Wide => tr("16:9 adaptatif", "Adaptive 16:9"), Set::Filter => tr("Filtre", "Filter"), Set::Palette => tr("Couleurs", "Colors"),
+            Set::Full => tr("Plein écran", "Full screen"), Set::Volume => "Volume", Set::Filter => tr("Filtre", "Filter"), Set::Palette => tr("Couleurs", "Colors"),
             Set::Textures => tr("Textures HD", "HD textures"), Set::Sync => tr("Image calée sur l'écran", "Sync to the screen"), Set::Border => tr("Cadre pistolet", "Light gun border"), Set::Speed => tr("Ralentissements", "Slowdowns"),
             Set::Force => tr("Force du lissage", "Smoothing strength"), Set::Exact => tr("Pixels tous identiques", "Equal pixels"), Set::Beam => tr("Mouvement net (120 Hz et +)", "Clear motion (120 Hz+)"),
             Set::Tunes => tr("Musique des packs HD", "Music of HD packs"),
@@ -23,7 +23,6 @@ impl Set {
         match self {
             Set::Full => tr("Un jeu s'ouvre toujours en plein écran. F11 change aussi.", "A game always opens in full screen. F11 changes it too."),
             Set::Volume => tr("Son du jeu et des menus.", "Sound of the game and of the menus."),
-            Set::Wide => tr("Remplit l'écran avec le vrai décor du jeu, quand il en a sur les côtés.", "Fills the screen with the real scenery of the game, when it has some on its sides."),
             // The menu is mixed by the processor, which has only the flat television.
             Set::Filter if c.filter == crate::filter::CURVED => tr("L'aspect de l'image. L'arrondi et le halo se voient en revenant au jeu.", "How the picture looks. The curve and the glow show once back in the game."),
             Set::Filter => tr("L'aspect de l'image. Le jeu à droite montre le résultat.", "How the picture looks. The game on the right shows the result."),
@@ -52,7 +51,7 @@ impl Set {
         }
     }
     fn switch(self, c: &mut Config) -> Option<&mut bool> {
-        Some(match self { Set::Full => &mut c.full, Set::Wide => &mut c.wide, Set::Textures => &mut c.textures, Set::Exact => &mut c.exact, Set::Beam => &mut c.beam, Set::Stereo => &mut c.stereo, Set::Tunes => &mut c.tunes, Set::Quick => &mut c.quick, Set::Resume => &mut c.resume, Set::Sync => &mut c.sync, Set::Border => &mut c.border, Set::Rest => &mut c.rest, Set::Covers => &mut c.covers, Set::Own => c.own.as_mut()?, _ => return None })
+        Some(match self { Set::Full => &mut c.full, Set::Textures => &mut c.textures, Set::Exact => &mut c.exact, Set::Beam => &mut c.beam, Set::Stereo => &mut c.stereo, Set::Tunes => &mut c.tunes, Set::Quick => &mut c.quick, Set::Resume => &mut c.resume, Set::Sync => &mut c.sync, Set::Border => &mut c.border, Set::Rest => &mut c.rest, Set::Covers => &mut c.covers, Set::Own => c.own.as_mut()?, _ => return None })
     }
     /// Where a choice is kept, and what it can be.
     fn choice(self, c: &mut Config) -> Option<(&mut u8, Vec<String>)> {
@@ -117,7 +116,7 @@ impl Board {
             Page::Picture => {
                 let cards = [[tr("Pixels nets", "Sharp pixels"), tr("Comme les données", "As the data"), tr("du jeu", "of the game")], [tr("Lissé", "Smooth"), tr("Contours arrondis", "Rounded edges"), "xBR"], [tr("Télé", "Television"), tr("Lignes et halo", "Lines and glow"), tr("d'un tube", "of a tube")]];
                 let mut l = vec![(Line::Looks, Row::new("", Is::Cards(cards.map(|c| c.map(String::from)), LOOKS.iter().position(|&f| f == c.filter)), Filter.about(c)))];
-                l.extend([Filter, Force, Wide, Full, Exact, Palette, Textures, Beam, Border].map(set));
+                l.extend([Filter, Force, Full, Exact, Palette, Textures, Beam, Border].map(set));
                 if c.own.is_some() { l.extend([Own, Reset, Language].map(set)); }
                 l
             }
@@ -333,14 +332,16 @@ mod tests {
         let mut c = p.c;
         (c.ask, c.said) = (None, String::new());
         (c.user, c.token) = ("Moi".into(), "abc".into());
-        (c.palette, c.ahead, c.rest, c.border, c.wide, c.fast, c.english) = (2, 2, false, true, false, 2, true);
+        (c.palette, c.ahead, c.rest, c.border, c.fast, c.english) = (2, 2, false, true, 2, true);
         (c.force, c.exact, c.beam, c.stereo, c.loud, c.quick, c.dead, c.resume, c.tunes) = (0, true, true, true, [10, 9, 0, 3, 10, 5], false, 4, false, false);
         c.waiting.push(Waiting { user: "Moi".into(), id: 5, hash: "ff".into(), when: 9 });
         assert_eq!(Config::read(&c.write()), c);
+        // Files written when there were more settings still load.
+        assert_eq!(Config::read(&format!("large=1\n{}", c.write())), c);
         // The settings of a game replace its own share only.
         let mut game = Config { volume: 3, ..Config::default() };
         game.apply(&c.look());
-        assert!(game.palette == 2 && game.ahead == 2 && !game.wide && game.volume == 3 && game.rest && game.loud == c.loud && game.quick);
+        assert!(game.palette == 2 && game.ahead == 2 && game.volume == 3 && game.rest && game.loud == c.loud && game.quick);
         // Everything but the keys and the account goes back as it was.
         Set::Reset.change(&mut c, false);
         assert!(c.look() == Config::default().look() && c.quick && c.resume && c.token == "abc" && c.keys[0][0] == 0x51);
