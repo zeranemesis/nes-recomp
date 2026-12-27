@@ -13,6 +13,8 @@ impl Screen {
     pub unsafe fn draw(&mut self, kind: (u8, u32), dots: &[u32], from: (usize, usize), to: (usize, usize)) -> bool { self.card.draw(kind, dots, from, to) }
     pub unsafe fn write(&mut self, dots: &[u32]) { self.card.write(dots); }
     pub unsafe fn read(&mut self, to: &mut Vec<u32>) -> bool { self.card.read(to) }
+    /// Not known here: the buttons are read at once, as `late.rs` wants it then.
+    pub fn tells(&self) -> bool { false }
     pub unsafe fn wait(&self) { self.card.wait(); }
     pub unsafe fn show(&mut self, (_, ch): (i32, i32), p: &Shown, every: u32, beam: bool) -> bool {
         if beam && every > 1 && p.dots.is_none() { return (0..every).all(|k| self.card.roll(k, every) && self.card.show(ch, p.place, None, 1, true)); }

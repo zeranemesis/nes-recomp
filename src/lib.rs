@@ -39,6 +39,7 @@ mod image;
 use linux::image;
 #[cfg(not(windows))]
 pub mod linux;
+mod late;
 mod menu;
 mod mods;
 mod pause;
