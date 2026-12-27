@@ -4,7 +4,7 @@ use std::{ffi::c_void, mem::{size_of, zeroed}, ptr::{null, null_mut}};
 
 type Ptr = *const c_void;
 type Object = *mut c_void;
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn LoadLibraryExA(name: *const u8, file: Ptr, how: u32) -> Ptr;
     fn GetProcAddress(m: Ptr, name: *const u8) -> Ptr;
@@ -216,6 +216,8 @@ impl Screen {
         call!(self.context, 48, o.texture.0 => Object, 0 => u32, null() => Ptr, dots.as_ptr() => *const u32, o.size.0 * 4 => u32, 0 => u32);
     }
     pub unsafe fn read(&mut self, to: &mut Vec<u32>) -> bool { self.card.as_mut().is_some_and(|c| c.read(self.device, self.context, to).is_some()) }
+    /// Whether `wait` knows when that is.
+    pub fn tells(&self) -> bool { !self.ready.is_null() }
     /// Until the screen can take one more picture.
     pub unsafe fn wait(&self) { if !self.ready.is_null() { WaitForSingleObject(self.ready, 100); } }
     /// Shows a picture, black around it. `every`: how many times the screen shows it, or 0 not to wait for the screen.
@@ -267,7 +269,7 @@ impl Drop for Screen {
 
 /// Pictures a second of a screen, by its name, as Windows rounds it; 0 if it does not say.
 pub unsafe fn rate(name: &[u16; 32]) -> u32 {
-    #[link(name = "user32")]
+    #[cfg_attr(windows, link(name = "user32"))]
     extern "system" { fn EnumDisplaySettingsW(name: *const u16, mode: u32, out: *mut Mode) -> i32; }
     /// DEVMODEW.
     #[repr(C)]
@@ -327,7 +329,7 @@ fn games_and_screens() {
 #[test]
 fn a_card_makes_the_same_picture() {
     use crate::filter::{Filter, Source, CURVED, GRID, SMOOTH, TUBE};
-    #[link(name = "user32")]
+    #[cfg_attr(windows, link(name = "user32"))]
     extern "system" { fn CreateWindowExA(ex: u32, class: *const u8, title: Ptr, style: u32, x: i32, y: i32, w: i32, h: i32, parent: Ptr, menu: Ptr, inst: Ptr, p: Ptr) -> Ptr; }
     unsafe {
         let window = CreateWindowExA(0, c"STATIC".as_ptr().cast(), null(), 0, 0, 0, 600, 500, null(), null(), null(), null());
@@ -346,7 +348,7 @@ fn a_card_makes_the_same_picture() {
                 let far = |a: u32, b: u32| (0..3).map(|k| (a >> (8 * k) & 255).abs_diff(b >> (8 * k) & 255)).max().unwrap();
                 let off = card.iter().zip(ours.iter()).filter(|(&a, &b)| far(a, b) > 16).count();
                 // The television is another one: about as bright as the game.
-                if matches!(kind, TUBE | CURVED) { let sum = |d: &[u32]| d.iter().map(|&c| (c >> 8 & 255) as f64).sum::<f64>() / d.len() as f64; let (a, b) = (sum(&card), sum(f.apply(0, &source, to).2)); assert!(a > b * 0.75 && a < b * 1.15, "{kind} {a} {b}"); }
+                if matches!(kind, TUBE | CURVED) { let sum = |d: &[u32]| d.iter().map(|&c| (c >> 8 & 255) as f64).sum::<f64>() / d.len() as f64; let (a, b) = (sum(&card), sum(f.apply(0, &source, to).2)); println!("{kind} {to:?}: {a:.1} pour {b:.1}"); assert!(a > b * 0.75 && a < b * 1.15, "{kind} {a} {b}"); }
                 else { assert!(off * 200 < card.len(), "{kind} {to:?}: {off} de {}", card.len()); }
                 assert!(s.show((600, 500), &Shown { place: (10, 20, to.0 as i32, to.1 as i32), size: to, dots: None }, 0, false));
             }

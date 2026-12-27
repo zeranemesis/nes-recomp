@@ -3,7 +3,7 @@
 //! Texture packs go to their own folder, one for each game.
 use crate::lang::{english, tr, trf};
 use crate::{png::crc, ra::Json, win::write_whole, xdelta, zip::{self, Entry}};
-use std::{fs, io::Read, os::windows::process::CommandExt, path::{Path, PathBuf}, process::{Command, Stdio}};
+use std::{fs, io::Read, path::{Path, PathBuf}, process::{Command, Stdio}};
 
 // ---- Patches ----
 const KINDS: [&str; 5] = ["ips", "bps", "ups", "xdelta", "vcdiff"];
@@ -143,13 +143,17 @@ fn inside(d: &Path) -> Vec<PathBuf> { let mut l: Vec<PathBuf> = fs::read_dir(d).
 // ---- On the disk ----
 fn size(n: u64) -> String { match n { 0..1_024_000 => format!("{} KO", n.div_ceil(1024)), 1_024_000..1_048_576_000 => format!("{:.1} MO", n as f64 / 1_048_576.0), _ => format!("{:.1} GO", n as f64 / 1_073_741_824.0) }.replace(if english() { 'O' } else { '.' }, tr(",", "B")) }
 fn weight(p: &Path) -> u64 { let Ok(m) = fs::symlink_metadata(p) else { return 0 }; if m.is_dir() { inside(p).iter().map(|f| weight(f)).sum() } else { m.len() } }
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
+#[cfg(not(windows))]
+use crate::linux::OsStrExt;
 /// Bytes left on the disk of a folder.
 fn free(dir: &Path) -> u64 {
-    #[link(name = "kernel32")]
+    #[cfg_attr(windows, link(name = "kernel32"))]
     extern "system" { fn GetDiskFreeSpaceExW(dir: *const u16, mine: *mut u64, all: *mut u64, left: *mut u64) -> i32; }
     // The folder may not be there yet: its disk is.
     let at = dir.ancestors().find(|p| p.is_dir()).unwrap_or(dir);
-    let name: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(at.as_os_str()).chain([0]).collect();
+    let name: Vec<u16> = at.as_os_str().encode_wide().chain([0]).collect();
     let (mut mine, mut all, mut left) = (0, 0, 0);
     unsafe { GetDiskFreeSpaceExW(name.as_ptr(), &mut mine, &mut all, &mut left); }
     mine
@@ -241,9 +245,16 @@ fn plain(html: &str) -> String {
     let lines: Vec<String> = out.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).collect();
     lines.join("\n").chars().take(4000).collect()
 }
-/// A program of Windows, by its full path: no other one of that name, and no console window.
-fn tool(name: &str) -> Option<Command> {
-    let mut c = Command::new(PathBuf::from(std::env::var_os("SystemRoot")?).join("System32").join(name));
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+#[cfg(not(windows))]
+use crate::linux::CommandExt;
+/// The `tar` of Windows, by its full path: no other one of that name, and no console window.
+fn tar() -> Option<Command> {
+    #[cfg(windows)]
+    let mut c = Command::new(PathBuf::from(std::env::var_os("SystemRoot")?).join("System32").join("tar.exe"));
+    #[cfg(not(windows))]
+    let mut c = crate::linux::tar();
     c.stdin(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000);
     Some(c)
 }
@@ -251,7 +262,7 @@ fn tool(name: &str) -> Option<Command> {
 fn unpacked(data: &[u8], file: &Path) -> Vec<(String, Vec<u8>)> {
     if data.starts_with(b"PK") { return zip::files(data.to_vec(), wanted).unwrap_or_default(); }
     let tar = |args: &[&str]| -> Option<Vec<u8>> {
-        let mut run = tool("tar.exe")?.arg(args[0]).arg(file).args(&args[1..]).stdout(Stdio::piped()).spawn().ok()?;
+        let mut run = tar()?.arg(args[0]).arg(file).args(&args[1..]).stdout(Stdio::piped()).spawn().ok()?;
         let mut d = vec![];
         let read = run.stdout.take()?.take(MOST).read_to_end(&mut d);
         let _ = run.kill();
@@ -275,7 +286,7 @@ fn dress(file: &Path, game: &str, all: &Path) -> Result<bool, String> {
     let bad = |e: std::io::Error| trf!("ÉCRITURE IMPOSSIBLE: {e}", "CANNOT WRITE: {e}");
     fs::create_dir_all(&out).map_err(bad)?;
     // It refuses by itself the names that lead out of the folder.
-    let ok = tool("tar.exe").and_then(|mut c| c.arg("-xf").arg(file).arg("-C").arg(&out).stdout(Stdio::null()).status().ok()).is_some_and(|s| s.success());
+    let ok = tar().and_then(|mut c| c.arg("-xf").arg(file).arg("-C").arg(&out).stdout(Stdio::null()).status().ok()).is_some_and(|s| s.success());
     let done = if ok { settle(&out, &to) } else { Ok(false) };
     let _ = fs::remove_dir_all(&out);
     done
@@ -385,7 +396,7 @@ pub fn answer(e: &Entry, dir: &Path, ask: Ask, get: &dyn Fn(&str) -> Option<Vec<
         }
         Ask::Folder => {
             let to = packs(dir).join(&e.name);
-            fs::create_dir_all(&to).and_then(|_| Command::new("explorer").arg(&to).spawn()).map_err(|e| trf!("DOSSIER IMPOSSIBLE: {e}", "CANNOT OPEN THE FOLDER: {e}"))?;
+            fs::create_dir_all(&to).and_then(|_| Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(&to).spawn()).map_err(|e| trf!("DOSSIER IMPOSSIBLE: {e}", "CANNOT OPEN THE FOLDER: {e}"))?;
             Ok(local(e, dir))
         }
         Ask::Disk => Ok(disk(dir)),
